@@ -1,6 +1,7 @@
 //! Device-local SQLite + FTS5 `Local Cache`, single-transaction incremental `Reconcile`,
 //! `Fold Group` pagination, and hybrid CJK/Latin search.
 
+mod clear;
 mod gc;
 mod query;
 mod reconcile;
@@ -10,6 +11,7 @@ mod snapshot;
 mod store;
 mod thumbnails;
 
+pub use clear::ClearHistoryReport;
 pub use gc::GcReport;
 pub use thumbnails::{THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION};
 

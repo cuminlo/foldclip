@@ -17,7 +17,7 @@ use crate::sync_folder::SyncFolder;
 
 pub(super) struct LocatedClipFile {
     pub(super) zone: ClipZone,
-    normalized_relative: PathBuf,
+    pub(super) normalized_relative: PathBuf,
     pub(super) posix_relative: String,
     pub(super) absolute_path: PathBuf,
     pub(super) byte_size: u64,

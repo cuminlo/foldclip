@@ -18,8 +18,9 @@ pub use clip::{
     blake3_hex, delete_clip, format_utc_date_and_time, hash_prefix8, history_relative_path,
     is_supported_image_extension, is_supported_text_extension, load_clip_image, load_clip_text,
     parse_history_relative_path, parse_pinned_filename, parse_pinned_relative_path, pin_clip,
-    pinned_relative_path, unpin_clip, write_image_history_clip, write_text_history_clip,
-    ClipOrigin, ClipWriteOutcome, MovedClip, ParsedHistoryFilename, ParsedPinnedFilename,
+    pinned_relative_path, promote_history_clip, promote_history_clip_at, unpin_clip,
+    write_image_history_clip, write_text_history_clip, ClipOrigin, ClipWriteOutcome, MovedClip,
+    ParsedHistoryFilename, ParsedPinnedFilename, PromoteClipOutcome, PromoteSkipReason,
     SidecarOption, WriteClipOptions, WrittenClip, HASH_PREFIX_LEN,
 };
 pub use clip_scan::{
@@ -34,10 +35,10 @@ pub use error::FoldclipError;
 pub use event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
 pub use image_meta::{inspect_image, inspect_image_file, ImageFormat, ImageMetadata};
 pub use local_cache::{
-    GcReport, HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning, ReconcileWarningKind,
-    SearchOptions, SearchResults, SearchScope, CURRENT_CACHE_SCHEMA, INDEX_DB_FILE_NAME,
-    LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES, THUMBNAILS_DIR_NAME,
-    THUMBNAIL_MAX_DIMENSION,
+    ClearHistoryReport, GcReport, HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning,
+    ReconcileWarningKind, SearchOptions, SearchResults, SearchScope, CURRENT_CACHE_SCHEMA,
+    INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES,
+    THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION,
 };
 pub use model::{
     ClipKind, ClipSummary, ClipZone, FoldGroup, SidecarMetadata, Snippet, SnippetGroup,

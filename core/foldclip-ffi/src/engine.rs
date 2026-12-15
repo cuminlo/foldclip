@@ -6,18 +6,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use foldclip_core::{
     create_snippet, create_snippet_group, delete_clip, delete_snippet, delete_snippet_group,
     emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, load_clip_image,
-    load_clip_text, pin_clip, read_snippet, unpin_clip, update_snippet, update_snippet_group,
-    write_image_history_clip, write_text_history_clip, FileWatcher, LocalCache, ReconcileReport,
-    SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
+    load_clip_text, pin_clip, promote_history_clip, read_snippet, unpin_clip, update_snippet,
+    update_snippet_group, write_image_history_clip, write_text_history_clip, FileWatcher,
+    LocalCache, ReconcileReport, SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
 };
 
 use crate::error::CoreError;
 use crate::listener::{CoreEventListener, ListenerBridge};
 use crate::types::{
-    widen, ClipSummary, ClipWriteOutcome, ConfigSnapshot, CreateSnippetGroupRequest,
-    CreateSnippetRequest, GcReport, HistoryOverview, MovedClip, SearchResults, SearchScope,
-    Snippet, SnippetGroup, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest, WriteClipOptions,
+    widen, ClearHistoryReport, ClipSummary, ClipWriteOutcome, ConfigSnapshot,
+    CreateSnippetGroupRequest, CreateSnippetRequest, GcReport, HistoryOverview, MovedClip,
+    PromoteClipOutcome, SearchResults, SearchScope, Snippet, SnippetGroup, SyncConfig,
+    SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
 };
 
 /// Owns the `Sync Folder`, the `Local Cache` and the background file watcher for one client.
@@ -333,6 +333,44 @@ impl CoreEngine {
         self.emit_reconcile(&config)
     }
 
+    /// Removes all `History Clip` files, paired/orphaned `Sidecar` files, and empty date
+    /// directories under `history/`, clears `history` rows from `Local Cache` (preserving
+    /// `pinned/`, `snippets/`, `config.toml`, `.gitignore`, and `.stignore`), and emits
+    /// `HistoryChanged` when any history clip was removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Io`] on filesystem removal failures or [`CoreError::LocalCache`] on
+    /// SQLite cache failures.
+    pub fn clear_history(&self) -> Result<ClearHistoryReport, CoreError> {
+        Ok(self.watcher.clear_history()?.into())
+    }
+
+    /// Promotes a standard `History Clip` to the current UTC timestamp path
+    /// `history/<today>/<now>_<hash8>.<ext>`, updating its `Sidecar` `created_at_ms` when present,
+    /// re-indexing `Local Cache`, and emitting `HistoryChanged`.
+    ///
+    /// `Pinned Clip` entries and manually placed non-standard files are left untouched and return
+    /// [`PromoteClipOutcome::Skipped`] without error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidPath`] if `relative_path` escapes `history/` or `pinned/`,
+    /// [`CoreError::NotFound`] if the clip does not exist, [`CoreError::AlreadyExists`] if the
+    /// destination path already exists, or [`CoreError::Io`] / [`CoreError::LocalCache`] on disk
+    /// or cache failures.
+    pub fn promote_history_clip(
+        &self,
+        relative_path: String,
+    ) -> Result<PromoteClipOutcome, CoreError> {
+        let config = self.load_config()?;
+        let outcome = promote_history_clip(&self.folder, &config, Path::new(&relative_path))?;
+        if let foldclip_core::PromoteClipOutcome::Promoted(ref moved) = outcome {
+            self.finish_moved_clip(&config, moved)?;
+        }
+        Ok(outcome.into())
+    }
+
     /// Creates `snippets/<dir_name>/` and emits `SnippetsChanged`.
     ///
     /// # Errors
@@ -479,6 +517,10 @@ impl CoreEngine {
         config: &CoreSyncConfig,
         moved: &foldclip_core::MovedClip,
     ) -> Result<(), CoreError> {
+        self.watcher.record_self_deletion(&moved.from_relative_path);
+        if let Some(sidecar) = &moved.from_sidecar_relative_path {
+            self.watcher.record_self_deletion(sidecar);
+        }
         self.watcher.record_self_write(&moved.to_relative_path)?;
         if let Some(sidecar) = &moved.to_sidecar_relative_path {
             self.watcher.record_self_write(sidecar)?;

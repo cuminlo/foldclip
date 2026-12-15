@@ -1,6 +1,8 @@
 //! `SelfWriteGuard` suppresses file-watcher events caused by the engine's own atomic writes.
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -12,9 +14,15 @@ use crate::sync_folder::SyncFolder;
 /// Duration for which a recorded self-write suppresses matching file-watcher events.
 pub const SELF_WRITE_TTL: Duration = Duration::from_secs(3);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GuardExpectation {
+    ContentHash(String),
+    Deleted,
+}
+
 #[derive(Debug, Clone)]
 struct GuardEntry {
-    content_hash: String,
+    expectation: GuardExpectation,
     recorded_at: Instant,
 }
 
@@ -37,7 +45,17 @@ impl SelfWriteGuard {
 
     /// Records a completed engine write using an already-computed BLAKE3 hash.
     pub fn record(&self, relative_path: &str, content_hash: &str) {
-        self.record_at(relative_path, content_hash, Instant::now());
+        self.record_expectation_at(
+            relative_path,
+            GuardExpectation::ContentHash(content_hash.to_owned()),
+            Instant::now(),
+        );
+    }
+
+    /// Records a completed engine deletion so watcher feedback events are suppressed while the
+    /// path stays absent within [`SELF_WRITE_TTL`].
+    pub fn record_deletion(&self, relative_path: &str) {
+        self.record_expectation_at(relative_path, GuardExpectation::Deleted, Instant::now());
     }
 
     /// Computes the BLAKE3 hash of the written file and records it for suppression.
@@ -56,35 +74,39 @@ impl SelfWriteGuard {
     }
 
     /// Returns `true` when a watcher event for `relative_path` is caused by a recorded engine
-    /// write whose content still matches on disk within the TTL.
+    /// write whose content still matches on disk within the TTL, or a recorded engine deletion
+    /// whose target path remains absent within the TTL.
     ///
-    /// Expired entries are pruned. A hash mismatch or missing file removes the stale entry and
-    /// returns `false` so the external change is processed normally.
+    /// Expired entries are pruned. A hash mismatch, missing written file, or recreated deleted path
+    /// removes the stale entry and returns `false` so the external change is processed normally.
     #[must_use]
     pub fn suppresses(&self, folder: &SyncFolder, relative_path: &str) -> bool {
         let key = normalize_key(relative_path);
-        let expected_hash = {
+        let expected = {
             let mut entries = self.lock_entries();
             prune_expired_locked(&mut entries, Instant::now());
             entries.get(&key).cloned()
         };
-        let Some(entry) = expected_hash else {
+        let Some(entry) = expected else {
             return false;
         };
 
         let current_path = folder.root().join(relative_path);
-        match blake3_file_hex(&current_path) {
-            Ok(actual_hash) if actual_hash == entry.content_hash => true,
-            _ => {
-                let mut entries = self.lock_entries();
-                if entries
-                    .get(&key)
-                    .is_some_and(|current| current.content_hash == entry.content_hash)
-                {
-                    entries.remove(&key);
+        match &entry.expectation {
+            GuardExpectation::ContentHash(expected_hash) => match blake3_file_hex(&current_path) {
+                Ok(actual_hash) if actual_hash == *expected_hash => true,
+                _ => {
+                    self.remove_if_matching(&key, &entry.expectation);
+                    false
                 }
-                false
-            }
+            },
+            GuardExpectation::Deleted => match fs::symlink_metadata(&current_path) {
+                Err(err) if err.kind() == ErrorKind::NotFound => true,
+                _ => {
+                    self.remove_if_matching(&key, &entry.expectation);
+                    false
+                }
+            },
         }
     }
 
@@ -99,14 +121,38 @@ impl SelfWriteGuard {
         self.lock_entries().clear();
     }
 
-    fn record_at(&self, relative_path: &str, content_hash: &str, now: Instant) {
+    fn remove_if_matching(&self, key: &str, expected: &GuardExpectation) {
+        let mut entries = self.lock_entries();
+        if entries
+            .get(key)
+            .is_some_and(|current| &current.expectation == expected)
+        {
+            entries.remove(key);
+        }
+    }
+
+    fn record_expectation_at(
+        &self,
+        relative_path: &str,
+        expectation: GuardExpectation,
+        now: Instant,
+    ) {
         let key = normalize_key(relative_path);
         self.lock_entries().insert(
             key,
             GuardEntry {
-                content_hash: content_hash.to_owned(),
+                expectation,
                 recorded_at: now,
             },
+        );
+    }
+
+    #[cfg(test)]
+    fn record_at(&self, relative_path: &str, content_hash: &str, now: Instant) {
+        self.record_expectation_at(
+            relative_path,
+            GuardExpectation::ContentHash(content_hash.to_owned()),
+            now,
         );
     }
 
@@ -115,7 +161,10 @@ impl SelfWriteGuard {
         let key = normalize_key(relative_path);
         let mut entries = self.lock_entries();
         prune_expired_locked(&mut entries, now);
-        entries.get(&key).map(|entry| entry.content_hash.clone())
+        match entries.get(&key).map(|entry| &entry.expectation) {
+            Some(GuardExpectation::ContentHash(hash)) => Some(hash.clone()),
+            _ => None,
+        }
     }
 
     fn lock_entries(&self) -> MutexGuard<'_, HashMap<String, GuardEntry>> {
@@ -165,5 +214,32 @@ mod tests {
             guard.active_hash_at("history/2026-12-15/sample.txt", now),
             Some("abc123".to_owned())
         );
+    }
+
+    #[test]
+    fn deletion_suppresses_while_absent_and_clears_when_recreated_or_expired() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let guard = SelfWriteGuard::new();
+        let rel = "history/2026-12-15/sample.txt";
+        let abs = folder.root().join(rel);
+
+        guard.record_deletion(rel);
+        assert!(guard.suppresses(&folder, rel));
+
+        fs::create_dir_all(abs.parent().expect("parent")).expect("create date dir");
+        fs::write(&abs, b"recreated").expect("recreate file");
+        assert!(!guard.suppresses(&folder, rel));
+
+        // Once cleared by recreation, deleting again is no longer suppressed.
+        fs::remove_file(&abs).expect("remove recreated file");
+        assert!(!guard.suppresses(&folder, rel));
+
+        // Expired deletion entries do not suppress.
+        let past = Instant::now()
+            .checked_sub(SELF_WRITE_TTL + Duration::from_millis(10))
+            .expect("past instant");
+        guard.record_expectation_at(rel, GuardExpectation::Deleted, past);
+        assert!(!guard.suppresses(&folder, rel));
     }
 }

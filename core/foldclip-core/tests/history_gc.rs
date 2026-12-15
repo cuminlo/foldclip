@@ -1,6 +1,8 @@
 //! Integration tests for `History Clip` garbage collection, orphan `Sidecar` cleanup, and empty
 //! date directory reclamation.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -9,10 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foldclip_core::{
-    create_snippet, create_snippet_group, pin_clip, write_text_history_clip, ClipOrigin,
+    atomic_write, blake3_hex, create_snippet, create_snippet_group, pin_clip,
+    write_image_history_clip, write_text_history_clip, ClearHistoryReport, ClipOrigin,
     ClipWriteOutcome, CoreEvent, CoreEventListener, CreateSnippetGroupRequest,
-    CreateSnippetRequest, FileWatcher, GcReport, LocalCache, SidecarOption, SyncConfig, SyncFolder,
-    WriteClipOptions, WrittenClip, GC_ADDED_HISTORY_THRESHOLD, GC_INITIAL_DELAY,
+    CreateSnippetRequest, FileWatcher, GcReport, LocalCache, SearchOptions, SearchScope,
+    SidecarOption, SyncConfig, SyncFolder, WriteClipOptions, WrittenClip,
+    GC_ADDED_HISTORY_THRESHOLD, GC_INITIAL_DELAY,
 };
 use tempfile::TempDir;
 
@@ -613,4 +617,185 @@ fn watcher_gc_runs_after_initial_delay() {
     assert_eq!(history_file_count(&folder), 2);
     assert!(!folder.root().join(&first.relative_path).exists());
     drop(watcher);
+}
+
+#[test]
+fn clear_history_removes_all_history_preserves_pinned_snippets_and_config_and_updates_cache() {
+    let (_sync_temp, folder, cache_temp, mut cache, config) = setup_env();
+    config.save_to_folder(folder.root()).expect("save config");
+    atomic_write(&folder.root().join(".stignore"), b".DS_Store\n").expect("write stignore");
+
+    let h1 = write_clip(&folder, &config, "history alpha", BASE_TS_MS, true);
+    let h2 = write_clip(
+        &folder,
+        &config,
+        "history beta",
+        BASE_TS_MS - 2 * MS_PER_DAY,
+        false,
+    );
+
+    // Manual history file + orphan sidecar.
+    let manual_rel = "history/2026-12-10/manual_note.md";
+    atomic_write(&folder.root().join(manual_rel), b"manual history content")
+        .expect("write manual history");
+    let orphan_sidecar_rel = "history/2026-12-10/235959000_deadbeef.meta.toml";
+    atomic_write(
+        &folder.root().join(orphan_sidecar_rel),
+        b"schema = 1\ncreated_at_ms = 1700000000000\n",
+    )
+    .expect("write orphan sidecar");
+
+    // Unique history image + shared image whose hash is also in pinned/.
+    let unique_img = common::sample_png_bytes(16, 16);
+    let shared_img = common::sample_png_bytes(32, 24);
+    let ClipWriteOutcome::Written(unique_img_written) = write_image_history_clip(
+        &folder,
+        &config,
+        &unique_img,
+        &WriteClipOptions {
+            created_at_ms: Some(BASE_TS_MS + 1000),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("write unique image") else {
+        panic!("expected unique image written");
+    };
+    let ClipWriteOutcome::Written(shared_img_written) = write_image_history_clip(
+        &folder,
+        &config,
+        &shared_img,
+        &WriteClipOptions {
+            created_at_ms: Some(BASE_TS_MS + 2000),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("write shared image") else {
+        panic!("expected shared image written");
+    };
+    let pinned_shared = pin_clip(
+        &folder,
+        &config,
+        Path::new(&shared_img_written.relative_path),
+    )
+    .expect("pin shared image");
+
+    // Also keep a pinned text clip and a snippet.
+    let pinned_text_src = write_clip(&folder, &config, "pinned keepsake", BASE_TS_MS + 3000, true);
+    let pinned_text =
+        pin_clip(&folder, &config, Path::new(&pinned_text_src.relative_path)).expect("pin text");
+
+    let group = create_snippet_group(
+        &folder,
+        &CreateSnippetGroupRequest {
+            name: "Work".to_owned(),
+            order: Some(1),
+            enabled: true,
+        },
+    )
+    .expect("create snippet group");
+    create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: group.id,
+            title: "Greeting".to_owned(),
+            body: "Hello from snippet".to_owned(),
+            order: Some(1),
+            enabled: true,
+        },
+    )
+    .expect("create snippet");
+
+    cache.reconcile(&folder, &config).expect("reconcile");
+    let thumbnail_dir = cache_temp.path().join("thumbnails");
+    fs::create_dir_all(&thumbnail_dir).expect("create thumbnail dir");
+    let unique_thumb = thumbnail_dir.join(format!("{}.webp", unique_img_written.hash));
+    let shared_thumb = thumbnail_dir.join(format!("{}.webp", pinned_shared.hash));
+    fs::write(&unique_thumb, b"unique").expect("write unique thumb");
+    fs::write(&shared_thumb, b"shared").expect("write shared thumb");
+
+    let pinned_before = snapshot_dir(&folder.pinned_dir());
+    let snippets_before = snapshot_dir(&folder.snippets_dir());
+    let config_before = fs::read(folder.root().join("config.toml")).expect("read config");
+    let gitignore_before = fs::read(folder.root().join(".gitignore")).expect("read gitignore");
+    let stignore_before = fs::read(folder.root().join(".stignore")).expect("read stignore");
+
+    let report = cache.clear_history(&folder).expect("clear history");
+    assert_eq!(
+        report,
+        ClearHistoryReport {
+            clips_removed: 4,      // h1, h2, manual_note.md, unique_img
+            sidecars_removed: 2,   // h1 sidecar + orphan sidecar
+            thumbnails_removed: 1, // unique_thumb removed; shared_thumb preserved
+            empty_date_dirs_removed: 3,
+        }
+    );
+
+    assert!(folder.history_dir().is_dir(), "history root preserved");
+    assert!(!folder.root().join(&h1.relative_path).exists());
+    assert!(!folder.root().join(&h2.relative_path).exists());
+    assert!(!folder.root().join(manual_rel).exists());
+    assert!(!folder.root().join(orphan_sidecar_rel).exists());
+    assert!(!folder
+        .root()
+        .join(&unique_img_written.relative_path)
+        .exists());
+    assert!(!unique_thumb.exists());
+    assert!(shared_thumb.is_file());
+
+    assert_eq!(snapshot_dir(&folder.pinned_dir()), pinned_before);
+    assert_eq!(snapshot_dir(&folder.snippets_dir()), snippets_before);
+    assert_eq!(
+        fs::read(folder.root().join("config.toml")).expect("read config after"),
+        config_before
+    );
+    assert_eq!(
+        fs::read(folder.root().join(".gitignore")).expect("read gitignore after"),
+        gitignore_before
+    );
+    assert_eq!(
+        fs::read(folder.root().join(".stignore")).expect("read stignore after"),
+        stignore_before
+    );
+
+    let overview = cache
+        .query_history_overview(&config.display)
+        .expect("overview after clear");
+    assert_eq!(overview.total_history_count, 0);
+    assert!(overview.visible_history.is_empty());
+    assert_eq!(overview.pinned.len(), 2);
+    assert!(overview
+        .pinned
+        .iter()
+        .any(|clip| clip.relative_path == pinned_text.to_relative_path));
+
+    let search_history = cache
+        .search(
+            "history alpha",
+            SearchOptions {
+                scope: SearchScope::ClipsAndSnippets,
+                limit: 10,
+            },
+        )
+        .expect("search deleted history");
+    assert!(search_history.clips.is_empty());
+
+    let search_pinned = cache
+        .search(
+            "pinned keepsake",
+            SearchOptions {
+                scope: SearchScope::ClipsOnly,
+                limit: 10,
+            },
+        )
+        .expect("search pinned");
+    assert_eq!(search_pinned.clips.len(), 1);
+
+    // Clearing an already-empty history is idempotent and preserves ignored dotfiles.
+    atomic_write(&folder.history_dir().join(".DS_Store"), b"keep").expect("write dotfile");
+    let second_report = cache.clear_history(&folder).expect("second clear");
+    assert_eq!(second_report, ClearHistoryReport::default());
+    assert!(folder.history_dir().join(".DS_Store").is_file());
+
+    // Unused helper import check avoidance.
+    let _ = blake3_hex(b"");
 }

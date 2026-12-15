@@ -360,6 +360,30 @@ impl From<fc::GcReport> for GcReport {
     }
 }
 
+/// Counts reported by `CoreEngine::clear_history`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Record)]
+pub struct ClearHistoryReport {
+    /// `History Clip` files removed from `history/`.
+    pub clips_removed: u32,
+    /// Paired or orphaned `Sidecar` files removed from `history/`.
+    pub sidecars_removed: u32,
+    /// Cached thumbnails removed from the `Local Cache`.
+    pub thumbnails_removed: u32,
+    /// Emptied `history/` subdirectories removed.
+    pub empty_date_dirs_removed: u32,
+}
+
+impl From<fc::ClearHistoryReport> for ClearHistoryReport {
+    fn from(report: fc::ClearHistoryReport) -> Self {
+        Self {
+            clips_removed: narrow(report.clips_removed),
+            sidecars_removed: narrow(report.sidecars_removed),
+            thumbnails_removed: narrow(report.thumbnails_removed),
+            empty_date_dirs_removed: narrow(report.empty_date_dirs_removed),
+        }
+    }
+}
+
 /// Provenance recorded in a `Sidecar` next to a clip.
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct ClipOrigin {
@@ -521,6 +545,56 @@ impl From<fc::MovedClip> for MovedClip {
             hash: moved.hash,
             created_at_ms: moved.created_at_ms,
             byte_size: moved.byte_size,
+        }
+    }
+}
+
+/// Why `CoreEngine::promote_history_clip` left a clip untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PromoteSkipReason {
+    /// Target is a `Pinned Clip` under `pinned/` and is left untouched.
+    Pinned,
+    /// Target is a manually placed file without a standard `history/` timestamp filename.
+    NonStandardFilename,
+    /// Target already resides at the exact destination path for the current timestamp.
+    AlreadyCurrent,
+}
+
+impl From<fc::PromoteSkipReason> for PromoteSkipReason {
+    fn from(reason: fc::PromoteSkipReason) -> Self {
+        match reason {
+            fc::PromoteSkipReason::Pinned => Self::Pinned,
+            fc::PromoteSkipReason::NonStandardFilename => Self::NonStandardFilename,
+            fc::PromoteSkipReason::AlreadyCurrent => Self::AlreadyCurrent,
+        }
+    }
+}
+
+/// Result of `CoreEngine::promote_history_clip`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PromoteClipOutcome {
+    /// Standard `History Clip` (and optional `Sidecar`) was moved to the current UTC timestamp path.
+    Promoted(MovedClip),
+    /// Clip was left untouched without error.
+    Skipped {
+        /// Path relative to the `Sync Folder` root (POSIX `/` separators).
+        relative_path: String,
+        /// Reason the clip was skipped.
+        reason: PromoteSkipReason,
+    },
+}
+
+impl From<fc::PromoteClipOutcome> for PromoteClipOutcome {
+    fn from(outcome: fc::PromoteClipOutcome) -> Self {
+        match outcome {
+            fc::PromoteClipOutcome::Promoted(moved) => Self::Promoted(moved.into()),
+            fc::PromoteClipOutcome::Skipped {
+                relative_path,
+                reason,
+            } => Self::Skipped {
+                relative_path,
+                reason: reason.into(),
+            },
         }
     }
 }

@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use foldclip_core::{atomic_write, blake3_hex, history_relative_path, SyncFolder};
+use foldclip_core::{atomic_write, blake3_hex, history_relative_path, SyncFolder, WATCH_DEBOUNCE};
 use foldclip_ffi::{
-    ClipOrigin, ClipWriteOutcome, ClipZone, CoreEngine, CoreError, CoreEvent, CoreEventListener,
-    CreateSnippetGroupRequest, CreateSnippetRequest, OrderUpdate, SearchScope, SidecarOption,
-    UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
+    ClearHistoryReport, ClipOrigin, ClipWriteOutcome, ClipZone, CoreEngine, CoreError, CoreEvent,
+    CoreEventListener, CreateSnippetGroupRequest, CreateSnippetRequest, OrderUpdate,
+    PromoteClipOutcome, PromoteSkipReason, SearchScope, SidecarOption, UpdateSnippetGroupRequest,
+    UpdateSnippetRequest, WriteClipOptions,
 };
 use tempfile::TempDir;
 
@@ -965,6 +966,283 @@ fn delete_clip_removes_sidecar_and_emits_single_removal() {
     ));
     assert!(matches!(
         harness.engine.delete_clip("snippets/group/note.md".into()),
+        Err(CoreError::InvalidPath { .. })
+    ));
+}
+
+#[test]
+fn clear_history_removes_only_history_updates_overview_and_suppresses_echo() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    let old_clip = harness
+        .engine
+        .write_text_clip(
+            "history item one".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: Some("com.example.app".into()),
+                    source_app_name: Some("Example".into()),
+                    device: Some("Mac".into()),
+                }),
+            },
+        )
+        .expect("write history item 1");
+    let ClipWriteOutcome::Written(old_clip) = old_clip else {
+        panic!("expected Written");
+    };
+    let _ = harness
+        .engine
+        .write_text_clip(
+            "history item two".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write history item 2");
+
+    let to_pin = harness
+        .engine
+        .write_text_clip(
+            "keep me pinned".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 2_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write clip to pin");
+    let ClipWriteOutcome::Written(to_pin) = to_pin else {
+        panic!("expected Written");
+    };
+    let pinned = harness
+        .engine
+        .pin_clip(to_pin.relative_path)
+        .expect("pin clip");
+
+    let group = harness
+        .engine
+        .create_snippet_group(CreateSnippetGroupRequest {
+            name: "Snippets".into(),
+            order: Some(1),
+            enabled: true,
+        })
+        .expect("create snippet group");
+    let snippet = harness
+        .engine
+        .create_snippet(CreateSnippetRequest {
+            group_id: group.id,
+            title: "Keep".into(),
+            body: "snippet body".into(),
+            order: Some(1),
+            enabled: true,
+        })
+        .expect("create snippet");
+
+    harness.listener.take();
+
+    let report = harness.engine.clear_history().expect("clear history");
+    assert_eq!(
+        report,
+        ClearHistoryReport {
+            clips_removed: 2,
+            sidecars_removed: 1,
+            thumbnails_removed: 0,
+            empty_date_dirs_removed: 1,
+        }
+    );
+
+    let overview = harness.engine.history_overview().expect("overview");
+    assert_eq!(overview.total_history_count, 0);
+    assert!(overview.visible_history.is_empty());
+    assert_eq!(overview.pinned.len(), 1);
+    assert_eq!(overview.pinned[0].relative_path, pinned.to_relative_path);
+    assert_eq!(harness.engine.list_snippets().expect("snippets").len(), 1);
+    assert_eq!(
+        harness
+            .engine
+            .read_snippet(snippet.summary.relative_path)
+            .expect("read snippet")
+            .body,
+        "snippet body"
+    );
+    assert!(!harness.folder.root().join(&old_clip.relative_path).exists());
+
+    // Exactly one HistoryChanged removal event and no delayed watcher echo.
+    thread::sleep(WATCH_DEBOUNCE + Duration::from_millis(250));
+    let events = harness.listener.take();
+    assert_eq!(
+        count_matches(&events, |event| matches!(
+            event,
+            CoreEvent::HistoryChanged { removed: 2, .. }
+        )),
+        1,
+        "expected exactly one HistoryChanged(removed=2), got {events:?}"
+    );
+    assert_eq!(
+        count_matches(&events, |event| matches!(
+            event,
+            CoreEvent::HistoryChanged { .. }
+        )),
+        1,
+        "watcher must not emit duplicate events: {events:?}"
+    );
+
+    // Clearing an empty history emits no events.
+    let empty_report = harness.engine.clear_history().expect("clear empty history");
+    assert_eq!(empty_report, ClearHistoryReport::default());
+    assert!(harness.listener.take().is_empty());
+}
+
+#[test]
+fn promote_history_clip_promotes_to_top_skips_pinned_and_manual_and_suppresses_echo() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    let first = harness
+        .engine
+        .write_text_clip(
+            "older clip".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: Some("com.example.editor".into()),
+                    source_app_name: Some("Editor".into()),
+                    device: Some("Mac".into()),
+                }),
+            },
+        )
+        .expect("write older clip");
+    let ClipWriteOutcome::Written(first) = first else {
+        panic!("expected Written");
+    };
+
+    let second = harness
+        .engine
+        .write_text_clip(
+            "newer clip".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 10_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write newer clip");
+    let ClipWriteOutcome::Written(second) = second else {
+        panic!("expected Written");
+    };
+
+    let to_pin = harness
+        .engine
+        .write_text_clip(
+            "pinned clip".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 20_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write pinned clip");
+    let ClipWriteOutcome::Written(to_pin) = to_pin else {
+        panic!("expected Written");
+    };
+    let pinned = harness
+        .engine
+        .pin_clip(to_pin.relative_path)
+        .expect("pin clip");
+
+    let manual_rel = "history/2023-11-14/manual_drop.txt";
+    atomic_write(&harness.folder.root().join(manual_rel), b"manual content")
+        .expect("write manual file");
+    harness.engine.reconcile().expect("reconcile manual");
+    harness.listener.take();
+
+    // Promote older clip to current UTC timestamp (now top of history).
+    let outcome = harness
+        .engine
+        .promote_history_clip(first.relative_path.clone())
+        .expect("promote older clip");
+    let PromoteClipOutcome::Promoted(moved) = outcome else {
+        panic!("expected Promoted, got {outcome:?}");
+    };
+    assert_eq!(moved.from_relative_path, first.relative_path);
+    assert!(moved.created_at_ms > second.created_at_ms);
+    assert!(moved.to_sidecar_relative_path.is_some());
+
+    let overview = harness.engine.history_overview().expect("overview");
+    assert_eq!(
+        overview.visible_history[0].relative_path,
+        moved.to_relative_path
+    );
+    assert_eq!(overview.visible_history[0].preview_text, "older clip");
+    assert_eq!(
+        overview.visible_history[0].source_app.as_deref(),
+        Some("com.example.editor")
+    );
+    assert_eq!(
+        overview.visible_history[1].relative_path,
+        second.relative_path
+    );
+
+    thread::sleep(WATCH_DEBOUNCE + Duration::from_millis(250));
+    let events = harness.listener.take();
+    assert_eq!(
+        count_matches(&events, |event| matches!(
+            event,
+            CoreEvent::HistoryChanged {
+                added: 1,
+                removed: 1,
+                ..
+            }
+        )),
+        1,
+        "expected single HistoryChanged(added=1, removed=1), got {events:?}"
+    );
+    assert_eq!(
+        count_matches(&events, |event| matches!(
+            event,
+            CoreEvent::HistoryChanged { .. }
+        )),
+        1,
+        "watcher must not emit duplicate events after promote: {events:?}"
+    );
+
+    // Pinned and manual clips are skipped cleanly without emitting events.
+    let skipped_pinned = harness
+        .engine
+        .promote_history_clip(pinned.to_relative_path.clone())
+        .expect("skip pinned");
+    assert_eq!(
+        skipped_pinned,
+        PromoteClipOutcome::Skipped {
+            relative_path: pinned.to_relative_path,
+            reason: PromoteSkipReason::Pinned,
+        }
+    );
+
+    let skipped_manual = harness
+        .engine
+        .promote_history_clip(manual_rel.into())
+        .expect("skip manual");
+    assert_eq!(
+        skipped_manual,
+        PromoteClipOutcome::Skipped {
+            relative_path: manual_rel.to_owned(),
+            reason: PromoteSkipReason::NonStandardFilename,
+        }
+    );
+    assert!(harness.listener.take().is_empty());
+
+    // Missing and invalid paths return expected CoreError variants.
+    assert!(matches!(
+        harness
+            .engine
+            .promote_history_clip("history/2023-11-14/000000000_deadbeef.txt".into()),
+        Err(CoreError::NotFound { .. })
+    ));
+    assert!(matches!(
+        harness
+            .engine
+            .promote_history_clip("history/../pinned/secret.txt".into()),
         Err(CoreError::InvalidPath { .. })
     ));
 }

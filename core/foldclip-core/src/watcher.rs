@@ -18,7 +18,9 @@ use crate::clip::{
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
-use crate::local_cache::{GcReport, LocalCache, ReconcileReport, ReconcileWarningKind};
+use crate::local_cache::{
+    ClearHistoryReport, GcReport, LocalCache, ReconcileReport, ReconcileWarningKind,
+};
 
 use crate::self_write_guard::SelfWriteGuard;
 use crate::sync_folder::{
@@ -157,6 +159,12 @@ impl FileWatcher {
         Ok(hash)
     }
 
+    /// Records an engine-originated deletion so the watcher suppresses its feedback event while
+    /// the path stays absent.
+    pub fn record_self_deletion(&self, relative_path: &str) {
+        self.guard.record_deletion(relative_path);
+    }
+
     /// Stops the background watcher thread and waits for it to exit. Idempotent: later calls are
     /// no-ops.
     ///
@@ -196,6 +204,31 @@ impl FileWatcher {
             &loaded.config,
             self.listener.as_ref(),
         )
+    }
+
+    /// Deletes all `History Clip` files, paired `Sidecar` files, and emptied date directories under
+    /// `history/`, clears `history` rows from the `Local Cache`, records self-deletions to prevent
+    /// watcher feedback loops, and emits `CoreEvent::HistoryChanged` when any clip or cached
+    /// history row was removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::Io`] on filesystem removal failures or
+    /// [`FoldclipError::LocalCache`] on SQLite failures.
+    pub fn clear_history(&self) -> Result<ClearHistoryReport, FoldclipError> {
+        let (report, db_rows_removed) = {
+            let mut cache_guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            cache_guard.clear_history_with_guard(&self.folder, Some(&self.guard))?
+        };
+        let removed = report.clips_removed.max(db_rows_removed);
+        if removed > 0 {
+            self.listener.on_event(CoreEvent::HistoryChanged {
+                added: 0,
+                updated: 0,
+                removed,
+            });
+        }
+        Ok(report)
     }
 }
 

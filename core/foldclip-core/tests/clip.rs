@@ -11,9 +11,10 @@ use common::sample_png_bytes;
 use foldclip_core::sidecar::{read_sidecar, write_sidecar};
 use foldclip_core::{
     atomic_write, blake3_hex, delete_clip, history_relative_path, parse_history_relative_path,
-    parse_pinned_filename, parse_pinned_relative_path, pin_clip, pinned_relative_path, unpin_clip,
-    write_image_history_clip, write_text_history_clip, ClipKind, ClipOrigin, ClipWriteOutcome,
-    ClipZone, FoldclipError, SidecarMetadata, SidecarOption, SyncConfig, SyncFolder,
+    parse_pinned_filename, parse_pinned_relative_path, pin_clip, pinned_relative_path,
+    promote_history_clip, promote_history_clip_at, unpin_clip, write_image_history_clip,
+    write_text_history_clip, ClipKind, ClipOrigin, ClipWriteOutcome, ClipZone, FoldclipError,
+    PromoteClipOutcome, PromoteSkipReason, SidecarMetadata, SidecarOption, SyncConfig, SyncFolder,
     WriteClipOptions, HASH_PREFIX_LEN,
 };
 use posix::to_posix_path;
@@ -936,6 +937,198 @@ fn delete_clip_removes_payload_sidecar_and_empty_dirs() {
     fs::create_dir_all(&dir_clip).expect("create directory named like a clip");
     assert!(matches!(
         delete_clip(&folder, Path::new("history/folder.txt")),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+}
+
+#[test]
+fn promote_history_clip_moves_across_dates_updates_sidecar_and_cleans_empty_dir() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    let old_ts = 1_797_213_181_842; // 2026-12-14T01:53:01.842Z
+    let new_ts = 1_797_299_581_842; // 2026-12-15T01:53:01.842Z
+    let outcome = write_text_history_clip(
+        &folder,
+        &config,
+        "promote me",
+        &WriteClipOptions {
+            created_at_ms: Some(old_ts),
+            sidecar: SidecarOption::Enabled(ClipOrigin {
+                source_app: Some("com.apple.Terminal".to_owned()),
+                source_app_name: Some("Terminal".to_owned()),
+                device: Some("MacBook-Pro".to_owned()),
+            }),
+        },
+    )
+    .expect("write old text clip");
+    let ClipWriteOutcome::Written(written) = outcome else {
+        panic!("expected Written");
+    };
+    let old_sidecar = written.sidecar_relative_path.clone().expect("old sidecar");
+
+    let promoted =
+        promote_history_clip_at(&folder, &config, Path::new(&written.relative_path), new_ts)
+            .expect("promote clip");
+    let PromoteClipOutcome::Promoted(moved) = promoted else {
+        panic!("expected Promoted, got {promoted:?}");
+    };
+
+    assert_eq!(moved.zone, ClipZone::History);
+    assert_eq!(moved.kind, ClipKind::Text);
+    assert_eq!(moved.created_at_ms, new_ts);
+    assert_eq!(moved.from_relative_path, written.relative_path);
+    assert!(moved.to_relative_path.starts_with("history/2026-12-15/"));
+    let new_sidecar = moved
+        .to_sidecar_relative_path
+        .clone()
+        .expect("new sidecar path");
+
+    assert!(!folder.root().join(&written.relative_path).exists());
+    assert!(!folder.root().join(&old_sidecar).exists());
+    assert!(!folder.history_dir().join("2026-12-14").exists());
+    assert_eq!(
+        fs::read_to_string(folder.root().join(&moved.to_relative_path)).expect("read promoted"),
+        "promote me"
+    );
+
+    let sidecar = read_sidecar(&folder.root().join(&new_sidecar)).expect("read updated sidecar");
+    assert_eq!(sidecar.created_at_ms, new_ts);
+    assert_eq!(sidecar.source_app.as_deref(), Some("com.apple.Terminal"));
+    assert_eq!(sidecar.source_app_name.as_deref(), Some("Terminal"));
+    assert_eq!(sidecar.device.as_deref(), Some("MacBook-Pro"));
+
+    // Promoting again to the same timestamp is a no-op skip.
+    let same_ts =
+        promote_history_clip_at(&folder, &config, Path::new(&moved.to_relative_path), new_ts)
+            .expect("same ts promote");
+    assert_eq!(
+        same_ts,
+        PromoteClipOutcome::Skipped {
+            relative_path: moved.to_relative_path.clone(),
+            reason: PromoteSkipReason::AlreadyCurrent,
+        }
+    );
+
+    // Same-date promotion preserves the directory when another clip remains.
+    let sibling = write_text_history_clip(
+        &folder,
+        &config,
+        "sibling clip",
+        &WriteClipOptions {
+            created_at_ms: Some(new_ts + 1_000),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("write sibling");
+    let ClipWriteOutcome::Written(sibling) = sibling else {
+        panic!("expected Written sibling");
+    };
+    let promoted_no_sidecar = promote_history_clip_at(
+        &folder,
+        &config,
+        Path::new(&sibling.relative_path),
+        new_ts + 5_000,
+    )
+    .expect("promote without sidecar");
+    let PromoteClipOutcome::Promoted(moved_sibling) = promoted_no_sidecar else {
+        panic!("expected Promoted sibling");
+    };
+    assert_eq!(moved_sibling.from_sidecar_relative_path, None);
+    assert_eq!(moved_sibling.to_sidecar_relative_path, None);
+    assert!(folder.history_dir().join("2026-12-15").is_dir());
+    assert!(folder.root().join(&moved.to_relative_path).is_file());
+    assert!(folder
+        .root()
+        .join(&moved_sibling.to_relative_path)
+        .is_file());
+}
+
+#[test]
+fn promote_history_clip_handles_images_skips_pinned_and_manual_and_validates_errors() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    // Image history clip promoted to current UTC time.
+    let png = sample_png_bytes(32, 32);
+    let image_outcome = write_image_history_clip(
+        &folder,
+        &config,
+        &png,
+        &WriteClipOptions {
+            created_at_ms: Some(1_700_000_000_000),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("write image clip");
+    let ClipWriteOutcome::Written(image_written) = image_outcome else {
+        panic!("expected Written image");
+    };
+    let promoted_image =
+        promote_history_clip(&folder, &config, Path::new(&image_written.relative_path))
+            .expect("promote image");
+    let PromoteClipOutcome::Promoted(moved_image) = promoted_image else {
+        panic!("expected Promoted image");
+    };
+    assert_eq!(moved_image.kind, ClipKind::Image);
+    assert!(moved_image.created_at_ms > 1_700_000_000_000);
+    assert!(!folder.root().join(&image_written.relative_path).exists());
+    assert!(folder.root().join(&moved_image.to_relative_path).is_file());
+
+    // Pinned clip is skipped untouched.
+    let pinned = pin_clip(&folder, &config, Path::new(&moved_image.to_relative_path))
+        .expect("pin image clip");
+    let skipped_pinned =
+        promote_history_clip(&folder, &config, Path::new(&pinned.to_relative_path))
+            .expect("promote pinned clip should skip");
+    assert_eq!(
+        skipped_pinned,
+        PromoteClipOutcome::Skipped {
+            relative_path: pinned.to_relative_path.clone(),
+            reason: PromoteSkipReason::Pinned,
+        }
+    );
+    assert!(folder.root().join(&pinned.to_relative_path).is_file());
+
+    // Manually placed non-standard history file is skipped untouched.
+    let manual_rel = "history/2026-12-15/my_manual_note.md";
+    atomic_write(&folder.root().join(manual_rel), b"# manual note").expect("write manual file");
+    let skipped_manual =
+        promote_history_clip(&folder, &config, Path::new(manual_rel)).expect("skip manual file");
+    assert_eq!(
+        skipped_manual,
+        PromoteClipOutcome::Skipped {
+            relative_path: manual_rel.to_owned(),
+            reason: PromoteSkipReason::NonStandardFilename,
+        }
+    );
+    assert!(folder.root().join(manual_rel).is_file());
+
+    // Missing and invalid paths return explicit errors.
+    assert!(matches!(
+        promote_history_clip(
+            &folder,
+            &config,
+            Path::new("history/2026-12-15/015301842_a1b2c3d4.txt")
+        ),
+        Err(FoldclipError::NotFound(_))
+    ));
+    assert!(matches!(
+        promote_history_clip(&folder, &config, Path::new("history/../pinned/secret.txt")),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        promote_history_clip(&folder, &config, Path::new("snippets/group/note.md")),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        promote_history_clip(
+            &folder,
+            &config,
+            Path::new("history/2026-12-15/015301842_a1b2c3d4.meta.toml")
+        ),
         Err(FoldclipError::InvalidPath(_))
     ));
 }

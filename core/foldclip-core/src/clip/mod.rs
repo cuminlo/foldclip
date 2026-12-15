@@ -5,6 +5,7 @@ mod delete;
 mod naming;
 mod payload;
 mod pin;
+mod promote;
 mod write;
 
 pub use delete::delete_clip;
@@ -18,6 +19,7 @@ pub use naming::{
 };
 pub use payload::{load_clip_image, load_clip_text};
 pub use pin::{pin_clip, unpin_clip};
+pub use promote::{promote_history_clip, promote_history_clip_at};
 pub use write::{write_image_history_clip, write_text_history_clip};
 
 use crate::model::{ClipKind, ClipZone};
@@ -132,6 +134,31 @@ pub struct MovedClip {
     pub created_at_ms: i64,
     /// Payload size in bytes on disk.
     pub byte_size: u64,
+}
+
+/// Reason [`promote_history_clip`] skipped modifying a `Clip` on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromoteSkipReason {
+    /// Target is a `Pinned Clip` under `pinned/` and is left untouched.
+    Pinned,
+    /// Target is a manually placed file without a standard `history/` timestamp filename.
+    NonStandardFilename,
+    /// Target already resides at the exact destination path for the requested timestamp.
+    AlreadyCurrent,
+}
+
+/// Result of attempting to promote a `History Clip` to a newer UTC timestamp.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PromoteClipOutcome {
+    /// The standard `History Clip` (and optional `Sidecar`) was moved to the newer timestamp path.
+    Promoted(MovedClip),
+    /// The file was left untouched on disk without error.
+    Skipped {
+        /// Path relative to the `Sync Folder` root (POSIX `/` separators).
+        relative_path: String,
+        /// Why the file was skipped.
+        reason: PromoteSkipReason,
+    },
 }
 
 /// Components parsed from a standard `history/YYYY-MM-DD/<HHMMSSmmm>_<hash8>.<ext>` path.
