@@ -24,12 +24,14 @@ When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the 
 - **POSIX relative path normalization**: Persist and return all `Sync Folder`-relative paths with forward slashes (`/`) regardless of host OS.
 - **Boundary validation on constructed paths**: Reject empty values, path separators, and `..` segments when accepting caller-supplied extensions, directory names, or hash prefixes used to build disk paths.
 - **Hands off manual user files**: Deduplication, cleanup, and **Sidecar** pairing must target only standard-named, extension-whitelisted files; leave manually placed or unrecognized files untouched.
+- **Match magic bytes to file extensions**: Validate that detected container formats (`ImageFormat`) match the file's whitelisted extension; reject forged or mismatched extensions.
 
 ### Transactional Disk Mutations
 
 - **Write-new-then-delete-old**: Always complete atomic write and post-write verification of a new **History Clip** before removing superseded duplicates or old **Sidecar** files.
 - **Clean up partial failures**: If post-write hash verification or **Sidecar** persistence fails on a newly created path, remove the newly created file before returning the error.
 - **Respect disabled options on overwrite**: When writing or overwriting a **Clip** with **Sidecar** disabled (or empty/whitespace-only origin metadata), remove any stale `.meta.toml` paired with that target path.
+- **Protect zone root directories during cleanup and rollback**: Recursive parent cleanup after deletes or failed moves must stop before removing `history/`, `pinned/`, or `snippets/` root directories.
 
 ### Domain Consistency
 

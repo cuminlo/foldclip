@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ -d "core/target" ]; then
+    echo "error: local core/target/ directory detected; remove it to keep local disk clean (CI-First Rust workflow)" >&2
+    exit 1
+fi
+
+if [ -n "$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')" ] && command -v rustfmt >/dev/null 2>&1; then
+    git diff --cached --name-only -z --diff-filter=ACMR -- '*.rs' | xargs -0 rustfmt --edition 2021 --check
+fi
