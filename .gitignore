@@ -1,0 +1,36 @@
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Rust
+/target/
+**/target/
+Cargo.lock
+
+# Xcode / Swift
+DerivedData/
+*.xcuserdata
+*.xcworkspace/xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Android / Gradle
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.cxx/
+captures/
+
+# Editors & Temp
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

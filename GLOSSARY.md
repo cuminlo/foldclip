@@ -1,0 +1,45 @@
+# Foldclip
+
+Foldclip 是一个把剪贴板历史、置顶内容与常用文本片段直接存放在本地文件夹中的跨平台工具。本词汇表定义产品与系统共用的核心概念边界。
+
+## Language
+
+**Sync Folder**（同步文件夹）:
+用户指定的本地根目录，是 Foldclip 唯一的持久数据源，可由任意第三方同步工具跨设备同步。
+_Avoid_: `sync_dir`, 数据目录, 同步根目录
+
+**Clip**（剪贴条目）:
+用户复制并被 Foldclip 保存的单条文本或图片内容，分为 **History Clip** 与 **Pinned Clip**。
+_Avoid_: 历史项, 剪贴板记录, HistoryItem
+
+**History Clip**（历史条目）:
+保存在滚动历史区的 **Clip**，受保留条数与天数上限的自动清理策略管控。
+_Avoid_: 普通历史, 滚动记录
+
+**Pinned Clip**（置顶条目）:
+保存在置顶区的 **Clip**，豁免自动清理并在列表顶部优先展示。
+_Avoid_: 收藏项, 固定记录
+
+**Fold Group**（折叠组）:
+历史列表中按固定条数分段折叠的区间（如 `11–20`），用于在未搜索时保持列表紧凑。
+_Avoid_: 分段, 历史分组
+
+**Snippet**（片段）:
+用户主动维护的可复用纯静态文本模板，归属于某个 **Snippet Group**。
+_Avoid_: 代码片段, 模板
+
+**Snippet Group**（片段分组）:
+用于归类 **Snippet** 的一级分组，在界面中可折叠展示与启停。
+_Avoid_: Folder, Snippet Folder, 片段目录
+
+**Local Cache**（本机缓存）:
+仅存放在当前设备本地、绝不进入 **Sync Folder** 的衍生数据（搜索索引与缩略图），可随时销毁并重建。
+_Avoid_: database, sync cache
+
+**Sidecar**（伴生元数据）:
+与 **Clip** 配对的可选辅助元数据文件，用于记录来源应用和写入设备等非正文信息，删除不影响 **Clip** 本身。
+_Avoid_: metadata file, frontmatter
+
+**Reconcile**（对账）:
+扫描 **Sync Folder** 并将磁盘实际状态增量同步到 **Local Cache** 的过程。
+_Avoid_: sync, refresh, reindex

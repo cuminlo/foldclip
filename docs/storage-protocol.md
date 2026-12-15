@@ -1,0 +1,203 @@
+# Foldclip 存储协议规范 (Storage Protocol v1.0)
+
+> 本规范定义 Foldclip **Sync Folder** 的全部磁盘布局、文件命名、元数据格式、手工文件兼容规则、防回环写入与多端同步一致性策略。术语定义见根目录 [`GLOSSARY.md`](../GLOSSARY.md)。
+
+---
+
+## 1. 顶层目录树规范
+
+用户可在各端自由指定任意本地文件夹作为 **Sync Folder**（例如 macOS 的 `~/Sync/Foldclip`，Android 的 `/storage/emulated/0/Sync/Foldclip`）：
+
+```text
+<Sync Folder>/
+├── config.toml                                 # 跨端共享策略配置（保留上限、图片限制、默认折叠条数等）
+├── .gitignore                                  # 初始化时自动生成（如不存在），方便直接 git init
+├── .stignore                                   # 可选模板提示（不强行覆盖用户已有 .stignore）
+├── history/                                    # History Clip 滚动历史区（受自动清理管控）
+│   ├── 2026-12-14/                             # 按 UTC 日期分层，避免单目录万级小文件
+│   │   ├── 231509120_7a3f9c12.txt              # 纯文本原始文件（逐字节等于剪贴板原文）
+│   │   ├── 231509120_7a3f9c12.meta.toml        # 可选 Sidecar 元数据（仅记录来源 App/设备时存在）
+│   │   └── 232044501_e4b108da.png              # 原始图片文件
+│   └── 2026-12-15/
+│       └── 015301842_a1b2c3d4.txt
+├── pinned/                                     # Pinned Clip 置顶区（豁免清理，用户拖入文件即置顶）
+│   ├── 20261215T015301842Z_a1b2c3d4.txt
+│   └── 20261215T015301842Z_a1b2c3d4.meta.toml
+└── snippets/                                   # Snippet 区（一级子目录 = Snippet Group，单 .md = 单条 Snippet）
+    ├── 01_工作常用/
+    │   ├── _folder.toml                        # 可选分组元数据（显示名、排序、启用状态）
+    │   ├── 01_个人邮箱.md
+    │   └── 02_会议纪要模板.md
+    └── 02_开发命令/
+        ├── 01_Git清理分支.md
+        └── 02_Docker查看日志.md
+```
+
+### 1.1 严禁进入 **Sync Folder** 的本机私有数据
+
+以下数据必须存放在各操作系统的本机应用目录，严禁写入 **Sync Folder**：
+
+- **Local Cache**（`index.db`、`index.db-wal`、`index.db-shm`、`thumbnails/*.webp`）：
+  - macOS：`~/Library/Caches/com.foldclip.app/`
+  - Android：`context.cacheDir/foldclip/`
+- **本机偏好设置**（同步文件夹路径、本机全局快捷键、自动粘贴开关、弹窗位置、本机应用黑名单、Shizuku 开关、暂停录制状态）：
+  - macOS：`UserDefaults` / `~/Library/Application Support/com.foldclip.app/local.toml`
+  - Android：`DataStore` / `context.filesDir/local.toml`
+
+---
+
+## 2. 历史记录区规范 (`history/`)
+
+### 2.1 目录与标准文件名格式
+
+- **日期子目录**：`history/YYYY-MM-DD/`（严格使用 **UTC 日期**，防止跨时区设备产生时序倒挂）。
+- **标准文件名**：`<HHMMSSmmm>_<hash8>.<ext>`
+  - `HHMMSSmmm`：9 位 UTC 时分秒毫秒（如 `015301842` 表示 `01:53:01.842 UTC`）。
+  - `hash8`：文件内容 **BLAKE3 哈希的前 8 位小写十六进制字符**。
+  - `ext`：
+    - 文本固定写成 `.txt`（UTF-8 编码，无 BOM，完整保留原始换行符与空格，不含任何包裹语法）。
+    - 图片按源格式或无损 PNG 写成 `.png` / `.jpg` / `.jpeg` / `.webp`（默认截屏落盘为 `.png`）。
+
+### 2.2 可选 **Sidecar** 元数据 (`*.meta.toml`)
+
+与 **Clip** 主文件同目录、同主文件名加 `.meta.toml` 后缀（例如 `015301842_a1b2c3d4.meta.toml`）：
+
+```toml
+schema = 1
+created_at_ms = 1797299581842
+source_app = "com.microsoft.VSCode"    # 可选：来源应用 Bundle ID 或包名
+source_app_name = "Visual Studio Code" # 可选：可读应用名
+device = "MacBook-Pro"                 # 可选：写入设备名
+```
+
+- **可选性**：删除 `.meta.toml` 不影响主内容文件的识别与展示；主内容文件被删除时，孤立的 **Sidecar** 会被核心引擎自动清理。
+- **隐私简洁**：当用户关闭“记录来源应用与设备名”选项时，完全不生成 **Sidecar**，目录里只保留纯粹的内容文件。
+
+### 2.3 外部手工拖入文件的兼容规则
+
+当用户在文件管理器中直接把 `.md`、`.txt` 或图片拖入 `history/` 或任意日期子目录时：
+
+1. **识别白名单扩展名**：
+   - 文本：`.txt`、`.md`、`.json`、`.yaml`、`.yml`、`.toml`、`.csv`、`.log`（需为合法 UTF-8，且文件大小 ≤ 文本软上限 10 MB）。
+   - 图片：`.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`（需通过魔数头校验，且 ≤ `config.toml` 配置的 `max_image_size_mb`）。
+2. **时间戳兜底策略**：
+   - 优先解析路径标准格式 `YYYY-MM-DD/HHMMSSmmm`；
+   - 其次读取同名 **Sidecar** 的 `created_at_ms`；
+   - 均无时，回退使用文件系统 `mtime`（若无则用首次发现时间戳）。
+3. **绝不篡改用户文件**：核心引擎禁止私自重命名或移动用户手工放入的文件（除非用户主动在 App 内执行置顶或删除）。
+
+---
+
+## 3. 置顶区规范 (`pinned/`)
+
+- **物理隔离与直觉操作**：**Pinned Clip** 独立存放于 `pinned/`，自动清理器只扫描 `history/`，物理上消除误删风险；用户把任意合规文件直接拖入 `pinned/` 即视为置顶，移出即取消置顶。
+- **标准文件名**：`<YYYYMMDDTHHMMSSmmmZ>_<hash8>.<ext>`（扁平存放），同样支持可选同名 **Sidecar** 与用户手工拖入的普通文本/图片文件。
+- **置顶 / 取消置顶操作**：
+  - **置顶（Pin）**：将 `history/YYYY-MM-DD/<time>_<hash>.<ext>`（及 **Sidecar**）原子移动并重命名到 `pinned/<YYYYMMDDTHHMMSSmmmZ>_<hash>.<ext>`。
+  - **取消置顶（Unpin）**：从 `pinned/` 原子移回对应 UTC 日期的 `history/YYYY-MM-DD/` 目录。
+
+---
+
+## 4. 片段区规范 (`snippets/`)
+
+### 4.1 目录与文件映射规则
+
+- **一级子目录 = Snippet Group**：
+  - v1 规范锁定为单层分组（对齐“**Snippet Group** → **Snippet**”两级结构）。若用户手动创建了深层子目录，展示时将路径展平（如 `开发/Docker`），不报错、不丢失。
+  - 若用户在 `snippets/` 根目录直接放置 `.md` 或 `.txt` 文件，自动归入内置虚拟分组 `"未分组 (Uncategorized)"` 展示。
+- **单个 `.md`（或 `.txt`）文件 = 单条 Snippet**：
+  - 默认标题为去掉扩展名与可选数字排序前缀后的文件名（如 `01_个人邮箱.md` → 展示标题 `个人邮箱`，默认排序权重 `1`）。
+  - **Snippet** 正文纯静态原样粘贴，不解析任何动态变量。
+
+### 4.2 可选分组元数据 (`_folder.toml`)
+
+放在 **Snippet Group** 目录内部（例如 `snippets/01_工作常用/_folder.toml`），完全可选：
+
+```toml
+schema = 1
+name = "工作常用"      # 显式覆盖目录名（例如目录名不便包含特殊符号时）
+order = 10            # 分组显示顺序（升序，缺省按目录名前缀数字或字典序）
+enabled = true        # false 时在弹窗中隐藏该分组
+```
+
+### 4.3 **Snippet** 可选 YAML Frontmatter 白名单解析规则
+
+```markdown
+---
+title: Git 强制同步远程分支
+order: 20
+enabled: true
+---
+git fetch --all && git reset --hard origin/main
+```
+
+**解析铁律（防止误伤本身以 `---` 开头的 Markdown/YAML 模板）**：
+1. 仅当文件第 1 行精确为 `---`（允许 `\r\n`）、之后存在单独成行的闭合 `---`；
+2. 且中间块能被严格解析为合法 YAML Mapping，**并且所有顶层键均为 Foldclip 白名单键的子集**（白名单：`title`、`order`、`enabled`、`foldclip`）；
+3. 满足以上全部条件时，才剥离 Frontmatter 并以余下内容（去掉闭合 `---` 后的首个换行符）作为粘贴正文；
+4. **若不满足**（例如文章模板自带 `author`、`tags`、`date` 等字段，或仅仅是 Markdown 分隔线），则**将整篇文件 100% 原封不动视为粘贴正文**；
+5. **写入克制原则**：通过 App 内置编辑器保存 **Snippet** 时，如果 `enabled == true` 且标题与文件名一致、排序已由文件名前缀表达，默认不写入 Frontmatter。
+
+---
+
+## 5. 跨端共享配置 (`config.toml`)
+
+存放于 `<Sync Folder>/config.toml`，保证 macOS 与 Android 遵守一致的保留与展示策略：
+
+```toml
+schema = 1
+
+[history]
+max_items = 1000            # history/ 最大保留条数（0 表示不限）
+max_age_days = 90           # history/ 最大保留天数（0 表示不限）
+max_image_size_mb = 10      # 单张图片最大允许落盘体积（MB）
+max_text_size_mb = 10       # 单条文本最大允许落盘体积（MB）
+move_to_top_on_paste = true # 粘贴旧 History Clip 时是否刷新时间戳顶到最新
+
+[display]
+default_visible_history = 10 # 未搜索时直接展开的最近 History Clip 条数
+fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
+```
+
+- `config.toml` 不存在时以内置默认值运行，首次在界面修改配置时再原子创建。
+- 某字段缺失或格式错误时，单项回退默认值并发出警告通知，绝不导致启动崩溃。
+
+---
+
+## 6. 同步安全、防回环与一致性机制
+
+### 6.1 原子写入与忽略规则
+
+所有平台写入 **Sync Folder** 时必须遵循 **Write-Temp-Sync-Rename**：
+1. 在目标文件同级目录创建临时文件 `.foldclip-tmp-<uuid>`；
+2. 写入完整字节并执行 `sync_all()`；
+3. 原子 `rename` 到最终目标文件名。
+
+文件监听与扫描器强制忽略以下路径：
+- 所有以 `.` 开头的文件与目录（如 `.git/`、`.stfolder/`、`.foldclip-tmp-*`、`.DS_Store`、`.syncthing.*.tmp`）；
+- `Thumbs.db`、`desktop.ini`；
+- 匹配 `*.sync-conflict-*` 的 Syncthing 冲突文件：对于 `snippets/` 中出现的冲突文件，索引器保留读取并触发冲突提醒事件，提示用户在界面中比对合并。
+
+### 6.2 双向防回环状态机
+
+1. **写入 → File Watcher 防回环**：核心引擎维护近期自写路径缓存 `SelfWriteGuard`（相对路径 → BLAKE3 哈希 + 时间戳，TTL 3 秒）。完成原子写入并更新 **Local Cache** 后登记该记录；Watcher 收到 `FSEvents` / `inotify` 事件时，若路径与当前文件内容哈希命中缓存，直接跳过。
+2. **主动粘贴 → 系统剪贴板监听器防回环**：
+   - **macOS**：写回系统剪贴板时附加自定义类型标记 `org.foldclip.internal` 并记录最新的 `NSPasteboard.changeCount`，轮询器命中该标记或 `changeCount` 时直接忽略。
+   - **Android**：记录内部写回的内容哈希 + 2 秒抑制窗口，遇到同哈希回声直接跳过。
+
+### 6.3 去重与自动清理（GC）
+
+- **去重规则**：
+  - 每次写入新内容前先计算全内容 BLAKE3 哈希 `H`。
+  - **若 `pinned/` 中已存在哈希为 `H` 的 Pinned Clip**：**直接跳过写入 `history/`，且不修改 `pinned/` 原文件**（置顶条目已固定位于列表顶部，零冗余副本、零无谓跨端同步）。
+  - **若 `history/` 中已存在哈希为 `H` 的 History Clip（且为标准命名文件）**：先原子写入新时间戳文件并校验成功，再删除旧文件及旧 **Sidecar**，最后更新 **Local Cache**（永远先写新后删旧）。
+- **自动清理**：
+  - 启动完成首次 **Reconcile** 延迟 15 秒后，以及每累计新增 20 条 **History Clip** 时节流触发。
+  - 严格限定在 `history/` 内，按时间倒序保留前 `max_items` 条并剔除早于 `now - max_age_days` 的条目；删除对应原始文件、**Sidecar**、索引行及缓存缩略图，并清理变空的 `YYYY-MM-DD/` 目录。
+
+### 6.4 **Reconcile**（全量对账）
+
+在 App 冷启动、Android 切回前台或用户手动触发时执行：
+1. 快速遍历 **Sync Folder**（仅 `stat` 路径、大小与 `mtime`，与 **Local Cache** 中的文件索引表比对）；
+2. 新增文件计算 BLAKE3、解析元数据与正文入库；变更文件重新读取并更新索引；已删文件移除索引与缩略图缓存；
+3. 全程在单个批量事务内执行，1000 个文件的无变更快速 **Reconcile** 目标耗时 `< 50 ms`。
