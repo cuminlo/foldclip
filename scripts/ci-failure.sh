@@ -34,8 +34,7 @@ fi
 
 echo "CI run $run_id: $conclusion"
 log=$(gh run view "$run_id" --log-failed 2>&1 \
-  | perl -pe 's/\e\[[0-9;]*m//g' \
-  | sed -E 's/^[^\t]*\t[^\t]*\t//')
+  | perl -pe 's/\e\[[0-9;]*m//g; s/\^\[\[[0-9;]*m//g; s/^\xEF\xBB\xBF//; s/^[^\t]*\t[^\t]*\t//; s/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //')
 excerpt=$(printf '%s\n' "$log" | grep -E -A12 '^error|error\[|panicked|FAILED' | head -120 || true)
 if [ -n "$excerpt" ]; then
   printf '%s\n' "$excerpt"
