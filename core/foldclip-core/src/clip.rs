@@ -258,7 +258,7 @@ pub fn parse_pinned_filename(file_name: &str) -> Option<ParsedPinnedFilename> {
         return None;
     }
     let bytes = ts_str.as_bytes();
-    if !ts_str.is_ascii() || bytes.len() != 18 || bytes[8] != b'T' || bytes[17] != b'Z' {
+    if !ts_str.is_ascii() || bytes.len() != 19 || bytes[8] != b'T' || bytes[18] != b'Z' {
         return None;
     }
 
@@ -266,7 +266,7 @@ pub fn parse_pinned_filename(file_name: &str) -> Option<ParsedPinnedFilename> {
     let month = u32::try_from(parse_ascii_digits(&ts_str[4..6])?).ok()?;
     let day = u32::try_from(parse_ascii_digits(&ts_str[6..8])?).ok()?;
     let days = days_from_civil(year, month, day)?;
-    let ms_of_day = parse_hhmmssmmm(&ts_str[9..17])?;
+    let ms_of_day = parse_hhmmssmmm(&ts_str[9..18])?;
     let created_at_ms = days.checked_mul(MS_PER_DAY)?.checked_add(ms_of_day)?;
 
     Some(ParsedPinnedFilename {
