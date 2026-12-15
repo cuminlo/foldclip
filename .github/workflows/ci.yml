@@ -102,6 +102,8 @@ jobs:
   ffi-bindings:
     name: UniFFI Bindings
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

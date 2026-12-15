@@ -339,7 +339,12 @@ fn load_snippet_file(
     relative_path_posix: &str,
     owning: &OwningGroupContext,
 ) -> Result<Snippet, FoldclipError> {
-    let raw = read_bounded_utf8_file(full_path, SNIPPET_READ_LIMIT_BYTES, ClipKind::Text)?;
+    let raw = read_bounded_utf8_file(
+        full_path,
+        relative_path_posix,
+        SNIPPET_READ_LIMIT_BYTES,
+        ClipKind::Text,
+    )?;
     let parsed = parse_snippet_content(&raw);
     let filename = full_path
         .file_name()

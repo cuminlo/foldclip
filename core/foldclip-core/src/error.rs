@@ -67,7 +67,8 @@ pub enum FoldclipError {
     /// File payload is not valid UTF-8.
     #[error("invalid UTF-8 file at {}: {source}", path.display())]
     InvalidUtf8 {
-        /// Path to the unreadable UTF-8 file.
+        /// Path to the invalid UTF-8 file, relative to the `Sync Folder` root (POSIX `/`
+        /// separators).
         path: PathBuf,
         /// Underlying UTF-8 I/O error.
         #[source]
@@ -84,7 +85,7 @@ pub enum FoldclipError {
         path.display()
     )]
     WriteVerificationFailed {
-        /// Destination path of the written clip file.
+        /// Relative path of the written clip file (POSIX `/` separators).
         path: PathBuf,
         /// Expected 64-character lowercase BLAKE3 hex digest.
         expected_hash: String,

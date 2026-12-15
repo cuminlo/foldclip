@@ -403,7 +403,7 @@ fn inspect_clip_file_inner(
                     }
                 }
             };
-            let (hash, preview, indexed) = inspect_text_file(&abs_path, index_mode)?;
+            let (hash, preview, indexed) = inspect_text_file(&abs_path, &posix_rel, index_mode)?;
             (hash, preview, indexed, None, None)
         }
         ClipKind::Image => {
@@ -526,6 +526,7 @@ enum TextIndexMode {
 
 fn inspect_text_file(
     path: &Path,
+    relative_path: &str,
     index_mode: TextIndexMode,
 ) -> Result<(String, String, String), FoldclipError> {
     let mut file = File::open(path)?;
@@ -571,7 +572,7 @@ fn inspect_text_file(
                 }
                 Err(err) if err.error_len().is_some() => {
                     return Err(FoldclipError::InvalidUtf8 {
-                        path: path.to_path_buf(),
+                        path: PathBuf::from(relative_path),
                         source: io::Error::new(ErrorKind::InvalidData, err),
                     });
                 }
@@ -591,7 +592,7 @@ fn inspect_text_file(
                 }
                 if err.error_len().is_some() {
                     return Err(FoldclipError::InvalidUtf8 {
-                        path: path.to_path_buf(),
+                        path: PathBuf::from(relative_path),
                         source: io::Error::new(ErrorKind::InvalidData, err),
                     });
                 }
@@ -604,7 +605,7 @@ fn inspect_text_file(
         let err = std::str::from_utf8(&pending_utf8)
             .expect_err("non-empty pending UTF-8 tail cannot be valid UTF-8");
         return Err(FoldclipError::InvalidUtf8 {
-            path: path.to_path_buf(),
+            path: PathBuf::from(relative_path),
             source: io::Error::new(ErrorKind::InvalidData, err),
         });
     }

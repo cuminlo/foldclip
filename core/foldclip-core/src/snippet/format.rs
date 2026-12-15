@@ -180,7 +180,21 @@ pub fn render_snippet_content(input: &SnippetRenderInput<'_>) -> String {
 /// [`FoldclipError::InvalidUtf8`] if `_folder.toml` is not valid UTF-8.
 pub fn read_folder_metadata(dir: &Path) -> Result<Option<SnippetGroupMetadata>, FoldclipError> {
     let path = dir.join(FOLDER_META_FILE_NAME);
-    let raw = match read_bounded_utf8_file(&path, FOLDER_META_READ_LIMIT_BYTES, ClipKind::Text) {
+    let relative_path = dir.file_name().map_or_else(
+        || FOLDER_META_FILE_NAME.to_owned(),
+        |name| {
+            format!(
+                "snippets/{}/{FOLDER_META_FILE_NAME}",
+                name.to_string_lossy()
+            )
+        },
+    );
+    let raw = match read_bounded_utf8_file(
+        &path,
+        &relative_path,
+        FOLDER_META_READ_LIMIT_BYTES,
+        ClipKind::Text,
+    ) {
         Ok(content) => content,
         Err(FoldclipError::Io(err)) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),

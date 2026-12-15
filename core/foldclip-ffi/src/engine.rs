@@ -4,24 +4,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foldclip_core::{
-    create_snippet, create_snippet_group, delete_snippet, delete_snippet_group, emit_zone_changes,
-    list_snippet_groups, list_snippets, pin_clip, read_snippet, unpin_clip, update_snippet,
-    update_snippet_group, write_image_history_clip, write_text_history_clip, FileWatcher,
-    LocalCache, ReconcileReport, ReconcileWarningKind, SearchOptions, SyncConfig, SyncFolder,
+    create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
+    emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, pin_clip,
+    read_snippet, unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
+    write_text_history_clip, FileWatcher, LocalCache, ReconcileReport, SearchOptions,
+    SyncConfig as CoreSyncConfig, SyncFolder,
 };
 
 use crate::error::CoreError;
 use crate::listener::{CoreEventListener, ListenerBridge};
 use crate::types::{
-    widen, ClipSummary, ClipWriteOutcome, CreateSnippetGroupRequest, CreateSnippetRequest,
-    GcReport, HistoryOverview, MovedClip, SearchResults, SearchScope, Snippet, SnippetGroup,
-    SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
+    widen, ClipSummary, ClipWriteOutcome, ConfigSnapshot, CreateSnippetGroupRequest,
+    CreateSnippetRequest, GcReport, HistoryOverview, MovedClip, SearchResults, SearchScope,
+    Snippet, SnippetGroup, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest,
+    UpdateSnippetRequest, WriteClipOptions,
 };
 
 /// Owns the `Sync Folder`, the `Local Cache` and the background file watcher for one client.
 ///
-/// Create with [`CoreEngine::open`]; dropping the last handle stops the watcher thread. Every
-/// method reloads `config.toml` first so edits made outside the app apply without a restart.
+/// Create with [`CoreEngine::open`]; dropping the last handle or calling [`CoreEngine::close`]
+/// stops the watcher thread. Clip, snippet and config methods reload `config.toml` first so edits
+/// made outside the app apply without a restart; cache-only queries (`search`, `stats`,
+/// `thumbnail_path`, `trim_memory`, snippet reads) use the last reconciled state.
 #[derive(uniffi::Object)]
 pub struct CoreEngine {
     folder: SyncFolder,
@@ -156,28 +160,55 @@ impl CoreEngine {
         Ok(path.exists().then(|| path.to_string_lossy().into_owned()))
     }
 
-    /// Re-scans the `Sync Folder` into the `Local Cache` and emits the resulting events
-    /// (including snippet conflict copies) to the listener. Use after the app returns from the
-    /// background or a sync tool finishes.
+    /// Reads `<Sync Folder>/config.toml` with per-field fallbacks and the warnings it produced.
+    ///
+    /// # Errors
+    ///
+    /// Returns a config error if `config.toml` cannot be read.
+    pub fn config(&self) -> Result<ConfigSnapshot, CoreError> {
+        let loaded = CoreSyncConfig::load_from_folder(self.folder.root())?;
+        Ok(ConfigSnapshot {
+            config: loaded.config.into(),
+            existed: loaded.existed,
+            warnings: loaded.warnings.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Validates and writes the whole `config.toml`, then returns the reloaded snapshot.
+    ///
+    /// `config.toml` is deliberately not registered as a self-write: the watcher notices the
+    /// external-style change and reloads its effective configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidConfig`] when a limit is zero or the schema is `0`, or
+    /// [`CoreError::Serialization`] / [`CoreError::Io`] if the file cannot be written.
+    pub fn update_config(&self, config: SyncConfig) -> Result<ConfigSnapshot, CoreError> {
+        let core_config: CoreSyncConfig = config.into();
+        core_config.save_to_folder(self.folder.root())?;
+        self.config()
+    }
+
+    /// Stops the background file watcher thread and joins it. Idempotent: later calls are
+    /// no-ops. The engine stays usable for queries and writes, but external file changes are no
+    /// longer observed.
+    pub fn close(&self) {
+        self.watcher.stop();
+    }
+
+    /// Re-scans the `Sync Folder` into the `Local Cache`, emits any `config.toml` warnings and
+    /// the resulting zone changes. Use after the app returns from the background or a sync tool
+    /// finishes. Snippet conflict copies reach the listener as `ConflictDetected` from the file
+    /// watcher only, so repeated calls do not re-announce old conflicts.
     ///
     /// # Errors
     ///
     /// Returns a config, [`CoreError::Io`], or [`CoreError::LocalCache`] error.
     pub fn reconcile(&self) -> Result<(), CoreError> {
-        let config = self.load_config()?;
-        let report = self.reconcile_cache(&config)?;
+        let loaded = CoreSyncConfig::load_from_folder(self.folder.root())?;
+        emit_config_warnings(&self.listener, &loaded.warnings);
+        let report = self.reconcile_cache(&loaded.config)?;
         emit_zone_changes(&self.listener, &report);
-        for warning in &report.warnings {
-            if warning.kind == ReconcileWarningKind::ConflictSnippet {
-                foldclip_core::CoreEventListener::on_event(
-                    &self.listener,
-                    foldclip_core::CoreEvent::ConflictDetected {
-                        relative_path: warning.relative_path.clone(),
-                        message: warning.message.clone(),
-                    },
-                );
-            }
-        }
         Ok(())
     }
 
@@ -270,7 +301,7 @@ impl CoreEngine {
         request: CreateSnippetGroupRequest,
     ) -> Result<SnippetGroup, CoreError> {
         let group = create_snippet_group(&self.folder, &request.into())?;
-        self.finish_snippet_write()?;
+        self.finish_snippet_write(&[])?;
         Ok(group.into())
     }
 
@@ -285,7 +316,7 @@ impl CoreEngine {
         request: UpdateSnippetGroupRequest,
     ) -> Result<SnippetGroup, CoreError> {
         let group = update_snippet_group(&self.folder, &group_id, &request.into())?;
-        self.finish_snippet_write()?;
+        self.finish_snippet_write(&[])?;
         Ok(group.into())
     }
 
@@ -296,7 +327,7 @@ impl CoreEngine {
     /// Returns [`CoreError::NotFound`] if `group_id` is unknown.
     pub fn delete_snippet_group(&self, group_id: String) -> Result<(), CoreError> {
         delete_snippet_group(&self.folder, &group_id)?;
-        self.finish_snippet_write()
+        self.finish_snippet_write(&[])
     }
 
     /// Creates a snippet from a title and body, then emits `SnippetsChanged`.
@@ -307,7 +338,7 @@ impl CoreEngine {
     /// [`CoreError::AlreadyExists`] for a duplicate title.
     pub fn create_snippet(&self, request: CreateSnippetRequest) -> Result<Snippet, CoreError> {
         let snippet = create_snippet(&self.folder, &request.into())?;
-        self.finish_snippet_write()?;
+        self.finish_snippet_write(&[&snippet.summary.relative_path])?;
         Ok(snippet.into())
     }
 
@@ -322,7 +353,7 @@ impl CoreEngine {
         request: UpdateSnippetRequest,
     ) -> Result<Snippet, CoreError> {
         let snippet = update_snippet(&self.folder, &relative_path, &request.into())?;
-        self.finish_snippet_write()?;
+        self.finish_snippet_write(&[&snippet.summary.relative_path])?;
         Ok(snippet.into())
     }
 
@@ -333,7 +364,7 @@ impl CoreEngine {
     /// Returns [`CoreError::NotFound`] if `relative_path` is not a snippet.
     pub fn delete_snippet(&self, relative_path: String) -> Result<(), CoreError> {
         delete_snippet(&self.folder, &relative_path)?;
-        self.finish_snippet_write()
+        self.finish_snippet_write(&[])
     }
 
     /// Returns every snippet group, in display order.
@@ -373,15 +404,15 @@ impl CoreEngine {
 }
 
 impl CoreEngine {
-    fn load_config(&self) -> Result<SyncConfig, CoreError> {
-        Ok(SyncConfig::load_from_folder(self.folder.root())?.config)
+    fn load_config(&self) -> Result<CoreSyncConfig, CoreError> {
+        Ok(CoreSyncConfig::load_from_folder(self.folder.root())?.config)
     }
 
     fn lock_cache(&self) -> MutexGuard<'_, LocalCache> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn reconcile_cache(&self, config: &SyncConfig) -> Result<ReconcileReport, CoreError> {
+    fn reconcile_cache(&self, config: &CoreSyncConfig) -> Result<ReconcileReport, CoreError> {
         Ok(self.lock_cache().reconcile(&self.folder, config)?)
     }
 
@@ -389,7 +420,7 @@ impl CoreEngine {
     /// emits the zone changes synchronously.
     fn finish_write(
         &self,
-        config: &SyncConfig,
+        config: &CoreSyncConfig,
         outcome: &foldclip_core::ClipWriteOutcome,
     ) -> Result<(), CoreError> {
         if let foldclip_core::ClipWriteOutcome::Written(written) = outcome {
@@ -403,7 +434,7 @@ impl CoreEngine {
 
     fn finish_moved_clip(
         &self,
-        config: &SyncConfig,
+        config: &CoreSyncConfig,
         moved: &foldclip_core::MovedClip,
     ) -> Result<(), CoreError> {
         self.watcher.record_self_write(&moved.to_relative_path)?;
@@ -413,12 +444,18 @@ impl CoreEngine {
         self.emit_reconcile(config)
     }
 
-    fn finish_snippet_write(&self) -> Result<(), CoreError> {
+    /// Records the engine's own snippet writes, re-indexes the folder once and emits the zone
+    /// changes synchronously. Only existing files can be hashed: deletions and group directory
+    /// renames are left to the watcher's debounced reconcile, which emits no duplicate events.
+    fn finish_snippet_write(&self, written_relative_paths: &[&str]) -> Result<(), CoreError> {
+        for relative_path in written_relative_paths {
+            self.watcher.record_self_write(relative_path)?;
+        }
         let config = self.load_config()?;
         self.emit_reconcile(&config)
     }
 
-    fn emit_reconcile(&self, config: &SyncConfig) -> Result<(), CoreError> {
+    fn emit_reconcile(&self, config: &CoreSyncConfig) -> Result<(), CoreError> {
         let report = self.reconcile_cache(config)?;
         emit_zone_changes(&self.listener, &report);
         Ok(())

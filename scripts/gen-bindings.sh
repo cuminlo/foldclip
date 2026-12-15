@@ -30,9 +30,14 @@ esac
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 out_dir="${2:-$repo_root/build/bindings/$language}"
 mkdir -p "$out_dir"
+# Resolve to absolute paths before `cd core` below; relative arguments would otherwise point
+# inside the workspace.
+out_dir=$(cd "$out_dir" && pwd)
 
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then
   target_dir="$CARGO_TARGET_DIR"
+  mkdir -p "$target_dir"
+  target_dir=$(cd "$target_dir" && pwd)
   keep_target=1
 else
   target_dir=$(mktemp -d)
@@ -50,10 +55,12 @@ case "$(uname -s)" in
   *) library="$target_dir/release/libfoldclip_ffi.so" ;;
 esac
 
-# `cargo run` must execute inside the workspace so bindgen can read the library's metadata.
+# One build of the cdylib plus the bindgen binary (with the `cli` feature that enables UniFFI's
+# cli feature); bindgen runs inside the workspace so it can read the library's metadata.
 cd "$repo_root/core"
-CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p foldclip-ffi
-CARGO_TARGET_DIR="$target_dir" cargo run --locked --release -p foldclip-ffi --features cli \
-  --bin uniffi-bindgen -- generate "$library" --language "$language" --out-dir "$out_dir"
+CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p foldclip-ffi --features cli \
+  --lib --bin uniffi-bindgen
+"$target_dir/release/uniffi-bindgen" generate "$library" --language "$language" \
+  --out-dir "$out_dir"
 
 echo "generated $language bindings in $out_dir"

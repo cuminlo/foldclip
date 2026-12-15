@@ -19,11 +19,11 @@ pub use engine::CoreEngine;
 pub use error::CoreError;
 pub use listener::CoreEventListener;
 pub use types::{
-    ClipKind, ClipOrigin, ClipSummary, ClipWriteOutcome, ClipZone, CoreEvent,
-    CreateSnippetGroupRequest, CreateSnippetRequest, FoldGroup, GcReport, HistoryOverview,
-    MovedClip, OrderUpdate, SearchResults, SearchScope, SidecarOption, Snippet, SnippetGroup,
-    SnippetSummary, SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest,
-    WriteClipOptions, WrittenClip,
+    ClipKind, ClipOrigin, ClipSummary, ClipWriteOutcome, ClipZone, ConfigSnapshot, ConfigWarning,
+    CoreEvent, CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig, FoldGroup, GcReport,
+    HistoryConfig, HistoryOverview, MovedClip, OrderUpdate, SearchResults, SearchScope,
+    SidecarOption, Snippet, SnippetGroup, SnippetSummary, SyncConfig, SyncFolderStats,
+    UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions, WrittenClip,
 };
 
 /// Returns the workspace version of the underlying `foldclip-core`.
@@ -38,13 +38,44 @@ pub fn core_config_schema() -> u32 {
     foldclip_core::CURRENT_CONFIG_SCHEMA
 }
 
+/// Resolves the `Sync Folder` path clients should open: `explicit` when given, otherwise the
+/// `FOLDCLIP_SYNC_FOLDER` environment variable, otherwise `~/.config/foldclip`.
+///
+/// # Errors
+///
+/// Returns [`CoreError::InvalidInput`] if no home directory can be determined for the default.
+#[uniffi::export]
+pub fn resolve_sync_folder_path(explicit: Option<String>) -> Result<String, CoreError> {
+    let resolved =
+        foldclip_core::resolve_sync_folder_path(explicit.as_deref().map(std::path::Path::new))?;
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
+/// Returns the platform default `Sync Folder` path, ignoring `FOLDCLIP_SYNC_FOLDER`.
+///
+/// # Errors
+///
+/// Returns [`CoreError::InvalidInput`] if no home directory can be determined.
+#[uniffi::export]
+pub fn default_sync_folder_path() -> Result<String, CoreError> {
+    let resolved = foldclip_core::default_sync_folder_path()?;
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{core_config_schema, core_version};
+    use super::{core_config_schema, core_version, resolve_sync_folder_path};
 
     #[test]
     fn exposes_non_empty_core_version_and_schema() {
         assert!(!core_version().is_empty());
         assert_eq!(core_config_schema(), 1);
+    }
+
+    #[test]
+    fn explicit_sync_folder_path_wins_over_environment_and_default() {
+        let resolved = resolve_sync_folder_path(Some("/tmp/foldclip-explicit".to_owned()))
+            .expect("explicit path resolves without environment or home");
+        assert_eq!(resolved, "/tmp/foldclip-explicit");
     }
 }

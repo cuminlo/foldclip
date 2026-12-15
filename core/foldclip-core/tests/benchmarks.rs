@@ -1,12 +1,14 @@
-//! Budget benchmarks for the `Local Cache`: they run as ordinary tests so CI guards the
+//! Budget benchmarks for the `Local Cache`: they run as an ordinary test so CI guards the
 //! budgets, and print the measured numbers when run with `-- --nocapture`:
 //!
 //! ```shell
 //! cargo test -p foldclip-core --test benchmarks -- --nocapture
 //! ```
 //!
-//! Budgets come from `AGENTS.md`: a 1000-file no-change `Reconcile` must stay under 50 ms and
-//! the whole engine under 200 MB resident memory.
+//! Both phases live in one test so the memory reading is not polluted by a second test running
+//! in parallel inside the same process, and so the time and memory numbers describe the same
+//! dataset. Budgets come from `AGENTS.md`: a 1000-file no-change `Reconcile` must stay under
+//! 50 ms and the whole engine under 200 MB resident memory.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -71,7 +73,7 @@ fn megabytes(bytes: u64) -> f64 {
 }
 
 #[test]
-fn thousand_file_no_change_reconcile_meets_budget() {
+fn reconcile_and_query_budgets() {
     let (_sync, _cache, folder) = benchmark_folder(CLIP_COUNT);
     let config = SyncConfig::default();
     let mut cache = LocalCache::open(&folder, _cache.path()).expect("open local cache");
@@ -111,19 +113,9 @@ fn thousand_file_no_change_reconcile_meets_budget() {
         median < RECONCILE_BUDGET,
         "no-change reconcile of {CLIP_COUNT} files took {median:?} (median), budget {RECONCILE_BUDGET:?}"
     );
-}
 
-#[test]
-fn thousand_clip_queries_stay_within_memory_budget() {
-    let (_sync, _cache, folder) = benchmark_folder(CLIP_COUNT);
-    let config = SyncConfig::default();
-    let mut cache = LocalCache::open(&folder, _cache.path()).expect("open local cache");
-    cache
-        .reconcile(&folder, &config)
-        .expect("initial reconcile");
     let after_reconcile = resident_bytes();
-
-    // The heaviest client paths: the panel overview, a search that returns every clip, and
+    // The heaviest client paths: the panel overview, a search returning every clip, and
     // loading every full payload (what a "select all → copy" would do).
     let mut results = None;
     for _ in 0..20 {
@@ -158,7 +150,7 @@ fn thousand_clip_queries_stay_within_memory_budget() {
     let after_trim = resident_bytes();
 
     println!(
-        "{CLIP_COUNT}-clip dataset ({:.1} MB on disk): RSS {:.1} MB after reconcile, {:.1} MB after 20 overview + full search rounds, {:.1} MB after trim_memory; budget {:.0} MB",
+        "{CLIP_COUNT}-clip dataset ({:.1} MB on disk): RSS {:.1} MB after reconcile, {:.1} MB after 20 overview + full search rounds and loading every payload, {:.1} MB after trim_memory; budget {:.0} MB",
         (CLIP_COUNT * CLIP_BYTES) as f64 / (1024.0 * 1024.0),
         megabytes(after_reconcile),
         megabytes(after_queries),

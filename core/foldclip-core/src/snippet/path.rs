@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use super::format::{is_supported_snippet_extension, parse_order_prefix};
 use super::{
@@ -18,6 +18,7 @@ const DEFAULT_SNIPPET_FALLBACK_STEM: &str = "snippet";
 
 pub(super) fn read_bounded_utf8_file(
     path: &Path,
+    relative_path_posix: &str,
     max_bytes: u64,
     kind: ClipKind,
 ) -> Result<String, FoldclipError> {
@@ -37,7 +38,7 @@ pub(super) fn read_bounded_utf8_file(
         .map_err(|err| {
             if err.kind() == io::ErrorKind::InvalidData {
                 FoldclipError::InvalidUtf8 {
-                    path: path.to_path_buf(),
+                    path: PathBuf::from(relative_path_posix),
                     source: err,
                 }
             } else {

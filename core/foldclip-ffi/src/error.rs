@@ -1,10 +1,9 @@
 //! Flat error surface exported to Swift / Kotlin.
 //!
-//! `foldclip-core` has a single crate-wide `FoldclipError`; this module maps it one-to-one onto
+//! `foldclip-core` has a single crate-wide `FoldclipError`; this module maps every variant onto
 //! [`CoreError`] so foreign callers get typed variants with plain-data fields (no `std::io::Error`
-//! or `toml` types crossing the FFI boundary).
-
-use uniffi::UnexpectedUniFFICallbackError;
+//! or `toml` types crossing the FFI boundary). The serialization variants collapse into the single
+//! [`CoreError::Serialization`] variant.
 
 use crate::types::ClipKind;
 
@@ -99,12 +98,6 @@ pub enum CoreError {
         /// Serializer or parser error text.
         message: String,
     },
-    /// A foreign [`crate::CoreEventListener`] threw or panicked while handling an event.
-    #[error("event listener failed: {message}")]
-    ListenerFailed {
-        /// Description of the foreign failure.
-        message: String,
-    },
 }
 
 impl From<foldclip_core::FoldclipError> for CoreError {
@@ -155,14 +148,6 @@ impl From<foldclip_core::FoldclipError> for CoreError {
                 actual_hash,
             },
             Core::LocalCache(message) => Self::LocalCache { message },
-        }
-    }
-}
-
-impl From<UnexpectedUniFFICallbackError> for CoreError {
-    fn from(err: UnexpectedUniFFICallbackError) -> Self {
-        Self::ListenerFailed {
-            message: err.to_string(),
         }
     }
 }

@@ -35,19 +35,21 @@
 
 | 模块 | 职责 | 主要入口 |
 | --- | --- | --- |
-| `engine.rs` | `CoreEngine`：持有 `SyncFolder`、`Local Cache` 与 `FileWatcher` 的长生命周期对象；每个方法先重读 `config.toml`，写操作完成后登记自写、同步 Reconcile 并发出事件 | `CoreEngine::open`, `write_text_clip`, `history_overview`, `search` |
+| `engine.rs` | `CoreEngine`：持有 `SyncFolder`、`Local Cache` 与 `FileWatcher` 的长生命周期对象；Clip / Snippet / Config 方法先重读 `config.toml`，写操作完成后登记自写、同步 Reconcile 并发出事件 | `CoreEngine::open`, `write_text_clip`, `history_overview`, `search`, `config`, `update_config`, `close`, `reconcile` |
 | `listener.rs` | `CoreEventListener`（`#[uniffi::export(foreign)]`）与把外部实现适配为 core 监听器的 `ListenerBridge` | `CoreEventListener::on_event` |
-| `types.rs` | 领域类型的 UniFFI Record / Enum 镜像（`ClipSummary`、`CoreEvent`、请求对象等）与 `usize` ↔ `u32` 收窄 | `ClipSummary`, `Snippet`, `WriteClipOptions` |
-| `error.rs` | `CoreError`（`#[derive(uniffi::Error)]`，带字段的扁平错误）与 `From<FoldclipError>` 的一一映射 | `CoreError` |
+| `types.rs` | 领域类型的 UniFFI Record / Enum 镜像（`ClipSummary`、`CoreEvent`、`SyncConfig`、`ConfigSnapshot`、请求对象等）与 `usize` ↔ `u32` 收窄 | `ClipSummary`, `Snippet`, `WriteClipOptions`, `SyncConfig` |
+| `error.rs` | `CoreError`（`#[derive(uniffi::Error)]`，带字段的扁平错误）与 `From<FoldclipError>` 的映射（覆盖全部变体，4 个序列化变体合并为 `Serialization`） | `CoreError` |
 | `uniffi-bindgen.rs` | 工作区内置的 `uniffi-bindgen` 二进制（需 `cli` feature），保证生成的绑定与 `Cargo.lock` 中的 `uniffi` 版本一致 | `cargo run -p foldclip-ffi --features cli --bin uniffi-bindgen` |
+| 顶层函数 | 无状态导出：core 版本、支持的 `config.toml` schema 版本、Sync Folder 路径解析 | `core_version`, `core_config_schema`, `resolve_sync_folder_path`, `default_sync_folder_path` |
 
 约束：
 
-- `CoreEngine::open` 要求客户端显式传入位于 **Sync Folder** 之外的 `cache_dir`（`LocalCache::open` 会拒绝内部路径）；`FileWatcher::start` 的首轮 Reconcile 与 `config.toml` 警告在返回前同步送达监听器。
-- `CoreEventListener::on_event` 在文件监听线程上调用；客户端需自行切回主线程更新 UI。返回 `Err` 只会记录日志，不会中断事件流。
-- 查询类方法按调用短持缓存锁；写操作先登记 `record_self_write`（含 Sidecar），再在锁内 Reconcile、锁外派发事件，监听器里回调引擎方法不会死锁。
+- `CoreEngine::open` 要求客户端显式传入位于 **Sync Folder** 之外的 `cache_dir`（`LocalCache::open` 会拒绝内部路径）；`FileWatcher::start` 的首轮 Reconcile 与 `config.toml` 警告在返回前同步送达监听器（即调用 `open` 的线程）。
+- `CoreEventListener::on_event` 也在调用 `open`、`reconcile`、写方法或 `config` 写入的线程上同步调用（事件先于对应调用返回），其余来自文件监听线程；`on_event` 返回 `Err` 或用 `uniffi::` 异常时只记录日志，不中断事件流。客户端需自行切回主线程更新 UI。
+- 查询类方法按调用短持缓存锁；Clip / Snippet 写操作先登记 `record_self_write`（Clip 含 Sidecar；Snippet 仅限已写入且存在的文件，删除与分组目录重命名交给监听器防抖 Reconcile），再在锁内 Reconcile、锁外派发事件，监听器里回调引擎方法不会死锁。`update_config` 故意**不**登记自写，让监听器像处理外部修改一样重新加载有效配置；`reconcile` 只发出 `config.toml` 警告与 zone 事件，`ConflictDetected` 仅由监听器防抖批处理发出，避免重复调用 `reconcile` 反复上报旧冲突。
+- `config()` 返回 `ConfigSnapshot`（有效配置、`existed`、逐字段回退警告）；`update_config` 校验并写回整个 `config.toml` 后返回重新加载的快照；`close()` 幂等地停止并 join 监听线程（引擎仍可用于查询与写入）；`Drop` 也会停止监听线程。
 - 绑定生成：`scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会生成并上传两种绑定）。
-- 预算基准：`core/foldclip-core/tests/benchmarks.rs` 以普通测试形式守卫 1000 文件无变更 Reconcile < 50 ms 与查询 RSS < 200 MB，并在 CI 中打印实测数据。
+- 预算基准：`core/foldclip-core/tests/benchmarks.rs` 用单个顺序测试守卫 1000 文件无变更 Reconcile < 50 ms 与查询 RSS < 200 MB（避免并行测试污染时间与 RSS 读数），并在 CI 中打印实测数据。
 
 ## 主要链路
 
@@ -56,7 +58,7 @@
 3. **自动清理**：首次 Reconcile 完成后延迟 15 秒、累计新增 20 条 History Clip 时或手动调用 `FileWatcher::run_gc` / CLI `gc` 触发 `LocalCache::run_gc`，只清理 `history/`。
 4. **读取与搜索**：列表查询只读 `LocalCache` 的轻量摘要（图片条目附带 `thumbnail_path`）；缩略图由后台队列异步生成到 `Local Cache`，完整文本、图片与 Snippet 正文按需惰性加载。
 5. **内存回收**：客户端非活跃超过 15 秒或收到 `onTrimMemory` 时调用 `LocalCache::trim_memory` 执行 `PRAGMA shrink_memory` 并释放预编译语句缓存。
-6. **客户端边界**：原生 UI 只通过 `foldclip-ffi` 的 `CoreEngine` / `CoreEventListener` 与事件流交互，不直接扫描或解析 Sync Folder。
+6. **客户端边界**：原生 UI 只通过 `foldclip-ffi` 的 `CoreEngine` / `CoreEventListener` 与事件流交互，不直接扫描或解析 Sync Folder；`CoreError::InvalidUtf8.path` 与 `WriteVerificationFailed.path` 均为相对 Sync Folder 的 POSIX 路径。
 
 ## 改代码前先确认
 

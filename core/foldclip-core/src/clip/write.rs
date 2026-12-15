@@ -122,7 +122,7 @@ fn write_history_clip_inner(
             let _ = remove_file_if_exists(&new_abs_path);
         }
         return Err(FoldclipError::WriteVerificationFailed {
-            path: new_abs_path,
+            path: PathBuf::from(&new_rel_path),
             expected_hash: full_hash,
             actual_hash,
         });

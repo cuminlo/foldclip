@@ -107,9 +107,16 @@ fn open_indexes_existing_clips_and_reports_paths() {
     assert!(Path::new(&engine.cache_dir_path())
         .join("index.db")
         .exists());
+    let initial_added: u32 = listener
+        .take()
+        .iter()
+        .filter_map(|event| match event {
+            CoreEvent::HistoryChanged { added, .. } => Some(*added),
+            _ => None,
+        })
+        .sum();
     assert_eq!(
-        count_matches(&listener.take(), is_history_added),
-        1,
+        initial_added, 2,
         "the initial reconcile is reported before open returns"
     );
     let stats = engine.stats().expect("stats");
@@ -217,12 +224,19 @@ fn write_text_clip_indexes_dedups_and_emits_events() {
         .engine
         .write_text_clip("hello world".into(), WriteClipOptions::default())
         .expect("duplicate write");
-    assert!(
-        matches!(&duplicate, ClipWriteOutcome::Written(w) if w.relative_path == written.relative_path)
-            || matches!(duplicate, ClipWriteOutcome::SkippedPinned { .. }),
-        "duplicate content does not create a second clip: {duplicate:?}"
+    let ClipWriteOutcome::Written(replacement) = duplicate else {
+        panic!("a newer duplicate replaces the older clip: {duplicate:?}");
+    };
+    assert_eq!(
+        replacement.replaced_paths,
+        vec![written.relative_path.clone()],
+        "duplicate content replaces the older clip instead of keeping two copies"
     );
     assert_eq!(harness.engine.stats().expect("stats").history_count, 1);
+    assert!(
+        !harness.folder.root().join(&written.relative_path).exists(),
+        "the replaced clip file is deleted from disk"
+    );
 }
 
 #[test]
@@ -474,8 +488,8 @@ fn snippet_crud_round_trip_emits_snippets_changed() {
             e,
             CoreEvent::SnippetsChanged { added: 1, .. }
         )),
-        2,
-        "group and snippet creation each report one addition"
+        1,
+        "snippet creation reports one addition; an empty group has no snippet rows to count"
     );
     assert_eq!(
         count_matches(&events, |e| matches!(
@@ -548,4 +562,65 @@ fn gc_and_trim_memory_are_safe_on_a_fresh_folder() {
     let report = harness.engine.run_gc().expect("gc");
     assert_eq!(report.clips_removed, 0);
     harness.engine.trim_memory().expect("trim");
+}
+
+#[test]
+fn config_round_trip_warns_and_close_is_idempotent() {
+    let harness = open_engine();
+    let initial = harness.engine.config().expect("initial config");
+    assert!(!initial.existed, "SyncFolder::init leaves config.toml lazy");
+    assert_eq!(initial.config.schema, 1);
+    assert!(initial.warnings.is_empty());
+
+    let mut updated = initial.config.clone();
+    updated.history.max_items = 42;
+    let saved = harness
+        .engine
+        .update_config(updated.clone())
+        .expect("update config");
+    assert!(saved.existed);
+    assert_eq!(saved.config, updated);
+    assert!(saved.warnings.is_empty());
+    let on_disk = std::fs::read_to_string(harness.folder.config_path()).expect("read config.toml");
+    assert!(on_disk.contains("max_items = 42"));
+
+    let mut zero_limit = updated.clone();
+    zero_limit.history.max_items = 0;
+    assert!(matches!(
+        harness.engine.update_config(zero_limit),
+        Err(CoreError::InvalidConfig { .. })
+    ));
+    let mut zero_schema = updated;
+    zero_schema.schema = 0;
+    assert!(matches!(
+        harness.engine.update_config(zero_schema),
+        Err(CoreError::InvalidConfig { .. })
+    ));
+
+    std::fs::write(
+        harness.folder.config_path(),
+        "schema = 1\n[history]\nmax_items = \"many\"\n",
+    )
+    .expect("write malformed config");
+    let malformed = harness
+        .engine
+        .config()
+        .expect("malformed config still loads");
+    assert!(malformed.existed);
+    assert!(
+        !malformed.warnings.is_empty(),
+        "malformed fields report fallback warnings"
+    );
+    assert_eq!(malformed.config.history.max_items, 1000);
+
+    harness.engine.close();
+    harness.engine.close();
+    assert_eq!(
+        harness
+            .engine
+            .stats()
+            .expect("stats after close")
+            .history_count,
+        0
+    );
 }

@@ -305,7 +305,12 @@ pub fn update_snippet(
         )));
     }
 
-    let raw = read_bounded_utf8_file(&full_path, SNIPPET_READ_LIMIT_BYTES, ClipKind::Text)?;
+    let raw = read_bounded_utf8_file(
+        &full_path,
+        &normalized_rel,
+        SNIPPET_READ_LIMIT_BYTES,
+        ClipKind::Text,
+    )?;
     let parsed = parse_snippet_content(&raw);
     let filename = Path::new(&normalized_rel)
         .file_name()

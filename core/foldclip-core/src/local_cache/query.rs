@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{params, types::Value as SqlValue};
 
@@ -193,7 +193,7 @@ impl LocalCache {
         file.read_to_end(&mut bytes)?;
 
         String::from_utf8(bytes).map_err(|err| FoldclipError::InvalidUtf8 {
-            path: abs_path,
+            path: PathBuf::from(&posix_rel),
             source: std::io::Error::new(ErrorKind::InvalidData, err.utf8_error()),
         })
     }

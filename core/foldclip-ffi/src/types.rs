@@ -3,7 +3,7 @@
 //! `foldclip-core` deliberately stays free of FFI derives, so every type crossing the boundary is
 //! mirrored here with identical names and a `From` conversion in each direction it travels.
 
-use foldclip_core as core;
+use foldclip_core as fc;
 
 /// Narrows a `usize` count to the `u32` UniFFI carries, saturating instead of wrapping.
 fn narrow(value: usize) -> u32 {
@@ -32,11 +32,11 @@ impl std::fmt::Display for ClipKind {
     }
 }
 
-impl From<core::ClipKind> for ClipKind {
-    fn from(kind: core::ClipKind) -> Self {
+impl From<fc::ClipKind> for ClipKind {
+    fn from(kind: fc::ClipKind) -> Self {
         match kind {
-            core::ClipKind::Text => Self::Text,
-            core::ClipKind::Image => Self::Image,
+            fc::ClipKind::Text => Self::Text,
+            fc::ClipKind::Image => Self::Image,
         }
     }
 }
@@ -50,11 +50,11 @@ pub enum ClipZone {
     Pinned,
 }
 
-impl From<core::ClipZone> for ClipZone {
-    fn from(zone: core::ClipZone) -> Self {
+impl From<fc::ClipZone> for ClipZone {
+    fn from(zone: fc::ClipZone) -> Self {
         match zone {
-            core::ClipZone::History => Self::History,
-            core::ClipZone::Pinned => Self::Pinned,
+            fc::ClipZone::History => Self::History,
+            fc::ClipZone::Pinned => Self::Pinned,
         }
     }
 }
@@ -92,8 +92,8 @@ pub struct ClipSummary {
     pub thumbnail_path: Option<String>,
 }
 
-impl From<core::ClipSummary> for ClipSummary {
-    fn from(summary: core::ClipSummary) -> Self {
+impl From<fc::ClipSummary> for ClipSummary {
+    fn from(summary: fc::ClipSummary) -> Self {
         Self {
             id: summary.id,
             zone: ClipZone::from(summary.zone),
@@ -126,8 +126,8 @@ pub struct FoldGroup {
     pub count: u32,
 }
 
-impl From<core::FoldGroup> for FoldGroup {
-    fn from(group: core::FoldGroup) -> Self {
+impl From<fc::FoldGroup> for FoldGroup {
+    fn from(group: fc::FoldGroup) -> Self {
         Self {
             index: narrow(group.index),
             start_rank: narrow(group.start_rank),
@@ -150,8 +150,8 @@ pub struct HistoryOverview {
     pub total_history_count: u32,
 }
 
-impl From<core::HistoryOverview> for HistoryOverview {
-    fn from(overview: core::HistoryOverview) -> Self {
+impl From<fc::HistoryOverview> for HistoryOverview {
+    fn from(overview: fc::HistoryOverview) -> Self {
         Self {
             pinned: overview.pinned.into_iter().map(ClipSummary::from).collect(),
             visible_history: overview
@@ -180,7 +180,7 @@ pub enum SearchScope {
     SnippetsOnly,
 }
 
-impl From<SearchScope> for core::SearchScope {
+impl From<SearchScope> for fc::SearchScope {
     fn from(scope: SearchScope) -> Self {
         match scope {
             SearchScope::ClipsOnly => Self::ClipsOnly,
@@ -211,8 +211,8 @@ pub struct SnippetSummary {
     pub has_conflict: bool,
 }
 
-impl From<core::SnippetSummary> for SnippetSummary {
-    fn from(summary: core::SnippetSummary) -> Self {
+impl From<fc::SnippetSummary> for SnippetSummary {
+    fn from(summary: fc::SnippetSummary) -> Self {
         Self {
             id: summary.id,
             group_id: summary.group_id,
@@ -235,8 +235,8 @@ pub struct Snippet {
     pub body: String,
 }
 
-impl From<core::Snippet> for Snippet {
-    fn from(snippet: core::Snippet) -> Self {
+impl From<fc::Snippet> for Snippet {
+    fn from(snippet: fc::Snippet) -> Self {
         Self {
             summary: SnippetSummary::from(snippet.summary),
             body: snippet.body,
@@ -261,8 +261,8 @@ pub struct SnippetGroup {
     pub snippet_count: u32,
 }
 
-impl From<core::SnippetGroup> for SnippetGroup {
-    fn from(group: core::SnippetGroup) -> Self {
+impl From<fc::SnippetGroup> for SnippetGroup {
+    fn from(group: fc::SnippetGroup) -> Self {
         Self {
             id: group.id,
             name: group.name,
@@ -283,8 +283,8 @@ pub struct SearchResults {
     pub snippets: Vec<SnippetSummary>,
 }
 
-impl From<core::SearchResults> for SearchResults {
-    fn from(results: core::SearchResults) -> Self {
+impl From<fc::SearchResults> for SearchResults {
+    fn from(results: fc::SearchResults) -> Self {
         Self {
             clips: results.clips.into_iter().map(ClipSummary::from).collect(),
             snippets: results
@@ -311,8 +311,8 @@ pub struct SyncFolderStats {
     pub total_bytes: u64,
 }
 
-impl From<core::SyncFolderStats> for SyncFolderStats {
-    fn from(stats: core::SyncFolderStats) -> Self {
+impl From<fc::SyncFolderStats> for SyncFolderStats {
+    fn from(stats: fc::SyncFolderStats) -> Self {
         Self {
             history_count: narrow(stats.history_count),
             pinned_count: narrow(stats.pinned_count),
@@ -336,8 +336,8 @@ pub struct GcReport {
     pub empty_date_dirs_removed: u32,
 }
 
-impl From<core::GcReport> for GcReport {
-    fn from(report: core::GcReport) -> Self {
+impl From<fc::GcReport> for GcReport {
+    fn from(report: fc::GcReport) -> Self {
         Self {
             clips_removed: narrow(report.clips_removed),
             sidecars_removed: narrow(report.sidecars_removed),
@@ -358,7 +358,7 @@ pub struct ClipOrigin {
     pub device: Option<String>,
 }
 
-impl From<ClipOrigin> for core::ClipOrigin {
+impl From<ClipOrigin> for fc::ClipOrigin {
     fn from(origin: ClipOrigin) -> Self {
         Self {
             source_app: origin.source_app,
@@ -378,7 +378,7 @@ pub enum SidecarOption {
     Enabled(ClipOrigin),
 }
 
-impl From<SidecarOption> for core::SidecarOption {
+impl From<SidecarOption> for fc::SidecarOption {
     fn from(option: SidecarOption) -> Self {
         match option {
             SidecarOption::Disabled => Self::Disabled,
@@ -396,7 +396,7 @@ pub struct WriteClipOptions {
     pub sidecar: SidecarOption,
 }
 
-impl From<WriteClipOptions> for core::WriteClipOptions {
+impl From<WriteClipOptions> for fc::WriteClipOptions {
     fn from(options: WriteClipOptions) -> Self {
         Self {
             created_at_ms: options.created_at_ms,
@@ -428,8 +428,8 @@ pub struct WrittenClip {
     pub replaced_paths: Vec<String>,
 }
 
-impl From<core::WrittenClip> for WrittenClip {
-    fn from(written: core::WrittenClip) -> Self {
+impl From<fc::WrittenClip> for WrittenClip {
+    fn from(written: fc::WrittenClip) -> Self {
         Self {
             relative_path: written.relative_path,
             sidecar_relative_path: written.sidecar_relative_path,
@@ -458,11 +458,11 @@ pub enum ClipWriteOutcome {
     },
 }
 
-impl From<core::ClipWriteOutcome> for ClipWriteOutcome {
-    fn from(outcome: core::ClipWriteOutcome) -> Self {
+impl From<fc::ClipWriteOutcome> for ClipWriteOutcome {
+    fn from(outcome: fc::ClipWriteOutcome) -> Self {
         match outcome {
-            core::ClipWriteOutcome::Written(written) => Self::Written(written.into()),
-            core::ClipWriteOutcome::SkippedPinned {
+            fc::ClipWriteOutcome::Written(written) => Self::Written(written.into()),
+            fc::ClipWriteOutcome::SkippedPinned {
                 existing_relative_path,
                 hash,
             } => Self::SkippedPinned {
@@ -496,8 +496,8 @@ pub struct MovedClip {
     pub byte_size: u64,
 }
 
-impl From<core::MovedClip> for MovedClip {
-    fn from(moved: core::MovedClip) -> Self {
+impl From<fc::MovedClip> for MovedClip {
+    fn from(moved: fc::MovedClip) -> Self {
         Self {
             from_relative_path: moved.from_relative_path,
             to_relative_path: moved.to_relative_path,
@@ -524,7 +524,7 @@ pub enum OrderUpdate {
     Set(i32),
 }
 
-impl From<OrderUpdate> for core::OrderUpdate {
+impl From<OrderUpdate> for fc::OrderUpdate {
     fn from(update: OrderUpdate) -> Self {
         match update {
             OrderUpdate::Keep => Self::Keep,
@@ -545,7 +545,7 @@ pub struct CreateSnippetGroupRequest {
     pub enabled: bool,
 }
 
-impl From<CreateSnippetGroupRequest> for core::CreateSnippetGroupRequest {
+impl From<CreateSnippetGroupRequest> for fc::CreateSnippetGroupRequest {
     fn from(request: CreateSnippetGroupRequest) -> Self {
         Self {
             name: request.name,
@@ -566,7 +566,7 @@ pub struct UpdateSnippetGroupRequest {
     pub enabled: Option<bool>,
 }
 
-impl From<UpdateSnippetGroupRequest> for core::UpdateSnippetGroupRequest {
+impl From<UpdateSnippetGroupRequest> for fc::UpdateSnippetGroupRequest {
     fn from(request: UpdateSnippetGroupRequest) -> Self {
         Self {
             name: request.name,
@@ -591,7 +591,7 @@ pub struct CreateSnippetRequest {
     pub enabled: bool,
 }
 
-impl From<CreateSnippetRequest> for core::CreateSnippetRequest {
+impl From<CreateSnippetRequest> for fc::CreateSnippetRequest {
     fn from(request: CreateSnippetRequest) -> Self {
         Self {
             group_id: request.group_id,
@@ -616,7 +616,7 @@ pub struct UpdateSnippetRequest {
     pub enabled: Option<bool>,
 }
 
-impl From<UpdateSnippetRequest> for core::UpdateSnippetRequest {
+impl From<UpdateSnippetRequest> for fc::UpdateSnippetRequest {
     fn from(request: UpdateSnippetRequest) -> Self {
         Self {
             title: request.title,
@@ -673,10 +673,10 @@ pub enum CoreEvent {
     },
 }
 
-impl From<core::CoreEvent> for CoreEvent {
-    fn from(event: core::CoreEvent) -> Self {
+impl From<fc::CoreEvent> for CoreEvent {
+    fn from(event: fc::CoreEvent) -> Self {
         match event {
-            core::CoreEvent::HistoryChanged {
+            fc::CoreEvent::HistoryChanged {
                 added,
                 updated,
                 removed,
@@ -685,7 +685,7 @@ impl From<core::CoreEvent> for CoreEvent {
                 updated: narrow(updated),
                 removed: narrow(removed),
             },
-            core::CoreEvent::PinnedChanged {
+            fc::CoreEvent::PinnedChanged {
                 added,
                 updated,
                 removed,
@@ -694,7 +694,7 @@ impl From<core::CoreEvent> for CoreEvent {
                 updated: narrow(updated),
                 removed: narrow(removed),
             },
-            core::CoreEvent::SnippetsChanged {
+            fc::CoreEvent::SnippetsChanged {
                 added,
                 updated,
                 removed,
@@ -703,16 +703,142 @@ impl From<core::CoreEvent> for CoreEvent {
                 updated: narrow(updated),
                 removed: narrow(removed),
             },
-            core::CoreEvent::ConflictDetected {
+            fc::CoreEvent::ConflictDetected {
                 relative_path,
                 message,
             } => Self::ConflictDetected {
                 relative_path,
                 message,
             },
-            core::CoreEvent::ConfigWarning { field, message } => {
+            fc::CoreEvent::ConfigWarning { field, message } => {
                 Self::ConfigWarning { field, message }
             }
         }
     }
+}
+
+/// `History Clip` retention and payload size limits (`config.toml` `[history]`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HistoryConfig {
+    /// Maximum number of `History Clip` files retained (`0` means unlimited).
+    pub max_items: u32,
+    /// Maximum age in days for `History Clip` retention (`0` means unlimited).
+    pub max_age_days: u32,
+    /// Maximum allowed image file size in MiB.
+    pub max_image_size_mb: u32,
+    /// Maximum allowed plain-text file size in MiB.
+    pub max_text_size_mb: u32,
+    /// Whether pasting an older `History Clip` refreshes its timestamp to the top.
+    pub move_to_top_on_paste: bool,
+}
+
+impl From<fc::HistoryConfig> for HistoryConfig {
+    fn from(config: fc::HistoryConfig) -> Self {
+        Self {
+            max_items: config.max_items,
+            max_age_days: config.max_age_days,
+            max_image_size_mb: config.max_image_size_mb,
+            max_text_size_mb: config.max_text_size_mb,
+            move_to_top_on_paste: config.move_to_top_on_paste,
+        }
+    }
+}
+
+impl From<HistoryConfig> for fc::HistoryConfig {
+    fn from(config: HistoryConfig) -> Self {
+        Self {
+            max_items: config.max_items,
+            max_age_days: config.max_age_days,
+            max_image_size_mb: config.max_image_size_mb,
+            max_text_size_mb: config.max_text_size_mb,
+            move_to_top_on_paste: config.move_to_top_on_paste,
+        }
+    }
+}
+
+/// Panel display and `Fold Group` preferences (`config.toml` `[display]`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DisplayConfig {
+    /// Number of visible history clips before the remainder folds into fold groups.
+    pub default_visible_history: u32,
+    /// Clips per fold group.
+    pub fold_group_size: u32,
+}
+
+impl From<fc::DisplayConfig> for DisplayConfig {
+    fn from(config: fc::DisplayConfig) -> Self {
+        Self {
+            default_visible_history: config.default_visible_history,
+            fold_group_size: config.fold_group_size,
+        }
+    }
+}
+
+impl From<DisplayConfig> for fc::DisplayConfig {
+    fn from(config: DisplayConfig) -> Self {
+        Self {
+            default_visible_history: config.default_visible_history,
+            fold_group_size: config.fold_group_size,
+        }
+    }
+}
+
+/// Shared configuration stored at `<Sync Folder>/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SyncConfig {
+    /// Configuration schema version (currently `1`).
+    pub schema: u32,
+    /// History retention and payload size limits.
+    pub history: HistoryConfig,
+    /// Panel display and `Fold Group` preferences.
+    pub display: DisplayConfig,
+}
+
+impl From<fc::SyncConfig> for SyncConfig {
+    fn from(config: fc::SyncConfig) -> Self {
+        Self {
+            schema: config.schema,
+            history: config.history.into(),
+            display: config.display.into(),
+        }
+    }
+}
+
+impl From<SyncConfig> for fc::SyncConfig {
+    fn from(config: SyncConfig) -> Self {
+        Self {
+            schema: config.schema,
+            history: config.history.into(),
+            display: config.display.into(),
+        }
+    }
+}
+
+/// A non-fatal `config.toml` fallback warning.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ConfigWarning {
+    /// Dotted config field path (for example `history.max_items` or `config.toml`).
+    pub field: String,
+    /// Human-readable description of the fallback.
+    pub message: String,
+}
+
+impl From<fc::ConfigWarning> for ConfigWarning {
+    fn from(warning: fc::ConfigWarning) -> Self {
+        Self {
+            field: warning.field,
+            message: warning.message,
+        }
+    }
+}
+
+/// Result of reading `<Sync Folder>/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ConfigSnapshot {
+    /// Effective configuration with per-field fallbacks applied.
+    pub config: SyncConfig,
+    /// Whether `config.toml` existed on disk.
+    pub existed: bool,
+    /// Warnings generated for missing, invalid or unparseable entries.
+    pub warnings: Vec<ConfigWarning>,
 }

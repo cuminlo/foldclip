@@ -33,7 +33,7 @@ impl ListenerBridge {
 impl foldclip_core::CoreEventListener for ListenerBridge {
     fn on_event(&self, event: foldclip_core::CoreEvent) {
         if let Err(err) = self.0.on_event(CoreEvent::from(event)) {
-            eprintln!("foldclip-ffi: core event listener failed: {err}");
+            eprintln!("foldclip-ffi: core event listener failed: {err:?}");
         }
     }
 }

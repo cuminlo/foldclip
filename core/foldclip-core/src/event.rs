@@ -1,4 +1,7 @@
-//! Engine state-change events and the listener callback interface.
+//! Engine state-change events, the listener callback interface and event dispatchers.
+
+use crate::config::ConfigWarning;
+use crate::local_cache::ReconcileReport;
 
 /// State-change event dispatched by the core engine after `Local Cache` updates or configuration
 /// warnings are detected.
@@ -54,4 +57,42 @@ pub enum CoreEvent {
 pub trait CoreEventListener: Send + Sync {
     /// Handles a single core event.
     fn on_event(&self, event: CoreEvent);
+}
+
+/// Dispatches one [`CoreEvent`] per clip zone whose counts changed in `report`.
+///
+/// Shared by the watcher thread and long-running embedders (for example `foldclip-ffi`) so every
+/// `Reconcile` produces the same event stream.
+pub fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileReport) {
+    if report.history_added + report.history_updated + report.history_removed > 0 {
+        listener.on_event(CoreEvent::HistoryChanged {
+            added: report.history_added,
+            updated: report.history_updated,
+            removed: report.history_removed,
+        });
+    }
+    if report.pinned_added + report.pinned_updated + report.pinned_removed > 0 {
+        listener.on_event(CoreEvent::PinnedChanged {
+            added: report.pinned_added,
+            updated: report.pinned_updated,
+            removed: report.pinned_removed,
+        });
+    }
+    if report.snippets_added + report.snippets_updated + report.snippets_removed > 0 {
+        listener.on_event(CoreEvent::SnippetsChanged {
+            added: report.snippets_added,
+            updated: report.snippets_updated,
+            removed: report.snippets_removed,
+        });
+    }
+}
+
+/// Dispatches one [`CoreEvent::ConfigWarning`] per entry in `warnings`.
+pub fn emit_config_warnings(listener: &dyn CoreEventListener, warnings: &[ConfigWarning]) {
+    for warning in warnings {
+        listener.on_event(CoreEvent::ConfigWarning {
+            field: warning.field.clone(),
+            message: warning.message.clone(),
+        });
+    }
 }

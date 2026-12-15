@@ -15,9 +15,9 @@ use crate::clip::{
     is_supported_image_extension, is_supported_text_extension, parse_history_relative_path,
     to_posix_relative_path,
 };
-use crate::config::{ConfigWarning, SyncConfig};
+use crate::config::SyncConfig;
 use crate::error::FoldclipError;
-use crate::event::{CoreEvent, CoreEventListener};
+use crate::event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
 use crate::local_cache::{GcReport, LocalCache, ReconcileReport, ReconcileWarningKind};
 
 use crate::self_write_guard::SelfWriteGuard;
@@ -51,8 +51,8 @@ pub struct FileWatcher {
     cache: Arc<Mutex<LocalCache>>,
     guard: SelfWriteGuard,
     listener: Arc<dyn CoreEventListener>,
-    stop_tx: Option<Sender<WorkerMessage>>,
-    join_handle: Option<JoinHandle<()>>,
+    stop_tx: Mutex<Option<Sender<WorkerMessage>>>,
+    join_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl FileWatcher {
@@ -119,8 +119,8 @@ impl FileWatcher {
             cache,
             guard,
             listener,
-            stop_tx: Some(tx),
-            join_handle: Some(join_handle),
+            stop_tx: Mutex::new(Some(tx)),
+            join_handle: Mutex::new(Some(join_handle)),
         })
     }
 
@@ -149,11 +149,35 @@ impl FileWatcher {
     pub fn record_self_write(&self, relative_path: &str) -> Result<String, FoldclipError> {
         let hash = self.guard.record_file(&self.folder, relative_path)?;
         if is_standard_history_clip_path(relative_path) {
-            if let Some(tx) = &self.stop_tx {
+            let sender = self.stop_tx.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tx) = sender.as_ref() {
                 let _ = tx.send(WorkerMessage::HistoryClipAdded);
             }
         }
         Ok(hash)
+    }
+
+    /// Stops the background watcher thread and waits for it to exit. Idempotent: later calls are
+    /// no-ops.
+    ///
+    /// The [`LocalCache`] and [`SelfWriteGuard`] stay usable; only filesystem observation ends.
+    pub fn stop(&self) {
+        let sender = self
+            .stop_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(tx) = sender {
+            let _ = tx.send(WorkerMessage::Stop);
+        }
+        let handle = self
+            .join_handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
     }
 
     /// Manually triggers `History Clip` garbage collection against the watcher's `Sync Folder`
@@ -177,12 +201,7 @@ impl FileWatcher {
 
 impl Drop for FileWatcher {
     fn drop(&mut self) {
-        if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(WorkerMessage::Stop);
-        }
-        if let Some(handle) = self.join_handle.take() {
-            let _ = handle.join();
-        }
+        self.stop();
     }
 }
 
@@ -380,44 +399,6 @@ fn is_standard_history_clip_path(relative_path: &str) -> bool {
     };
     is_supported_text_extension(&parsed.extension)
         || is_supported_image_extension(&parsed.extension)
-}
-
-/// Dispatches one [`CoreEvent`] per clip zone whose counts changed in `report`.
-///
-/// Shared by the watcher thread and long-running embedders (for example `foldclip-ffi`) so every
-/// `Reconcile` produces the same event stream.
-pub fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileReport) {
-    if report.history_added + report.history_updated + report.history_removed > 0 {
-        listener.on_event(CoreEvent::HistoryChanged {
-            added: report.history_added,
-            updated: report.history_updated,
-            removed: report.history_removed,
-        });
-    }
-    if report.pinned_added + report.pinned_updated + report.pinned_removed > 0 {
-        listener.on_event(CoreEvent::PinnedChanged {
-            added: report.pinned_added,
-            updated: report.pinned_updated,
-            removed: report.pinned_removed,
-        });
-    }
-    if report.snippets_added + report.snippets_updated + report.snippets_removed > 0 {
-        listener.on_event(CoreEvent::SnippetsChanged {
-            added: report.snippets_added,
-            updated: report.snippets_updated,
-            removed: report.snippets_removed,
-        });
-    }
-}
-
-/// Dispatches one [`CoreEvent::ConfigWarning`] per entry in `warnings`.
-pub fn emit_config_warnings(listener: &dyn CoreEventListener, warnings: &[ConfigWarning]) {
-    for warning in warnings {
-        listener.on_event(CoreEvent::ConfigWarning {
-            field: warning.field.clone(),
-            message: warning.message.clone(),
-        });
-    }
 }
 
 fn normalize_event_path(roots: &[PathBuf], event_path: &Path) -> Option<PathBuf> {
