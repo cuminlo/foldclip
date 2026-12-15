@@ -131,6 +131,18 @@ jobs:
           path: build/bindings/
           retention-days: 14
 
+  shell-lint:
+    name: Shell Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check bash syntax and shellcheck
+        run: |
+          bash -n scripts/*.sh
+          shellcheck scripts/*.sh
+
   macos-build:
     name: macOS Build & Test
     runs-on: macos-15
@@ -149,6 +161,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "core -> target"
+          shared-key: macos-15-arm64-dt14
 
       - name: Build FoldclipFFI XCFramework and Swift bindings
         run: |

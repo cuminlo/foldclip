@@ -32,6 +32,8 @@ gh workflow run ci.yml --ref <branch>
   ```
 - 若需单独为 Swift / Kotlin 生成源码绑定，使用 `scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会上传 `uniffi-bindings` 产物）。
 - 如需在本地运行 `gen-bindings.sh` 或 `build-macos-xcframework.sh`，同样应使用临时 `CARGO_TARGET_DIR`，不得在本地保留 `core/target/`。
+- `apps/macos/` 测试统一使用 Swift `Testing`（`import Testing`），不使用 `XCTest`，确保仅安装 Command Line Tools（无完整 Xcode）的本机可直接运行 `swift test`。
+- `apps/macos/Package.swift` 保持 `// swift-tools-version: 5.10`（勿升至 `6.0`，否则本机 Swift 6.4 CLT 无法加载 `TestingMacros` 插件，且 UniFFI 生成代码需在 Swift 5 语言模式下编译）。
 
 ## 4. Android 云端构建与真机测试
 

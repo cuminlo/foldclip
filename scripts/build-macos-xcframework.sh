@@ -85,7 +85,7 @@ trap cleanup EXIT
 
 rust_target="aarch64-apple-darwin"
 if command -v rustup >/dev/null 2>&1; then
-  if ! rustup target list --installed | grep -qx "$rust_target"; then
+  if ! grep -qx "$rust_target" < <(rustup target list --installed); then
     rustup target add "$rust_target"
   fi
 fi
