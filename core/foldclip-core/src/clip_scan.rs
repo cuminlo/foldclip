@@ -26,6 +26,19 @@ use crate::sync_folder::{
 /// enough context for summary previews.
 const MAX_PREVIEW_BYTES: usize = 512;
 
+/// Byte threshold above which text payloads are truncated before FTS5 indexing.
+pub(crate) const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Maximum UTF-8 bytes indexed in `Local Cache` when a text payload exceeds 2 MiB.
+pub(crate) const MAX_LARGE_TEXT_INDEX_BYTES: usize = 64 * 1024;
+
+/// Parsed `Clip` metadata together with bounded UTF-8 text ready for FTS5 indexing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexedClipData {
+    pub parsed: ParsedClip,
+    pub indexed_text: String,
+}
+
 /// Origin of the resolved `created_at_ms` timestamp for a parsed `Clip`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimestampSource {
@@ -127,7 +140,16 @@ pub fn inspect_clip_file(
     config: &SyncConfig,
     relative_path: &Path,
 ) -> Result<ParsedClip, FoldclipError> {
-    inspect_clip_file_with_warnings(folder, config, relative_path, None)
+    inspect_clip_file_inner(folder, config, relative_path, None, false).map(|data| data.parsed)
+}
+
+pub(crate) fn inspect_clip_for_index(
+    folder: &SyncFolder,
+    config: &SyncConfig,
+    relative_path: &Path,
+    warnings: Option<&mut Vec<ClipScanWarning>>,
+) -> Result<IndexedClipData, FoldclipError> {
+    inspect_clip_file_inner(folder, config, relative_path, warnings, true)
 }
 
 /// Scans a single storage zone (`history/` or `pinned/`) in read-only mode.
@@ -265,9 +287,9 @@ fn scan_dir_recursive(
             continue;
         }
 
-        match inspect_clip_file_with_warnings(folder, config, &rel_path, Some(&mut result.warnings))
+        match inspect_clip_file_inner(folder, config, &rel_path, Some(&mut result.warnings), false)
         {
-            Ok(parsed) => result.clips.push(parsed),
+            Ok(data) => result.clips.push(data.parsed),
             Err(err) => {
                 if let Some(warning) = error_to_scan_warning(&rel_path, &err) {
                     result.warnings.push(warning);
@@ -295,12 +317,13 @@ fn error_to_scan_warning(rel_path: &Path, err: &FoldclipError) -> Option<ClipSca
     })
 }
 
-fn inspect_clip_file_with_warnings(
+fn inspect_clip_file_inner(
     folder: &SyncFolder,
     config: &SyncConfig,
     relative_path: &Path,
     warnings: Option<&mut Vec<ClipScanWarning>>,
-) -> Result<ParsedClip, FoldclipError> {
+    collect_index_text: bool,
+) -> Result<IndexedClipData, FoldclipError> {
     let (zone, normalized_rel) = validate_clip_zone_relative_path(relative_path)?;
     let posix_rel = to_posix_relative_path(&normalized_rel);
     let abs_path = folder.root().join(&normalized_rel);
@@ -348,10 +371,17 @@ fn inspect_clip_file_with_warnings(
         });
     }
 
-    let (hash, preview_text, image_width, image_height) = match kind {
+    let (hash, preview_text, indexed_text, image_width, image_height) = match kind {
         ClipKind::Text => {
-            let (hash, preview) = inspect_text_file(&abs_path)?;
-            (hash, preview, None, None)
+            let index_limit = if !collect_index_text {
+                Some(0)
+            } else if byte_size > LARGE_TEXT_INDEX_THRESHOLD_BYTES {
+                Some(MAX_LARGE_TEXT_INDEX_BYTES)
+            } else {
+                None
+            };
+            let (hash, preview, indexed) = inspect_text_file(&abs_path, index_limit)?;
+            (hash, preview, indexed, None, None)
         }
         ClipKind::Image => {
             let image_meta = inspect_image_file(&abs_path)?;
@@ -364,6 +394,7 @@ fn inspect_clip_file_with_warnings(
             let hash = blake3_file_hex(&abs_path)?;
             (
                 hash,
+                String::new(),
                 String::new(),
                 Some(image_meta.width),
                 Some(image_meta.height),
@@ -441,31 +472,47 @@ fn inspect_clip_file_with_warnings(
         (current_utc_millis()?, TimestampSource::DiscoveredAt)
     };
 
-    Ok(ParsedClip {
-        zone,
-        kind,
-        relative_path: posix_rel,
-        sidecar_relative_path,
-        is_standard_filename: filename_ts.is_some(),
-        hash,
-        created_at_ms,
-        timestamp_source,
-        preview_text,
-        byte_size,
-        source_app,
-        source_app_name,
-        device,
-        image_width,
-        image_height,
+    Ok(IndexedClipData {
+        parsed: ParsedClip {
+            zone,
+            kind,
+            relative_path: posix_rel,
+            sidecar_relative_path,
+            is_standard_filename: filename_ts.is_some(),
+            hash,
+            created_at_ms,
+            timestamp_source,
+            preview_text,
+            byte_size,
+            source_app,
+            source_app_name,
+            device,
+            image_width,
+            image_height,
+        },
+        indexed_text,
     })
 }
 
-fn inspect_text_file(path: &Path) -> Result<(String, String), FoldclipError> {
+fn inspect_text_file(
+    path: &Path,
+    index_limit: Option<usize>,
+) -> Result<(String, String, String), FoldclipError> {
     let mut file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; HASH_READ_BUFFER_SIZE];
     let mut pending_utf8 = Vec::with_capacity(4);
     let mut preview = String::new();
+    let mut indexed = String::new();
+
+    let mut push_valid = |valid: &str| {
+        append_bounded_utf8(&mut preview, valid, MAX_PREVIEW_BYTES);
+        match index_limit {
+            Some(0) => {}
+            Some(limit) => append_bounded_utf8(&mut indexed, valid, limit),
+            None => indexed.push_str(valid),
+        }
+    };
 
     loop {
         let read_bytes = file.read(&mut buf)?;
@@ -481,7 +528,7 @@ fn inspect_text_file(path: &Path) -> Result<(String, String), FoldclipError> {
             rest = &rest[1..];
             match std::str::from_utf8(&pending_utf8) {
                 Ok(valid) => {
-                    append_preview_bounded(&mut preview, valid);
+                    push_valid(valid);
                     pending_utf8.clear();
                 }
                 Err(err) if err.error_len().is_some() => {
@@ -499,10 +546,10 @@ fn inspect_text_file(path: &Path) -> Result<(String, String), FoldclipError> {
         }
 
         match std::str::from_utf8(rest) {
-            Ok(valid) => append_preview_bounded(&mut preview, valid),
+            Ok(valid) => push_valid(valid),
             Err(err) => {
                 if let Ok(valid_prefix) = std::str::from_utf8(&rest[..err.valid_up_to()]) {
-                    append_preview_bounded(&mut preview, valid_prefix);
+                    push_valid(valid_prefix);
                 }
                 if err.error_len().is_some() {
                     return Err(FoldclipError::InvalidUtf8 {
@@ -524,23 +571,23 @@ fn inspect_text_file(path: &Path) -> Result<(String, String), FoldclipError> {
         });
     }
 
-    Ok((hasher.finalize().to_hex().to_string(), preview))
+    Ok((hasher.finalize().to_hex().to_string(), preview, indexed))
 }
 
-fn append_preview_bounded(preview: &mut String, text: &str) {
-    let remaining = MAX_PREVIEW_BYTES.saturating_sub(preview.len());
+pub(crate) fn append_bounded_utf8(target: &mut String, text: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(target.len());
     if remaining == 0 || text.is_empty() {
         return;
     }
     if text.len() <= remaining {
-        preview.push_str(text);
+        target.push_str(text);
         return;
     }
     let mut end = remaining;
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    preview.push_str(&text[..end]);
+    target.push_str(&text[..end]);
 }
 
 fn system_time_to_utc_millis(time: SystemTime) -> Option<i64> {

@@ -5,6 +5,7 @@ pub mod clip_scan;
 pub mod config;
 pub mod error;
 pub mod image_meta;
+pub mod local_cache;
 pub mod model;
 pub mod sidecar;
 pub mod snippet;
@@ -28,6 +29,11 @@ pub use config::{
 };
 pub use error::FoldclipError;
 pub use image_meta::{inspect_image, inspect_image_file, ImageFormat, ImageMetadata};
+pub use local_cache::{
+    HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning, ReconcileWarningKind,
+    SearchOptions, SearchResults, SearchScope, CURRENT_CACHE_SCHEMA, INDEX_DB_FILE_NAME,
+    LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES,
+};
 pub use model::{
     ClipKind, ClipSummary, ClipZone, FoldGroup, SidecarMetadata, Snippet, SnippetGroup,
     SnippetSummary, SyncFolderStats,

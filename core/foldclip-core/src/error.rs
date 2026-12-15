@@ -91,4 +91,8 @@ pub enum FoldclipError {
         /// Actual BLAKE3 digest read back from disk.
         actual_hash: String,
     },
+
+    /// Local cache SQLite operation failure.
+    #[error("local cache error: {0}")]
+    LocalCache(String),
 }

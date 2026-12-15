@@ -13,6 +13,7 @@ license = "MIT"
 
 [workspace.dependencies]
 blake3 = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"
