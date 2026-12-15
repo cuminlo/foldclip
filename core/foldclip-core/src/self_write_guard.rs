@@ -69,7 +69,12 @@ impl SelfWriteGuard {
         let (expected_hash, covers_directory) = {
             let mut entries = self.lock_entries();
             prune_expired_locked(&mut entries, Instant::now());
-            entries.get(&key).cloned()
+            let entry = entries.get(&key).cloned();
+            let covers_directory = entry.is_none()
+                && entries
+                    .keys()
+                    .any(|entry_key| is_descendant_key(entry_key, &key));
+            (entry, covers_directory)
         };
         let Some(entry) = expected_hash else {
             return covers_directory && folder.root().join(relative_path).is_dir();
