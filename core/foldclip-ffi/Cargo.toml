@@ -1,0 +1,9 @@
+[package]
+name = "foldclip-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UniFFI bindings layer for Foldclip."
+
+[dependencies]
+foldclip-core = { path = "../foldclip-core" }

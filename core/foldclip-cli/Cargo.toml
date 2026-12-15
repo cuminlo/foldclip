@@ -1,0 +1,12 @@
+[package]
+name = "foldclip-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line harness for verifying foldclip-core."
+
+[dependencies]
+foldclip-core = { path = "../foldclip-core" }
+
+[dev-dependencies]
+tempfile.workspace = true

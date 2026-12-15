@@ -1,0 +1,19 @@
+[workspace]
+members = [
+    "foldclip-core",
+    "foldclip-ffi",
+    "foldclip-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+thiserror = "2"
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
