@@ -51,6 +51,6 @@ pub use snippet::{
     UNCATEGORIZED_GROUP_NAME,
 };
 pub use sync_folder::{
-    atomic_write, is_syncthing_conflict, should_ignore_path, SyncFolder,
-    DEFAULT_SYNC_FOLDER_GITIGNORE,
+    atomic_write, default_sync_folder_path, is_syncthing_conflict, resolve_sync_folder_path,
+    should_ignore_path, SyncFolder, DEFAULT_SYNC_FOLDER_GITIGNORE, SYNC_FOLDER_ENV_VAR,
 };

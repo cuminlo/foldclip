@@ -1,5 +1,7 @@
 //! `Sync Folder` initialization, atomic writes, and relative-path ignore/conflict helpers.
 
+use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -29,6 +31,62 @@ pub const SNIPPETS_DIR_NAME: &str = "snippets";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// Optional `.gitignore` filename at the `Sync Folder` root.
 pub const GITIGNORE_FILE_NAME: &str = ".gitignore";
+/// Environment variable overriding the default `Sync Folder` path in desktop and CLI clients.
+pub const SYNC_FOLDER_ENV_VAR: &str = "FOLDCLIP_SYNC_FOLDER";
+
+/// Returns the platform default `Sync Folder` path (`$HOME/.config/foldclip`).
+///
+/// # Errors
+///
+/// Returns [`FoldclipError::InvalidPath`] if the user home directory cannot be determined.
+pub fn default_sync_folder_path() -> Result<PathBuf, FoldclipError> {
+    default_sync_folder_path_from(user_home_dir().as_deref())
+}
+
+/// Resolves the effective `Sync Folder` path in priority order:
+///
+/// 1. `explicit` path argument (when non-empty),
+/// 2. `FOLDCLIP_SYNC_FOLDER` environment variable (when non-empty),
+/// 3. Platform default from [`default_sync_folder_path`].
+///
+/// # Errors
+///
+/// Returns [`FoldclipError::InvalidPath`] if no override is provided and the user home directory
+/// cannot be determined.
+pub fn resolve_sync_folder_path(explicit: Option<&Path>) -> Result<PathBuf, FoldclipError> {
+    resolve_sync_folder_path_from(
+        explicit,
+        env::var_os(SYNC_FOLDER_ENV_VAR).as_deref(),
+        user_home_dir().as_deref(),
+    )
+}
+
+fn user_home_dir() -> Option<OsString> {
+    env::var_os("HOME").filter(|value| !value.is_empty())
+}
+
+fn default_sync_folder_path_from(home: Option<&OsStr>) -> Result<PathBuf, FoldclipError> {
+    let home = home.filter(|value| !value.is_empty()).ok_or_else(|| {
+        FoldclipError::InvalidPath(
+            "cannot resolve default sync folder: HOME environment variable is not set".to_owned(),
+        )
+    })?;
+    Ok(PathBuf::from(home).join(".config").join("foldclip"))
+}
+
+fn resolve_sync_folder_path_from(
+    explicit: Option<&Path>,
+    env_override: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf, FoldclipError> {
+    if let Some(path) = explicit.filter(|path| !path.as_os_str().is_empty()) {
+        return Ok(path.to_path_buf());
+    }
+    if let Some(raw) = env_override.filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(raw));
+    }
+    default_sync_folder_path_from(home)
+}
 
 const TEMP_FILE_PREFIX: &str = ".foldclip-tmp-";
 const SYNCTHING_CONFLICT_MARKER: &str = ".sync-conflict-";
@@ -283,6 +341,51 @@ mod tests {
             })
             .collect();
         assert!(leftover_tmps.is_empty());
+    }
+
+    #[test]
+    fn default_sync_folder_path_uses_home_config_foldclip() {
+        let path = default_sync_folder_path_from(Some(OsStr::new("/Users/tester")))
+            .expect("resolve default sync folder");
+        assert_eq!(path, PathBuf::from("/Users/tester/.config/foldclip"));
+
+        let err = default_sync_folder_path_from(None).expect_err("reject missing HOME");
+        assert!(matches!(err, FoldclipError::InvalidPath(_)));
+        let err_empty =
+            default_sync_folder_path_from(Some(OsStr::new(""))).expect_err("reject empty HOME");
+        assert!(matches!(err_empty, FoldclipError::InvalidPath(_)));
+    }
+
+    #[test]
+    fn resolve_sync_folder_path_prefers_explicit_then_env_then_default() {
+        let explicit = Path::new("/tmp/explicit-sync");
+        let env_override = OsStr::new("/tmp/env-sync");
+        let home = Some(OsStr::new("/Users/tester"));
+
+        assert_eq!(
+            resolve_sync_folder_path_from(Some(explicit), Some(env_override), home)
+                .expect("explicit wins"),
+            PathBuf::from("/tmp/explicit-sync")
+        );
+        assert_eq!(
+            resolve_sync_folder_path_from(None, Some(env_override), home).expect("env wins"),
+            PathBuf::from("/tmp/env-sync")
+        );
+        assert_eq!(
+            resolve_sync_folder_path_from(Some(Path::new("")), Some(env_override), home)
+                .expect("empty explicit falls back to env"),
+            PathBuf::from("/tmp/env-sync")
+        );
+        assert_eq!(
+            resolve_sync_folder_path_from(None, Some(OsStr::new("")), home)
+                .expect("empty env falls back to default"),
+            PathBuf::from("/Users/tester/.config/foldclip")
+        );
+        assert_eq!(
+            resolve_sync_folder_path_from(None, None, home).expect("default fallback"),
+            PathBuf::from("/Users/tester/.config/foldclip")
+        );
+        assert!(resolve_sync_folder_path_from(None, None, None).is_err());
     }
 
     #[test]
