@@ -854,7 +854,7 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
     );
     assert_eq!(
         fixture.fails(&["snippets", "add", "X", "x", "--group", "Nope"]),
-        "Error: unknown snippet group: Nope (available: snippets/05_Work)\nRun 'foldclip-cli --help' for usage.\n"
+        "Error: unknown snippet group: Nope (available: snippets/05_Work, __uncategorized__)\nRun 'foldclip-cli --help' for usage.\n"
     );
     assert!(
         fixture
