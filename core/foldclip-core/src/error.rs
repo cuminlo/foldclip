@@ -50,6 +50,18 @@ pub enum FoldclipError {
     #[error("failed to parse sidecar metadata: {0}")]
     SidecarParse(#[source] toml::de::Error),
 
+    /// Target resource (`Snippet`, `Snippet Group`, etc.) does not exist.
+    #[error("resource not found: {0}")]
+    NotFound(String),
+
+    /// Target resource already exists and cannot be overwritten.
+    #[error("resource already exists: {0}")]
+    AlreadyExists(String),
+
+    /// Failed to serialize `_folder.toml` metadata into TOML.
+    #[error("failed to serialize folder metadata: {0}")]
+    FolderMetadataSerialize(#[source] toml::ser::Error),
+
     /// Written clip failed post-write BLAKE3 verification.
     #[error(
         "written clip failed hash verification at {}: expected {expected_hash}, got {actual_hash}",

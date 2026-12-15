@@ -6,6 +6,7 @@ pub mod error;
 pub mod image_meta;
 pub mod model;
 pub mod sidecar;
+pub mod snippet;
 pub mod sync_folder;
 
 pub use clip::{
@@ -26,6 +27,16 @@ pub use model::{
     SnippetSummary, SyncFolderStats,
 };
 pub use sidecar::{is_sidecar_path, read_sidecar, sidecar_path_for, write_sidecar, SIDECAR_SUFFIX};
+pub use snippet::{
+    create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
+    is_supported_snippet_extension, list_snippet_groups, list_snippets, parse_order_prefix,
+    parse_snippet_content, read_folder_metadata, read_snippet, render_snippet_content,
+    scan_snippets, update_snippet, update_snippet_group, write_folder_metadata,
+    CreateSnippetGroupRequest, CreateSnippetRequest, FolderMetadata, ParsedSnippetContent,
+    SnippetCatalog, SnippetFrontmatter, SnippetRenderInput, UpdateSnippetGroupRequest,
+    UpdateSnippetRequest, CURRENT_FOLDER_META_SCHEMA, DEFAULT_SNIPPET_ORDER,
+    FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
+};
 pub use sync_folder::{
     atomic_write, is_syncthing_conflict, should_ignore_path, SyncFolder,
     DEFAULT_SYNC_FOLDER_GITIGNORE,
