@@ -16,44 +16,61 @@ pub(super) struct RemovedClip {
     pub(super) hash: String,
 }
 
+struct ExistingClipRow {
+    rowid: i64,
+    indexed_text: String,
+    kind: String,
+    hash: String,
+    source_app_name: Option<String>,
+    device: Option<String>,
+}
+
 pub(super) fn delete_clip_row(
     tx: &Transaction<'_>,
     rel_path: &str,
 ) -> Result<Option<RemovedClip>, FoldclipError> {
-    let existing: Option<(i64, String, String, String, Option<String>, Option<String>)> = tx
+    let existing = tx
         .query_row(
             "SELECT rowid, indexed_text, kind, hash, source_app_name, device \
              FROM clips WHERE relative_path = ?1",
             params![rel_path],
             |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
+                Ok(ExistingClipRow {
+                    rowid: row.get(0)?,
+                    indexed_text: row.get(1)?,
+                    kind: row.get(2)?,
+                    hash: row.get(3)?,
+                    source_app_name: row.get(4)?,
+                    device: row.get(5)?,
+                })
             },
         )
         .optional()
         .map_err(sqlite_err)?;
 
-    let Some((rowid, old_text, old_kind, old_hash, old_app, old_device)) = existing else {
+    let Some(existing) = existing else {
         return Ok(None);
     };
     tx.execute(
         "INSERT INTO clips_fts(clips_fts, rowid, indexed_text, source_app_name, device) \
          VALUES ('delete', ?1, ?2, ?3, ?4)",
-        params![rowid, old_text, old_app, old_device],
+        params![
+            existing.rowid,
+            existing.indexed_text,
+            existing.source_app_name,
+            existing.device
+        ],
     )
     .map_err(sqlite_err)?;
-    tx.execute("DELETE FROM clips WHERE rowid = ?1", params![rowid])
-        .map_err(sqlite_err)?;
-    let kind = db_to_kind(&old_kind).map_err(sqlite_err)?;
+    tx.execute(
+        "DELETE FROM clips WHERE rowid = ?1",
+        params![existing.rowid],
+    )
+    .map_err(sqlite_err)?;
+    let kind = db_to_kind(&existing.kind).map_err(sqlite_err)?;
     Ok(Some(RemovedClip {
         kind,
-        hash: old_hash,
+        hash: existing.hash,
     }))
 }
 

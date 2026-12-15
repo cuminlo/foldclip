@@ -222,7 +222,7 @@ fn updating_an_image_clip_prunes_old_thumbnail_and_generates_new_one() {
     let first_thumbnail = cache.thumbnail_path(&first.hash).expect("first thumbnail");
     assert!(first_thumbnail.exists());
 
-    let second_bytes = encode_format(&TestFormat::Jpeg, 200, 100);
+    let second_bytes = encode_format(&TestFormat::Png, 200, 100);
     fs::write(folder.root().join(&rel), &second_bytes).expect("overwrite image clip");
     let report = cache.reconcile(&folder, &config).expect("reconcile update");
     assert_eq!(report.clips_updated, 1);
