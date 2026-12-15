@@ -236,7 +236,13 @@ fn generate_thumbnail_file(source_path: &Path, dest_path: &Path) -> Result<(), F
     let reader = reader.with_guessed_format().map_err(FoldclipError::Io)?;
     let (width, height, rgba) = {
         let image = reader.decode().map_err(map_image_error)?;
-        let thumbnail = image.thumbnail(THUMBNAIL_MAX_DIMENSION, THUMBNAIL_MAX_DIMENSION);
+        let thumbnail = if image.width() > THUMBNAIL_MAX_DIMENSION
+            || image.height() > THUMBNAIL_MAX_DIMENSION
+        {
+            image.thumbnail(THUMBNAIL_MAX_DIMENSION, THUMBNAIL_MAX_DIMENSION)
+        } else {
+            image
+        };
         let rgba = thumbnail.to_rgba8();
         let (width, height) = rgba.dimensions();
         (width, height, rgba.into_raw())
