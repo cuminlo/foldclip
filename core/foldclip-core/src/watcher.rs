@@ -1,0 +1,369 @@
+//! Debounced `Sync Folder` file watcher that reconciles external changes into `Local Cache` and
+//! dispatches [`CoreEvent`] notifications.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+use crate::clip::to_posix_relative_path;
+use crate::config::{ConfigWarning, SyncConfig};
+use crate::error::FoldclipError;
+use crate::event::{CoreEvent, CoreEventListener};
+use crate::local_cache::{LocalCache, ReconcileReport, ReconcileWarningKind};
+use crate::self_write_guard::SelfWriteGuard;
+use crate::sync_folder::{
+    is_syncthing_conflict, should_ignore_path, SyncFolder, CONFIG_FILE_NAME, HISTORY_DIR_NAME,
+    PINNED_DIR_NAME, SNIPPETS_DIR_NAME,
+};
+
+/// Sliding-window debounce interval used to batch bursts of filesystem events.
+pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+enum WorkerMessage {
+    Event(Result<Event, notify::Error>),
+    Stop,
+}
+
+/// Handle to a running background `Sync Folder` watcher thread.
+///
+/// The watcher collects relevant filesystem events over a sliding [`WATCH_DEBOUNCE`] window,
+/// suppresses engine self-writes via [`SelfWriteGuard`], reconciles the `Sync Folder` into
+/// [`LocalCache`] in one batch, and dispatches [`CoreEvent`] notifications to the listener.
+pub struct FileWatcher {
+    folder: SyncFolder,
+    cache: Arc<Mutex<LocalCache>>,
+    guard: SelfWriteGuard,
+    stop_tx: Option<Sender<WorkerMessage>>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl FileWatcher {
+    /// Starts watching `folder` and reconciling external changes into `cache`.
+    ///
+    /// Initial `config.toml` warnings are dispatched synchronously to `listener` before this
+    /// function returns. Subsequent events are dispatched from the background watcher thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::Io`] if the platform watcher cannot be created, registered for
+    /// recursive watching, or if the background thread cannot be spawned.
+    pub fn start(
+        folder: SyncFolder,
+        cache: LocalCache,
+        listener: Arc<dyn CoreEventListener>,
+    ) -> Result<Self, FoldclipError> {
+        let initial_config = SyncConfig::load_from_folder(folder.root())?;
+        let root = folder.root().to_path_buf();
+        let watch_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let mut roots = vec![watch_root.clone()];
+        if watch_root != root {
+            roots.push(root);
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let event_tx = tx.clone();
+        let mut watcher: RecommendedWatcher = notify::recommended_watcher(move |result| {
+            let _ = event_tx.send(WorkerMessage::Event(result));
+        })
+        .map_err(notify_error)?;
+        watcher
+            .watch(&watch_root, RecursiveMode::Recursive)
+            .map_err(notify_error)?;
+
+        let folder_for_worker = folder.clone();
+        let cache = Arc::new(Mutex::new(cache));
+        let cache_for_worker = Arc::clone(&cache);
+        let guard = SelfWriteGuard::new();
+        let guard_for_worker = guard.clone();
+        let listener_for_worker = Arc::clone(&listener);
+        let join_handle = std::thread::Builder::new()
+            .name("foldclip-file-watcher".to_owned())
+            .spawn(move || {
+                run_worker(
+                    folder_for_worker,
+                    rx,
+                    cache_for_worker,
+                    guard_for_worker,
+                    listener_for_worker,
+                    roots,
+                    watcher,
+                    initial_config.config,
+                );
+            })?;
+
+        emit_config_warnings(listener.as_ref(), &initial_config.warnings);
+
+        Ok(Self {
+            folder,
+            cache,
+            guard,
+            stop_tx: Some(tx),
+            join_handle: Some(join_handle),
+        })
+    }
+
+    /// Returns a shared handle to the `Local Cache` updated by this watcher.
+    #[must_use]
+    pub fn cache(&self) -> Arc<Mutex<LocalCache>> {
+        Arc::clone(&self.cache)
+    }
+
+    /// Returns a clone of the self-write guard used by this watcher.
+    #[must_use]
+    pub fn self_write_guard(&self) -> SelfWriteGuard {
+        self.guard.clone()
+    }
+
+    /// Records an engine-originated write so the watcher suppresses its own feedback event.
+    ///
+    /// Call this immediately after an atomic write completes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::Io`] if the written file cannot be read for hashing.
+    pub fn record_self_write(&self, relative_path: &str) -> Result<String, FoldclipError> {
+        self.guard.record_file(&self.folder, relative_path)
+    }
+}
+
+impl Drop for FileWatcher {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(WorkerMessage::Stop);
+        }
+        if let Some(handle) = self.join_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_worker(
+    folder: SyncFolder,
+    rx: Receiver<WorkerMessage>,
+    cache: Arc<Mutex<LocalCache>>,
+    guard: SelfWriteGuard,
+    listener: Arc<dyn CoreEventListener>,
+    roots: Vec<PathBuf>,
+    watcher: RecommendedWatcher,
+    mut config: SyncConfig,
+) {
+    let _watcher = watcher;
+    let mut pending: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut deadline: Option<Instant> = None;
+
+    loop {
+        let message = match deadline {
+            None => match rx.recv() {
+                Ok(message) => message,
+                Err(_) => break,
+            },
+            Some(flush_at) => {
+                let timeout = flush_at.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(timeout) {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Timeout) => {
+                        flush_batch(
+                            &pending,
+                            &folder,
+                            &cache,
+                            &guard,
+                            listener.as_ref(),
+                            &mut config,
+                        );
+                        pending.clear();
+                        deadline = None;
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        };
+
+        match message {
+            WorkerMessage::Stop => break,
+            WorkerMessage::Event(Ok(event)) => {
+                if matches!(event.kind, EventKind::Access(_)) {
+                    continue;
+                }
+                let mut relevant = false;
+                for path in event.paths {
+                    let Some(relative) = normalize_event_path(&roots, &path) else {
+                        continue;
+                    };
+                    if is_relevant_relative_path(&relative) {
+                        pending.insert(relative);
+                        relevant = true;
+                    }
+                }
+                if relevant {
+                    deadline = Some(Instant::now() + WATCH_DEBOUNCE);
+                }
+            }
+            WorkerMessage::Event(Err(_)) => {}
+        }
+    }
+}
+
+fn flush_batch(
+    pending: &BTreeSet<PathBuf>,
+    folder: &SyncFolder,
+    cache: &Arc<Mutex<LocalCache>>,
+    guard: &SelfWriteGuard,
+    listener: &dyn CoreEventListener,
+    config: &mut SyncConfig,
+) {
+    let mut storage_changed = false;
+    let mut config_changed = false;
+    let mut conflicts: BTreeMap<String, String> = BTreeMap::new();
+
+    for relative in pending {
+        let relative_str = to_posix_relative_path(relative);
+        if relative_str.is_empty() || guard.suppresses(folder, &relative_str) {
+            continue;
+        }
+        if relative.as_path() == Path::new(CONFIG_FILE_NAME) {
+            config_changed = true;
+            continue;
+        }
+        storage_changed = true;
+        if is_conflict_path(relative) {
+            conflicts
+                .entry(relative_str.clone())
+                .or_insert_with(|| conflict_message(&relative_str));
+        }
+    }
+
+    if config_changed {
+        if let Ok(loaded) = SyncConfig::load_from_folder(folder.root()) {
+            *config = loaded.config;
+            emit_config_warnings(listener, &loaded.warnings);
+        }
+    }
+
+    if !storage_changed {
+        return;
+    }
+
+    let reconcile_result = {
+        let mut cache_guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache_guard.reconcile(folder, config)
+    };
+    if let Ok(report) = reconcile_result {
+        emit_zone_changes(listener, &report);
+        for warning in report.warnings {
+            if warning.kind == ReconcileWarningKind::ConflictSnippet {
+                conflicts
+                    .entry(warning.relative_path)
+                    .or_insert(warning.message);
+            }
+        }
+    }
+
+    for (relative_path, message) in conflicts {
+        listener.on_event(CoreEvent::ConflictDetected {
+            relative_path,
+            message,
+        });
+    }
+}
+
+fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileReport) {
+    if report.history_added + report.history_updated + report.history_removed > 0 {
+        listener.on_event(CoreEvent::HistoryChanged {
+            added: report.history_added,
+            updated: report.history_updated,
+            removed: report.history_removed,
+        });
+    }
+    if report.pinned_added + report.pinned_updated + report.pinned_removed > 0 {
+        listener.on_event(CoreEvent::PinnedChanged {
+            added: report.pinned_added,
+            updated: report.pinned_updated,
+            removed: report.pinned_removed,
+        });
+    }
+    if report.snippets_added + report.snippets_updated + report.snippets_removed > 0 {
+        listener.on_event(CoreEvent::SnippetsChanged {
+            added: report.snippets_added,
+            updated: report.snippets_updated,
+            removed: report.snippets_removed,
+        });
+    }
+}
+
+fn emit_config_warnings(listener: &dyn CoreEventListener, warnings: &[ConfigWarning]) {
+    for warning in warnings {
+        listener.on_event(CoreEvent::ConfigWarning {
+            field: warning.field.clone(),
+            message: warning.message.clone(),
+        });
+    }
+}
+
+fn normalize_event_path(roots: &[PathBuf], event_path: &Path) -> Option<PathBuf> {
+    if event_path.is_absolute() {
+        for root in roots {
+            if let Ok(relative) = event_path.strip_prefix(root) {
+                return non_empty_path(relative);
+            }
+        }
+        None
+    } else {
+        non_empty_path(event_path)
+    }
+}
+
+fn non_empty_path(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path.to_path_buf())
+    }
+}
+
+fn is_relevant_relative_path(path: &Path) -> bool {
+    if should_ignore_path(path) {
+        return false;
+    }
+    let mut components = path.components();
+    let Some(Component::Normal(first)) = components.next() else {
+        return false;
+    };
+    let Some(first) = first.to_str() else {
+        return false;
+    };
+    if first == CONFIG_FILE_NAME {
+        return components.next().is_none();
+    }
+    if first == HISTORY_DIR_NAME || first == PINNED_DIR_NAME || first == SNIPPETS_DIR_NAME {
+        return components.all(|component| matches!(component, Component::Normal(_)));
+    }
+    false
+}
+
+fn is_conflict_path(path: &Path) -> bool {
+    let first_is_snippets = path
+        .components()
+        .next()
+        .and_then(|component| match component {
+            Component::Normal(segment) => segment.to_str(),
+            _ => None,
+        })
+        .is_some_and(|first| first == SNIPPETS_DIR_NAME);
+    first_is_snippets && path.components().count() > 1 && is_syncthing_conflict(path)
+}
+
+fn conflict_message(relative_path: &str) -> String {
+    format!("Syncthing conflict copy detected under snippets/: {relative_path}")
+}
+
+fn notify_error(err: notify::Error) -> FoldclipError {
+    FoldclipError::Io(std::io::Error::other(err))
+}
