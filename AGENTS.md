@@ -30,8 +30,8 @@ Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** + **
 2. **Lockfile 同步**：在 `Cargo.toml` 中添加或更新 Rust 依赖后，运行 `gh workflow run update-lockfile.yml --ref <branch>` 在 GitHub Actions 上重新生成 `core/Cargo.lock`。由于 `GITHUB_TOKEN` 推送不会触发 `on: push` CI 运行，如需立即进行 CI 验证，请在拉取后运行 `gh workflow run ci.yml --ref <branch>`。
 3. **Android 云端构建**：完整的 Android 构建（`cargo-ndk` 编译 `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`）在 GitHub Actions 上运行并上传 APK 产物。不要在本地安装 Android Studio、NDK、Gradle 或模拟器；通过 `gh run download` + `adb install -r` 在真机上测试。
 4. **macOS FFI 产物**：`foldclip-ffi` 二进制文件与 macOS Swift 绑定在 GitHub Actions 上构建。本地开发仅使用轻量预构建产物，或下载 CI 构建的 `.app`。
-5. **Git 分支与推送约定**：功能分支可以直接推送（`git push`）以触发 CI，并通过 `gh run watch` / `gh run view --log-failed` 检查结果。合并到 `main` 以及关闭 GitHub Issues 仍需用户明确确认。
-6. **CI 失败摘录**：运行 `scripts/ci-failure.sh [run-id]` 等待当前分支最近一次 CI 运行，并输出简洁的失败摘录，而不是原始日志。
+5. **Git 分支与推送约定**：功能分支可以直接推送（`git push`）以触发 CI，并通过 `scripts/ci-failure.sh` 检查结果。合并到 `main` 以及关闭 GitHub Issues 仍需用户明确确认。
+6. **CI 结果与失败摘录**：运行 `scripts/ci-failure.sh [run-id]`；无参数时按当前 `HEAD` 的 SHA 等待对应运行，并输出简洁的结果或失败摘录，而不是原始日志。不要手写 `gh run list --limit 1` 或 `gh run watch`，以免拿到上一次运行。
 
 ## 关键文档
 
