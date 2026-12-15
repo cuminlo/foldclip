@@ -209,29 +209,46 @@ fn find_matching_pinned_clip(
     }
 
     let expected_u64 = u64::try_from(expected_len).unwrap_or(u64::MAX);
-    let mut entries: Vec<_> = fs::read_dir(&pinned_dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
+    // Depth-first walk in deterministic (sorted) order: manually pinned files may
+    // live in subdirectories, mirroring the recursive clip scan, so a duplicate of
+    // `pinned/sub/x.txt` must be detected just like a top-level pinned file.
+    let mut stack: Vec<(PathBuf, PathBuf)> = vec![(pinned_dir, PathBuf::from(PINNED_DIR_NAME))];
+    while let Some((dir, rel_dir)) = stack.pop() {
+        let mut entries: Vec<_> = fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
 
-    for entry in entries {
-        let rel_path = Path::new(PINNED_DIR_NAME).join(entry.file_name());
-        if is_ignorable_sync_entry(&rel_path) || !entry.file_type()?.is_file() {
-            continue;
-        }
+        let mut subdirs: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for entry in entries {
+            let rel_path = rel_dir.join(entry.file_name());
+            if is_ignorable_sync_entry(&rel_path) {
+                continue;
+            }
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                subdirs.push((entry.path(), rel_path));
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
 
-        let Some(ext) = rel_path.extension().and_then(|ext| ext.to_str()) else {
-            continue;
-        };
-        if !is_supported_text_extension(ext) && !is_supported_image_extension(ext) {
-            continue;
-        }
+            let Some(ext) = rel_path.extension().and_then(|ext| ext.to_str()) else {
+                continue;
+            };
+            if !is_supported_text_extension(ext) && !is_supported_image_extension(ext) {
+                continue;
+            }
 
-        if entry.metadata()?.len() != expected_u64 {
-            continue;
-        }
+            if entry.metadata()?.len() != expected_u64 {
+                continue;
+            }
 
-        if blake3_file_hex(&entry.path())? == full_hash {
-            return Ok(Some(to_posix_relative_path(&rel_path)));
+            if blake3_file_hex(&entry.path())? == full_hash {
+                return Ok(Some(to_posix_relative_path(&rel_path)));
+            }
         }
+        // Push reversed so the first (sorted) subdirectory is visited first.
+        stack.extend(subdirs.into_iter().rev());
     }
 
     Ok(None)

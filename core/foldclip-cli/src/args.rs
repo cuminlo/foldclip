@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use foldclip_core::{SearchOptions, SearchScope};
+use foldclip_core::{OrderUpdate, SearchOptions, SearchScope};
 
 pub(crate) const USAGE: &str = "\
 foldclip-cli - Foldclip Sync Folder CLI and end-to-end verification harness
@@ -12,8 +12,9 @@ USAGE:
     foldclip-cli [OPTIONS] <COMMAND> [ARGS]
 
 OPTIONS:
-    -s, --sync-folder <PATH>  Sync Folder root (overrides the positional path, FOLDCLIP_SYNC_FOLDER,
-                              and the default $HOME/.config/foldclip)
+    -s, --sync-folder <PATH>  Sync Folder root (overrides FOLDCLIP_SYNC_FOLDER and the default
+                              $HOME/.config/foldclip; when both the flag and the positional
+                              path are given they must agree)
         --cache-dir <PATH>    Local Cache directory outside the Sync Folder
                               (overrides FOLDCLIP_CACHE_DIR and the platform cache directory)
     -h, --help                Print this help message
@@ -37,13 +38,25 @@ COMMANDS:
                                                   Create a Snippet Group under snippets/
     snippets add <title> <body> [sync-folder] [--group <group>] [--order <n>]
                                                   Create a Snippet (uncategorized by default)
+    snippets update <relative-path> [sync-folder] [--title <t>] [--body <b>] [--order <n>]
+                                                  [--clear-order] [--enabled <true|false>]
+                                                  Update a Snippet's title, body, order, or enabled
+                                                  state
+    snippets delete <relative-path> [sync-folder]
+                                                  Delete a Snippet file
+    snippets group-update <group> [sync-folder] [--name <n>] [--order <n>] [--clear-order]
+                                                  [--enabled <true|false>]
+                                                  Update a Snippet Group's name, order, or enabled
+                                                  state
+    snippets group-delete <group> [sync-folder]   Delete a Snippet Group and its Snippets
     reconcile [sync-folder] [--full]              Reconcile Local Cache incrementally (or from
                                                   scratch with --full) and print the report
     stats [sync-folder]                           Print Clip/Snippet counts and total bytes
     help                                          Print this help message
 
 PATH RESOLUTION:
-    Sync Folder:  --sync-folder > positional [sync-folder] > FOLDCLIP_SYNC_FOLDER > $HOME/.config/foldclip
+    Sync Folder:  --sync-folder / positional [sync-folder] (must agree when both given) >
+                  FOLDCLIP_SYNC_FOLDER > $HOME/.config/foldclip
     Local Cache:  --cache-dir > FOLDCLIP_CACHE_DIR > <user cache dir>/foldclip-cli/<sync-folder-hash>";
 
 /// Fully parsed command line: the command, its positional `[sync-folder]`, and global overrides.
@@ -96,6 +109,25 @@ pub(crate) enum Command {
         body: String,
         group: Option<String>,
         order: Option<i32>,
+    },
+    SnippetsUpdate {
+        relative_path: PathBuf,
+        title: Option<String>,
+        body: Option<String>,
+        order: OrderUpdate,
+        enabled: Option<bool>,
+    },
+    SnippetsDelete {
+        relative_path: PathBuf,
+    },
+    SnippetsGroupUpdate {
+        group: String,
+        name: Option<String>,
+        order: OrderUpdate,
+        enabled: Option<bool>,
+    },
+    SnippetsGroupDelete {
+        group: String,
     },
     Reconcile {
         full: bool,
@@ -302,6 +334,11 @@ pub(crate) enum CommandFlag {
     Order,
     Group,
     Full,
+    Title,
+    Body,
+    Name,
+    Enabled,
+    ClearOrder,
 }
 
 pub(crate) const NO_FLAGS: &[FlagSpec<CommandFlag>] = &[];
@@ -319,6 +356,19 @@ pub(crate) const SNIPPET_ADD_FLAGS: &[FlagSpec<CommandFlag>] = &[
 ];
 pub(crate) const RECONCILE_FLAGS: &[FlagSpec<CommandFlag>] =
     &[flag("--full", false, CommandFlag::Full)];
+pub(crate) const SNIPPET_UPDATE_FLAGS: &[FlagSpec<CommandFlag>] = &[
+    flag("--title", true, CommandFlag::Title),
+    flag("--body", true, CommandFlag::Body),
+    flag("--order", true, CommandFlag::Order),
+    flag("--clear-order", false, CommandFlag::ClearOrder),
+    flag("--enabled", true, CommandFlag::Enabled),
+];
+pub(crate) const SNIPPET_GROUP_UPDATE_FLAGS: &[FlagSpec<CommandFlag>] = &[
+    flag("--name", true, CommandFlag::Name),
+    flag("--order", true, CommandFlag::Order),
+    flag("--clear-order", false, CommandFlag::ClearOrder),
+    flag("--enabled", true, CommandFlag::Enabled),
+];
 
 /// Splits `tokens` at the first bare `--` into the flag region and the literal arguments after it.
 pub(crate) fn split_at_double_dash(tokens: &[OsString]) -> (&[OsString], &[OsString]) {
@@ -422,6 +472,17 @@ pub(crate) fn parse_number<T: std::str::FromStr>(value: &OsStr, name: &str) -> R
         .to_str()
         .and_then(|text| text.parse().ok())
         .ok_or_else(|| format!("{name} expects a number, got {}", value.to_string_lossy()))
+}
+
+pub(crate) fn parse_bool_flag(value: &OsStr, name: &str) -> Result<bool, String> {
+    match value.to_str() {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        _ => Err(format!(
+            "{name} expects true or false, got {}",
+            value.to_string_lossy()
+        )),
+    }
 }
 
 pub(crate) fn parse_scope(value: &OsStr) -> Result<SearchScope, String> {
@@ -603,8 +664,160 @@ pub(crate) fn parse_snippets(tokens: &[OsString]) -> Result<(Command, Option<Pat
                 sync,
             ))
         }
+        Some("update") => {
+            let mut title = None;
+            let mut body = None;
+            let mut enabled = None;
+            let mut order = OrderUpdate::Keep;
+            let mut order_given = false;
+            let mut clear_given = false;
+            let (values, sync) =
+                positionals(
+                    rest,
+                    SNIPPET_UPDATE_FLAGS,
+                    "snippets update <relative-path> [sync-folder] [--title <t>] [--body <b>] \
+                 [--order <n>] [--clear-order] [--enabled <true|false>]",
+                    1,
+                    |kind, value| {
+                        match kind {
+                            CommandFlag::Title => {
+                                title = Some(utf8(required_value(value, "--title")?, "--title")?)
+                            }
+                            CommandFlag::Body => {
+                                body = Some(utf8(required_value(value, "--body")?, "--body")?)
+                            }
+                            CommandFlag::Enabled => {
+                                enabled = Some(parse_bool_flag(
+                                    required_value(value, "--enabled")?,
+                                    "--enabled",
+                                )?)
+                            }
+                            CommandFlag::Order => {
+                                if clear_given {
+                                    return Err("--order and --clear-order are mutually exclusive"
+                                        .to_owned());
+                                }
+                                order_given = true;
+                                order = OrderUpdate::Set(parse_number(
+                                    required_value(value, "--order")?,
+                                    "--order",
+                                )?);
+                            }
+                            CommandFlag::ClearOrder => {
+                                if order_given {
+                                    return Err("--order and --clear-order are mutually exclusive"
+                                        .to_owned());
+                                }
+                                clear_given = true;
+                                order = OrderUpdate::Clear;
+                            }
+                            _ => {}
+                        }
+                        Ok(())
+                    },
+                )?;
+            Ok((
+                Command::SnippetsUpdate {
+                    relative_path: PathBuf::from(&values[0]),
+                    title,
+                    body,
+                    order,
+                    enabled,
+                },
+                sync,
+            ))
+        }
+        Some("delete") => {
+            let (values, sync) = positionals(
+                rest,
+                NO_FLAGS,
+                "snippets delete <relative-path> [sync-folder]",
+                1,
+                ignore_flags,
+            )?;
+            Ok((
+                Command::SnippetsDelete {
+                    relative_path: PathBuf::from(&values[0]),
+                },
+                sync,
+            ))
+        }
+        Some("group-update") => {
+            let mut name = None;
+            let mut enabled = None;
+            let mut order = OrderUpdate::Keep;
+            let mut order_given = false;
+            let mut clear_given = false;
+            let (values, sync) =
+                positionals(
+                    rest,
+                    SNIPPET_GROUP_UPDATE_FLAGS,
+                    "snippets group-update <group> [sync-folder] [--name <n>] [--order <n>] \
+                 [--clear-order] [--enabled <true|false>]",
+                    1,
+                    |kind, value| {
+                        match kind {
+                            CommandFlag::Name => {
+                                name = Some(utf8(required_value(value, "--name")?, "--name")?)
+                            }
+                            CommandFlag::Enabled => {
+                                enabled = Some(parse_bool_flag(
+                                    required_value(value, "--enabled")?,
+                                    "--enabled",
+                                )?)
+                            }
+                            CommandFlag::Order => {
+                                if clear_given {
+                                    return Err("--order and --clear-order are mutually exclusive"
+                                        .to_owned());
+                                }
+                                order_given = true;
+                                order = OrderUpdate::Set(parse_number(
+                                    required_value(value, "--order")?,
+                                    "--order",
+                                )?);
+                            }
+                            CommandFlag::ClearOrder => {
+                                if order_given {
+                                    return Err("--order and --clear-order are mutually exclusive"
+                                        .to_owned());
+                                }
+                                clear_given = true;
+                                order = OrderUpdate::Clear;
+                            }
+                            _ => {}
+                        }
+                        Ok(())
+                    },
+                )?;
+            Ok((
+                Command::SnippetsGroupUpdate {
+                    group: utf8(&values[0], "snippets group-update <group>")?,
+                    name,
+                    order,
+                    enabled,
+                },
+                sync,
+            ))
+        }
+        Some("group-delete") => {
+            let (values, sync) = positionals(
+                rest,
+                NO_FLAGS,
+                "snippets group-delete <group> [sync-folder]",
+                1,
+                ignore_flags,
+            )?;
+            Ok((
+                Command::SnippetsGroupDelete {
+                    group: utf8(&values[0], "snippets group-delete <group>")?,
+                },
+                sync,
+            ))
+        }
         Some(other) => Err(format!(
-            "unknown snippets subcommand: {other} (expected list, show, group-add, or add)"
+            "unknown snippets subcommand: {other} (expected list, show, group-add, \
+             group-update, group-delete, add, update, or delete)"
         )),
     }
 }

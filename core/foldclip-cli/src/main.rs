@@ -1,7 +1,8 @@
 //! Command-line verification harness for `foldclip-core`.
 //!
-//! Every command targets a `Sync Folder` resolved in priority order from `--sync-folder`, the
-//! positional `[sync-folder]` argument, `FOLDCLIP_SYNC_FOLDER`, and finally the platform default.
+//! Every command targets a `Sync Folder` resolved in priority order from `--sync-folder` and the
+//! positional `[sync-folder]` argument (which must agree when both are given),
+//! `FOLDCLIP_SYNC_FOLDER`, and finally the platform default.
 //! The `Local Cache` always lives outside the `Sync Folder` (see `paths::resolve_cache_dir`).
 //! Argument parsing lives in [`args`] and path resolution in [`paths`].
 

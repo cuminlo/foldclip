@@ -1,21 +1,23 @@
 //! Command implementations for `foldclip-cli`.
 //!
 //! Commands that read clips and snippets reconcile the `Local Cache` first so their output
-//! reflects the `Sync Folder` on disk, and commands that change clips reconcile afterwards so the
-//! cache is consistent when the process exits. Purely file-backed commands (`config`, snippet
-//! listing and showing) and `snippets group-add` touch only the `Sync Folder`. Output is
-//! line-oriented and escapes control characters so tests can match it deterministically.
+//! reflects the `Sync Folder` on disk, and commands that mutate clips or snippets reconcile
+//! afterwards so the cache is consistent when the process exits. Purely file-backed commands
+//! (`config`, snippet listing and showing) and `snippets group-add` touch only the `Sync Folder`.
+//! Output is line-oriented and escapes control characters so tests can match it deterministically.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use foldclip_core::{
-    create_snippet, create_snippet_group, format_utc_date_and_time, list_snippet_groups, pin_clip,
-    read_snippet, scan_snippets, unpin_clip, write_image_history_clip, write_text_history_clip,
-    ClipKind, ClipSummary, ClipWriteOutcome, ClipZone, ConfigLoadResult, CreateSnippetGroupRequest,
-    CreateSnippetRequest, DisplayConfig, HistoryOverview, LocalCache, MovedClip, ReconcileReport,
-    SearchOptions, SearchScope, SnippetSummary, SyncConfig, SyncFolder, WriteClipOptions,
+    create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
+    format_utc_date_and_time, list_snippet_groups, pin_clip, read_snippet, scan_snippets,
+    unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
+    write_text_history_clip, ClipKind, ClipSummary, ClipWriteOutcome, ClipZone, ConfigLoadResult,
+    CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig, HistoryOverview, LocalCache,
+    MovedClip, OrderUpdate, ReconcileReport, SearchOptions, SearchScope, SnippetSummary,
+    SyncConfig, SyncFolder, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
     INDEX_DB_FILE_NAME, UNCATEGORIZED_GROUP_ID,
 };
 
@@ -58,6 +60,33 @@ pub(crate) fn execute(
             group.as_deref(),
             order,
         ),
+        Command::SnippetsUpdate {
+            relative_path,
+            title,
+            body,
+            order,
+            enabled,
+        } => snippets_update(
+            sync_folder,
+            cache_dir,
+            &relative_path,
+            title,
+            body,
+            order,
+            enabled,
+        ),
+        Command::SnippetsDelete { relative_path } => {
+            snippets_delete(sync_folder, cache_dir, &relative_path)
+        }
+        Command::SnippetsGroupUpdate {
+            group,
+            name,
+            order,
+            enabled,
+        } => snippets_group_update(sync_folder, cache_dir, &group, name, order, enabled),
+        Command::SnippetsGroupDelete { group } => {
+            snippets_group_delete(sync_folder, cache_dir, &group)
+        }
         Command::Reconcile { full } => reconcile(sync_folder, cache_dir, full),
         Command::Stats => stats(sync_folder, cache_dir),
     }
@@ -627,6 +656,95 @@ fn snippets_add(
         snippet.summary.group_name, snippet.summary.group_id
     );
     println!("  path: {}", snippet.summary.relative_path);
+    Ok(())
+}
+
+/// `snippets update`: updates a `Snippet`'s title, body, order, or enabled state.
+fn snippets_update(
+    sync_folder: &Path,
+    cache_dir: Option<&Path>,
+    relative_path: &Path,
+    title: Option<String>,
+    body: Option<String>,
+    order: OrderUpdate,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    let folder = open_folder(sync_folder)?;
+    let config = load_config(&folder)?;
+    let request = UpdateSnippetRequest {
+        title,
+        body,
+        order,
+        enabled,
+    };
+    let snippet = update_snippet(&folder, &relative_path.to_string_lossy(), &request)
+        .map_err(|err| err.to_string())?;
+    let (_, mut cache) = open_cache(&folder, cache_dir)?;
+    reconcile_cache(&mut cache, &folder, &config.config)?;
+    println!("Updated Snippet: {}", snippet.summary.title);
+    println!(
+        "  group: {} ({})",
+        snippet.summary.group_name, snippet.summary.group_id
+    );
+    println!("  path: {}", snippet.summary.relative_path);
+    Ok(())
+}
+
+/// `snippets delete`: removes a `Snippet` file.
+fn snippets_delete(
+    sync_folder: &Path,
+    cache_dir: Option<&Path>,
+    relative_path: &Path,
+) -> Result<(), String> {
+    let folder = open_folder(sync_folder)?;
+    let config = load_config(&folder)?;
+    let relative_path = relative_path.to_string_lossy();
+    delete_snippet(&folder, &relative_path).map_err(|err| err.to_string())?;
+    let (_, mut cache) = open_cache(&folder, cache_dir)?;
+    reconcile_cache(&mut cache, &folder, &config.config)?;
+    println!("Deleted Snippet: {relative_path}");
+    Ok(())
+}
+
+/// `snippets group-update`: updates a `Snippet Group`'s name, order, or enabled state.
+fn snippets_group_update(
+    sync_folder: &Path,
+    cache_dir: Option<&Path>,
+    group: &str,
+    name: Option<String>,
+    order: OrderUpdate,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    let folder = open_folder(sync_folder)?;
+    let config = load_config(&folder)?;
+    let group_id = resolve_group_id(&folder, group)?;
+    let request = UpdateSnippetGroupRequest {
+        name,
+        order,
+        enabled,
+    };
+    let updated =
+        update_snippet_group(&folder, &group_id, &request).map_err(|err| err.to_string())?;
+    let (_, mut cache) = open_cache(&folder, cache_dir)?;
+    reconcile_cache(&mut cache, &folder, &config.config)?;
+    println!("Updated Snippet Group: {}", updated.name);
+    println!("  id: {}", updated.id);
+    Ok(())
+}
+
+/// `snippets group-delete`: removes a `Snippet Group` directory and all its `Snippets`.
+fn snippets_group_delete(
+    sync_folder: &Path,
+    cache_dir: Option<&Path>,
+    group: &str,
+) -> Result<(), String> {
+    let folder = open_folder(sync_folder)?;
+    let config = load_config(&folder)?;
+    let group_id = resolve_group_id(&folder, group)?;
+    delete_snippet_group(&folder, &group_id).map_err(|err| err.to_string())?;
+    let (_, mut cache) = open_cache(&folder, cache_dir)?;
+    reconcile_cache(&mut cache, &folder, &config.config)?;
+    println!("Deleted Snippet Group: {group_id}");
     Ok(())
 }
 

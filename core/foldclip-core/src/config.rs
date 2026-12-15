@@ -1,6 +1,7 @@
 //! Cross-device shared configuration (`config.toml`) loader, validator, and writer.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -105,9 +106,9 @@ impl SyncConfig {
     /// without writing anything to disk. Malformed fields fall back individually to defaults and
     /// produce entries in `warnings`.
     ///
-    /// # Errors
-    ///
-    /// Returns [`FoldclipError::Io`] if an existing `config.toml` cannot be read.
+    /// An existing but unreadable `config.toml` (non-UTF8 content, a directory at that path,
+    /// permission errors, ...) likewise falls back to the full default config with a single
+    /// warning and `existed = true`, so a damaged config never blocks startup.
     pub fn load_from_folder(root: &Path) -> Result<ConfigLoadResult, FoldclipError> {
         let path = root.join(CONFIG_FILE_NAME);
         if !path.exists() {
@@ -118,7 +119,28 @@ impl SyncConfig {
             });
         }
 
-        let raw = fs::read_to_string(&path)?;
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Ok(ConfigLoadResult {
+                    config: Self::default(),
+                    warnings: Vec::new(),
+                    existed: false,
+                });
+            }
+            Err(err) => {
+                return Ok(ConfigLoadResult {
+                    config: Self::default(),
+                    warnings: vec![ConfigWarning {
+                        field: CONFIG_FILE_NAME.to_owned(),
+                        message: format!(
+                            "failed to read config ({err}); falling back to default config"
+                        ),
+                    }],
+                    existed: true,
+                });
+            }
+        };
         let value: Value = match toml::from_str(&raw) {
             Ok(parsed) => parsed,
             Err(err) => {

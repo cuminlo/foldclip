@@ -252,6 +252,10 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), FoldclipError> {
 ///
 /// Ignores any path component starting with `.` (dot-files/dot-directories, `.foldclip-tmp-*`,
 /// `.stfolder`, `.DS_Store`) as well as OS metadata artifacts (`Thumbs.db`, `desktop.ini`).
+///
+/// `path` must be relative to the Sync Folder root (e.g. `history/2026-01-01/x.txt`): every
+/// component is inspected, so an absolute path under a dot-directory (`~/.config/...`) would be
+/// misclassified as ignorable. All internal callers pass Sync Folder-relative paths.
 pub fn should_ignore_path(path: &Path) -> bool {
     for component in path.components() {
         if let Component::Normal(segment) = component {
