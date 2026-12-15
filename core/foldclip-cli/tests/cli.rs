@@ -1163,3 +1163,158 @@ fn errors_exit_nonzero_with_actionable_messages() {
         .fails(&["snippets", "rename", "x"])
         .starts_with("Error: unknown snippets subcommand: rename"));
 }
+
+#[test]
+fn snippets_update_and_delete_cover_snippet_and_group_crud() {
+    let fixture = Fixture::initialized();
+    fixture.ok(&["snippets", "group-add", "Work", "--order", "5"]);
+    let created = fixture.ok(&[
+        "snippets",
+        "add",
+        "Greeting",
+        "hello bravo",
+        "--group",
+        "Work",
+        "--order",
+        "1",
+    ]);
+    let path = field(&created, "path").to_owned();
+    assert_eq!(path, "snippets/05_Work/01_Greeting.md");
+
+    let updated = fixture.ok(&[
+        "snippets",
+        "update",
+        &path,
+        "--title",
+        "Hello",
+        "--body",
+        "hello charlie",
+        "--order",
+        "7",
+        "--enabled",
+        "false",
+    ]);
+    assert_eq!(
+        updated,
+        format!("Updated Snippet: Hello\n  group: Work (snippets/05_Work)\n  path: {path}\n")
+    );
+    assert_eq!(
+        fixture.ok(&["snippets", "show", &path]),
+        format!(
+            "Title: Hello\nGroup: Work (snippets/05_Work)\nOrder: 7\nEnabled: false\nPath: {path}\n---\nhello charlie\n"
+        )
+    );
+    assert_eq!(
+        fixture.ok(&["search", "charlie", "--scope", "snippets"]),
+        "Search \"charlie\" (scope: snippets, limit: 50):\nSnippets (0):\n  (none)\n",
+        "disabled snippets stay out of search"
+    );
+
+    fixture.ok(&["snippets", "update", &path, "--enabled", "true"]);
+    let found = fixture.ok(&["search", "charlie", "--scope", "snippets"]);
+    assert!(found.contains("Snippets (1):"), "{found}");
+
+    assert!(fixture
+        .fails(&["snippets", "update", &path, "--order", "3", "--clear-order"])
+        .contains("mutually exclusive"));
+    assert!(fixture
+        .fails(&["snippets", "update", &path, "--enabled", "maybe"])
+        .contains("--enabled expects true or false"));
+
+    let cleared = fixture.ok(&["snippets", "update", &path, "--clear-order"]);
+    let renamed = field(&cleared, "path").to_owned();
+    assert_eq!(renamed, "snippets/05_Work/Hello.md");
+    assert!(fixture.sync.join(&renamed).is_file());
+    assert!(!fixture.sync.join(&path).exists());
+    assert!(fixture
+        .ok(&["snippets", "show", &renamed])
+        .contains("Order: 2147483647"));
+
+    assert_eq!(
+        fixture.ok(&["snippets", "delete", &renamed]),
+        format!("Deleted Snippet: {renamed}\n")
+    );
+    assert!(!fixture.sync.join(&renamed).exists());
+    assert!(fixture
+        .fails(&["snippets", "show", &renamed])
+        .starts_with("Error: "));
+
+    assert_eq!(
+        fixture.ok(&[
+            "snippets",
+            "group-update",
+            "Work",
+            "--name",
+            "Renamed",
+            "--order",
+            "9",
+            "--enabled",
+            "false",
+        ]),
+        "Updated Snippet Group: Renamed\n  id: snippets/05_Work\n"
+    );
+    let list = fixture.ok(&["snippets", "list"]);
+    assert!(
+        list.contains("  [0] Renamed  (snippets/05_Work)  order=9  enabled=false"),
+        "{list}"
+    );
+    assert!(fixture
+        .fails(&["snippets", "group-update", "Nope", "--name", "X"])
+        .starts_with("Error: unknown snippet group: Nope (available: snippets/05_Work"));
+
+    assert_eq!(
+        fixture.ok(&["snippets", "group-delete", "Renamed"]),
+        "Deleted Snippet Group: snippets/05_Work\n"
+    );
+    assert!(!fixture.sync.join("snippets/05_Work").exists());
+    assert_eq!(
+        fixture.ok(&["snippets", "list"]),
+        "Snippet Groups (0):\n  (none)\n"
+    );
+}
+
+#[test]
+fn empty_sync_folder_commands_print_zeroed_outputs() {
+    let fixture = Fixture::initialized();
+    assert_eq!(
+        fixture.ok(&["stats"]),
+        format!(
+            "Sync Folder: {}\nHistory Clips: 0\nPinned Clips: 0\nSnippet Groups: 0\nSnippets: 0\nTotal Bytes: 0\n",
+            fixture.sync_str()
+        )
+    );
+    assert_eq!(
+        fixture.ok(&["search", "anything"]),
+        "Search \"anything\" (scope: all, limit: 50):\nClips (0):\n  (none)\nSnippets (0):\n  (none)\n"
+    );
+    assert_eq!(
+        fixture.ok(&["snippets", "list"]),
+        "Snippet Groups (0):\n  (none)\n"
+    );
+    assert_eq!(
+        fixture.ok(&["reconcile"]),
+        format!(
+            "Reconcile (incremental): {}\n  Clips: added=0 updated=0 removed=0 unchanged=0\n  Snippets: added=0 updated=0 removed=0 unchanged=0\n  Warnings: 0\n",
+            fixture.sync_str()
+        )
+    );
+    assert_eq!(
+        fixture.fails(&["list", "--expand", "0"]),
+        "Error: fold group index 0 does not exist (0 fold group(s); valid range 0..0)\nRun 'foldclip-cli --help' for usage.\n"
+    );
+}
+
+#[test]
+fn missing_home_without_overrides_fails_with_actionable_error() {
+    let mut command = clean_command(&[], &["list"]);
+    command
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("LOCALAPPDATA");
+    let err = failure(command.output().expect("spawn foldclip-cli"));
+    assert!(
+        err.contains("HOME environment variable is not set"),
+        "{err}"
+    );
+}

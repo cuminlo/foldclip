@@ -483,6 +483,34 @@ fold_group_size = 0
     }
 
     #[test]
+    fn non_utf8_config_falls_back_to_defaults_with_warning() {
+        let temp = TempDir::new().expect("create temp dir");
+        fs::write(
+            temp.path().join(CONFIG_FILE_NAME),
+            [0xff, 0xfe, 0x76, 0x61, 0x6c],
+        )
+        .expect("write non-utf8 config");
+
+        let loaded = SyncConfig::load_from_folder(temp.path()).expect("load non-utf8 config");
+        assert!(loaded.existed);
+        assert_eq!(loaded.config, SyncConfig::default());
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(loaded.warnings[0].field, CONFIG_FILE_NAME);
+    }
+
+    #[test]
+    fn config_path_as_directory_falls_back_to_defaults_with_warning() {
+        let temp = TempDir::new().expect("create temp dir");
+        fs::create_dir(temp.path().join(CONFIG_FILE_NAME)).expect("create config directory");
+
+        let loaded = SyncConfig::load_from_folder(temp.path()).expect("load directory config");
+        assert!(loaded.existed);
+        assert_eq!(loaded.config, SyncConfig::default());
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(loaded.warnings[0].field, CONFIG_FILE_NAME);
+    }
+
+    #[test]
     fn save_rejects_zero_fold_group_size() {
         let temp = TempDir::new().expect("create temp dir");
         let mut invalid = SyncConfig::default();

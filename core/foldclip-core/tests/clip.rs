@@ -278,6 +278,36 @@ fn skips_history_write_when_matching_hash_exists_in_pinned_even_under_dot_ancest
 }
 
 #[test]
+fn write_skips_duplicate_of_manual_pinned_clip_in_nested_directory() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    // Manual drag-in below a subdirectory of `pinned/` is still indexed by scans,
+    // so deduplication must find it too instead of writing a redundant History Clip.
+    let text = "nested manual pinned content";
+    let hash = blake3_hex(text.as_bytes());
+    let nested_dir = folder.pinned_dir().join("sub");
+    fs::create_dir_all(&nested_dir).expect("create nested pinned dir");
+    atomic_write(&nested_dir.join("manual.txt"), text.as_bytes()).expect("seed nested pinned");
+
+    let outcome = write_text_history_clip(&folder, &config, text, &WriteClipOptions::default())
+        .expect("attempt write duplicate of nested pinned");
+
+    assert_eq!(
+        outcome,
+        ClipWriteOutcome::SkippedPinned {
+            existing_relative_path: "pinned/sub/manual.txt".to_owned(),
+            hash,
+        }
+    );
+    let history_entries: Vec<_> = fs::read_dir(folder.history_dir())
+        .expect("read history dir")
+        .collect();
+    assert!(history_entries.is_empty());
+}
+
+#[test]
 fn deduplicates_history_clip_write_new_first_then_remove_old_and_sidecar() {
     let temp = TempDir::new().expect("create temp dir");
     let folder = SyncFolder::init(temp.path()).expect("init sync folder");
