@@ -4,12 +4,15 @@ pub mod clip;
 pub mod clip_scan;
 pub mod config;
 pub mod error;
+pub mod event;
 pub mod image_meta;
 pub mod local_cache;
 pub mod model;
+pub mod self_write_guard;
 pub mod sidecar;
 pub mod snippet;
 pub mod sync_folder;
+pub mod watcher;
 
 pub use clip::{
     blake3_hex, format_utc_date_and_time, hash_prefix8, history_relative_path,
@@ -28,6 +31,7 @@ pub use config::{
     CURRENT_CONFIG_SCHEMA,
 };
 pub use error::FoldclipError;
+pub use event::{CoreEvent, CoreEventListener};
 pub use image_meta::{inspect_image, inspect_image_file, ImageFormat, ImageMetadata};
 pub use local_cache::{
     HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning, ReconcileWarningKind,
@@ -38,6 +42,7 @@ pub use model::{
     ClipKind, ClipSummary, ClipZone, FoldGroup, SidecarMetadata, Snippet, SnippetGroup,
     SnippetSummary, SyncFolderStats,
 };
+pub use self_write_guard::{SelfWriteGuard, SELF_WRITE_TTL};
 pub use sidecar::{is_sidecar_path, read_sidecar, sidecar_path_for, write_sidecar, SIDECAR_SUFFIX};
 pub use snippet::{
     create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
@@ -54,3 +59,4 @@ pub use sync_folder::{
     atomic_write, default_sync_folder_path, is_syncthing_conflict, resolve_sync_folder_path,
     should_ignore_path, SyncFolder, DEFAULT_SYNC_FOLDER_GITIGNORE, SYNC_FOLDER_ENV_VAR,
 };
+pub use watcher::{FileWatcher, WATCH_DEBOUNCE};
