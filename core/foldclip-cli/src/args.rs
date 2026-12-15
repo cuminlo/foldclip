@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use foldclip_core::{SearchOptions, SearchScope};
 
-const USAGE: &str = "\
+pub(crate) const USAGE: &str = "\
 foldclip-cli - Foldclip Sync Folder CLI and end-to-end verification harness
 
 USAGE:

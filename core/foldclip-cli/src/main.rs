@@ -39,12 +39,13 @@ fn run(args: &[OsString]) -> Result<(), String> {
     commands::execute(parsed.command, &sync_folder, parsed.cache_dir.as_deref())
 }
 
-/// Fully parsed command line: the command, its positional `[sync-folder]`, and global overrides.
-#[derive(Debug, PartialEq, Eq)]
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::fs;
     use std::path::{Path, PathBuf};
+
+    use foldclip_core::SearchScope;
 
     use super::*;
     use crate::args::*;
