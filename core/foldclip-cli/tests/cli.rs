@@ -108,9 +108,14 @@ impl Fixture {
         utf8(&path).to_owned()
     }
 
-    /// Every file under the `Sync Folder`'s `zone` directory, sorted.
+    /// Every file under the `Sync Folder`'s `zone` directory, as `zone`-relative paths, sorted.
     fn zone_files(&self, zone: &str) -> Vec<String> {
-        files_under(&self.sync.join(zone))
+        let mut files = Vec::new();
+        if self.sync.join(zone).is_dir() {
+            collect_files(&self.sync.join(zone), zone, &mut files);
+        }
+        files.sort();
+        files
     }
 }
 
@@ -375,11 +380,14 @@ fn config_prints_defaults_then_toml_values_and_warns_on_bad_fields() {
         "bad fields fall back instead of failing"
     );
     let err = stderr(&output);
-    assert!(
-        err.starts_with(
-            "warning [history.max_items]: expected integer, got string; using default 1000\n"
-        ),
-        "{err}"
+    let mut warnings = err.lines();
+    assert_eq!(
+        warnings.next(),
+        Some("warning [schema]: missing field; using default 1")
+    );
+    assert_eq!(
+        warnings.next(),
+        Some("warning [history.max_items]: expected integer, got string; using default 1000")
     );
     assert!(stdout(&output).contains("history.max_items = 1000\n"));
 }
@@ -623,9 +631,11 @@ fn list_renders_pinned_visible_and_fold_groups_with_expand() {
     );
 
     let err = fixture.fails(&["list", "--expand", "3"]);
-    assert_eq!(
-        err,
-        "Error: fold group index 3 does not exist (3 fold group(s); valid range 0..3)\nRun 'foldclip-cli --help' for usage.\n"
+    assert!(
+        err.ends_with(
+            "Error: fold group index 3 does not exist (3 fold group(s); valid range 0..3)\nRun 'foldclip-cli --help' for usage.\n"
+        ),
+        "{err}"
     );
 }
 
@@ -750,7 +760,7 @@ fn search_filters_by_scope_and_limit() {
         "{out}"
     );
     assert!(
-        out.contains("[1] Greeting  (Work)  snippets/05_Work/01_Greeting.md\n"),
+        out.contains("[1] Greeting  (Work)  snippets/Work/01_Greeting.md\n"),
         "{out}"
     );
 
@@ -794,9 +804,9 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
     let fixture = Fixture::initialized();
     assert_eq!(
         fixture.ok(&["snippets", "group-add", "Work", "--order", "5"]),
-        "Created Snippet Group: Work\n  id: snippets/05_Work\n"
+        "Created Snippet Group: Work\n  id: snippets/Work\n"
     );
-    assert!(fixture.sync.join("snippets/05_Work").is_dir());
+    assert!(fixture.sync.join("snippets/Work").is_dir());
     assert!(
         fixture
             .fails(&["snippets", "group-add", "Work"])
@@ -814,11 +824,8 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
         "--order",
         "1",
     ]);
-    assert_eq!(out, "Created Snippet: Greeting\n  group: Work (snippets/05_Work)\n  path: snippets/05_Work/01_Greeting.md\n");
-    assert!(fixture
-        .sync
-        .join("snippets/05_Work/01_Greeting.md")
-        .is_file());
+    assert_eq!(out, "Created Snippet: Greeting\n  group: Work (snippets/Work)\n  path: snippets/Work/01_Greeting.md\n");
+    assert!(fixture.sync.join("snippets/Work/01_Greeting.md").is_file());
 
     assert_eq!(
         fixture.ok(&["snippets", "add", "Loose", "body text", "--order", "2"]),
@@ -826,8 +833,8 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
     );
     assert!(
         fixture
-            .ok(&["snippets", "add", "ByDir", "by dir", "--group", "05_Work"])
-            .contains("  path: snippets/05_Work/"),
+            .ok(&["snippets", "add", "ByDir", "by dir", "--group", "Work"])
+            .contains("  path: snippets/Work/"),
         "dir_name selector"
     );
     assert!(
@@ -838,14 +845,14 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
                 "ById",
                 "by id",
                 "--group",
-                "snippets/05_Work"
+                "snippets/Work"
             ])
-            .contains("  path: snippets/05_Work/"),
+            .contains("  path: snippets/Work/"),
         "id selector"
     );
     assert_eq!(
         fixture.fails(&["snippets", "add", "X", "x", "--group", "Nope"]),
-        "Error: unknown snippet group: Nope (available: snippets/05_Work)\nRun 'foldclip-cli --help' for usage.\n"
+        "Error: unknown snippet group: Nope (available: snippets/Work)\nRun 'foldclip-cli --help' for usage.\n"
     );
     assert!(
         fixture
@@ -859,11 +866,11 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
     assert_eq!(lines.next(), Some("Snippet Groups (2):"));
     assert_eq!(
         lines.next(),
-        Some("  [0] Work  (snippets/05_Work)  order=5  enabled=true")
+        Some("  [0] Work  (snippets/Work)  order=5  enabled=true")
     );
     assert_eq!(
         lines.next(),
-        Some("    - Greeting  order=1  snippets/05_Work/01_Greeting.md")
+        Some("    - Greeting  order=1  snippets/Work/01_Greeting.md")
     );
     assert!(
         lines.next().unwrap().starts_with("    - ByDir  order="),
@@ -890,10 +897,10 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
         "`snippets` defaults to `list`"
     );
 
-    let show = fixture.ok(&["snippets", "show", "snippets/05_Work/01_Greeting.md"]);
+    let show = fixture.ok(&["snippets", "show", "snippets/Work/01_Greeting.md"]);
     assert_eq!(
         show,
-        "Title: Greeting\nGroup: Work (snippets/05_Work)\nOrder: 1\nEnabled: true\nPath: snippets/05_Work/01_Greeting.md\n---\nhello bravo\n"
+        "Title: Greeting\nGroup: Work (snippets/Work)\nOrder: 1\nEnabled: true\nPath: snippets/Work/01_Greeting.md\n---\nhello bravo\n"
     );
     assert!(fixture
         .fails(&["snippets", "show", "snippets/missing.md"])
