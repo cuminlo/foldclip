@@ -181,7 +181,9 @@ impl CoreEngine {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::InvalidConfig`] when a limit is zero or the schema is `0`, or
+    /// Returns [`CoreError::InvalidConfig`] when `schema`, `history.max_image_size_mb`,
+    /// `history.max_text_size_mb`, `display.default_visible_history` or `display.fold_group_size`
+    /// is zero (`history.max_items` and `history.max_age_days` use `0` for unlimited), or
     /// [`CoreError::Serialization`] / [`CoreError::Io`] if the file cannot be written.
     pub fn update_config(&self, config: SyncConfig) -> Result<ConfigSnapshot, CoreError> {
         let core_config: CoreSyncConfig = config.into();

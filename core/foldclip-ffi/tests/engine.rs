@@ -524,7 +524,8 @@ fn snippet_crud_round_trip_emits_snippets_changed() {
             e,
             CoreEvent::SnippetsChanged { removed: 1, .. }
         )),
-        2
+        1,
+        "snippet deletion reports one removal; deleting the now-empty group has no snippet rows to count"
     );
 }
 
@@ -585,11 +586,25 @@ fn config_round_trip_warns_and_close_is_idempotent() {
     assert!(on_disk.contains("max_items = 42"));
 
     let mut zero_limit = updated.clone();
-    zero_limit.history.max_items = 0;
+    zero_limit.history.max_text_size_mb = 0;
     assert!(matches!(
         harness.engine.update_config(zero_limit),
         Err(CoreError::InvalidConfig { .. })
     ));
+    let mut zero_group_size = updated.clone();
+    zero_group_size.display.fold_group_size = 0;
+    assert!(matches!(
+        harness.engine.update_config(zero_group_size),
+        Err(CoreError::InvalidConfig { .. })
+    ));
+    let mut unlimited = updated.clone();
+    unlimited.history.max_items = 0;
+    let unlimited_saved = harness
+        .engine
+        .update_config(unlimited.clone())
+        .expect("max_items = 0 means unlimited and is accepted");
+    assert_eq!(unlimited_saved.config, unlimited);
+    assert_eq!(unlimited_saved.config.history.max_items, 0);
     let mut zero_schema = updated;
     zero_schema.schema = 0;
     assert!(matches!(
