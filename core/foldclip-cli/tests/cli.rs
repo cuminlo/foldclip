@@ -1062,7 +1062,7 @@ fn sync_folder_stays_pure_across_the_full_lifecycle() {
     let png = fixture.write_aux_file("dot.png", PNG_1X1);
     fixture.ok(&["add", "image", &png]);
     // 置顶 / 取消置顶
-    let pinned_path = fixture.moved(&["pin", &clip]);
+    let pinned_path = fixture.moved(&["pin", clip]);
     fixture.ok(&["unpin", &pinned_path]);
     // 手工放入外部文件，增量 Reconcile 两轮（新增、unchanged）
     let external = "history/2026-01-02/030405000_deadbeef.txt";

@@ -13,7 +13,7 @@ use std::env;
 use std::ffi::OsString;
 use std::process;
 
-use args::{parse_args, ParsedArgs, USAGE};
+use args::{parse_args, USAGE};
 use paths::resolve_sync_folder;
 
 fn main() {
