@@ -151,7 +151,7 @@ struct AutoPasteServiceTests {
     }
 
     @Test("History clips are promoted after paste when the preference is on")
-    func promotesHistoryClip() throws {
+    func promotesHistoryClip() async throws {
         let root = try TestFixtures.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let preferences = try makePreferencesWithStore(root)
@@ -179,7 +179,9 @@ struct AutoPasteServiceTests {
         let snippetRequest = AutoPasteRequest(text: "snippet", sourceRelativePath: "snippets/work/links/abc.txt", isHistoryClip: false)
         #expect(service.autoPaste(snippetRequest).promotedRelativePath == nil)
 
-        // The plain-clipboard variant (Option+Enter) promotes as well.
+        // The plain-clipboard variant (Option+Enter) promotes as well. Promotion timestamps have
+        // millisecond resolution, so let the clock advance past the previous promotion.
+        try await Task.sleep(for: .milliseconds(5))
         let filled = service.fillClipboardOnly(AutoPasteRequest(text: "older", sourceRelativePath: promotedPath, isHistoryClip: true))
         #expect(filled.promotedRelativePath?.hasPrefix("history/") == true)
         store.refresh()
