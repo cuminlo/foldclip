@@ -12,7 +12,7 @@ use foldclip_core::{
     create_snippet, create_snippet_group, pin_clip, write_text_history_clip, ClipOrigin,
     ClipWriteOutcome, CoreEvent, CoreEventListener, CreateSnippetGroupRequest,
     CreateSnippetRequest, FileWatcher, GcReport, LocalCache, SidecarOption, SyncConfig, SyncFolder,
-    WriteClipOptions, WrittenClip, GC_ADDED_HISTORY_THRESHOLD,
+    WriteClipOptions, WrittenClip, GC_ADDED_HISTORY_THRESHOLD, GC_INITIAL_DELAY,
 };
 use tempfile::TempDir;
 
@@ -228,15 +228,26 @@ fn gc_removes_orphan_history_sidecars_and_empty_date_dirs_only() {
     let populated_date = history.join("2020-02-02");
     let non_date_dir = history.join("notes");
     let malformed_date = history.join("2020-1-01");
+    let invalid_date = history.join("2020-99-99");
     fs::create_dir_all(&empty_date).expect("create empty date dir");
     fs::create_dir_all(&populated_date).expect("create populated date dir");
     fs::create_dir_all(&non_date_dir).expect("create non-date dir");
     fs::create_dir_all(&malformed_date).expect("create malformed date dir");
-    fs::write(populated_date.join("live.txt"), b"live clip").expect("write live clip");
-    let paired_sidecar = populated_date.join("live.meta.toml");
+    fs::create_dir_all(&invalid_date).expect("create invalid date dir");
+    let live_clip = populated_date.join("030405000_aaaaaaaa.txt");
+    let paired_sidecar = populated_date.join("030405000_aaaaaaaa.meta.toml");
+    fs::write(&live_clip, b"live clip").expect("write live clip");
     fs::write(&paired_sidecar, b"schema = 1\n").expect("write paired sidecar");
-    let orphan = populated_date.join("ghost.meta.toml");
+    let orphan = populated_date.join("030406000_bbbbbbbb.meta.toml");
     fs::write(&orphan, b"schema = 1\n").expect("write orphan sidecar");
+    let manual_clip = populated_date.join("live.txt");
+    let manual_sidecar = populated_date.join("live.meta.toml");
+    fs::write(&manual_clip, b"manual clip").expect("write manual clip");
+    fs::write(&manual_sidecar, b"schema = 1\n").expect("write manual sidecar");
+    let ghost_sidecar = populated_date.join("ghost.meta.toml");
+    fs::write(&ghost_sidecar, b"schema = 1\n").expect("write manual ghost sidecar");
+    let invalid_date_orphan = invalid_date.join("030405000_cccccccc.meta.toml");
+    fs::write(&invalid_date_orphan, b"schema = 1\n").expect("write invalid date orphan");
 
     let report = cache
         .run_gc_at(&folder, &config, BASE_TS_MS)
@@ -248,11 +259,16 @@ fn gc_removes_orphan_history_sidecars_and_empty_date_dirs_only() {
     assert!(report.thumbnails_removed == 0);
     assert!(!empty_date.exists());
     assert!(populated_date.is_dir());
-    assert!(populated_date.join("live.txt").is_file());
+    assert!(live_clip.is_file());
     assert!(paired_sidecar.is_file());
     assert!(!orphan.exists());
+    assert!(manual_clip.is_file());
+    assert!(manual_sidecar.is_file());
+    assert!(ghost_sidecar.is_file());
     assert!(non_date_dir.is_dir());
     assert!(malformed_date.is_dir());
+    assert!(invalid_date_orphan.is_file());
+    assert!(invalid_date.is_dir());
 }
 
 #[test]
@@ -350,6 +366,14 @@ struct WatcherEnv {
 }
 
 impl WatcherEnv {
+    fn reconcile_cache(&self, config: &SyncConfig) {
+        let cache = self.watcher.cache();
+        let mut guard = cache.lock().expect("lock watcher cache");
+        guard
+            .reconcile(&self.folder, config)
+            .expect("reconcile watcher cache");
+    }
+
     fn start(config: &SyncConfig) -> Self {
         let sync_temp = TempDir::new().expect("create sync temp dir");
         let cache_temp = TempDir::new().expect("create cache temp dir");

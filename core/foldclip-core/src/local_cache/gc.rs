@@ -12,14 +12,14 @@ use super::schema::sqlite_err;
 use super::store::{delete_clip_row, sync_tracked_files};
 use super::LocalCache;
 use crate::clip::{
-    current_utc_millis, hash_prefix8, is_supported_image_extension, is_supported_text_extension,
-    to_posix_relative_path,
+    current_utc_millis, is_supported_image_extension, is_supported_text_extension,
+    parse_history_relative_path, to_posix_relative_path,
 };
 use crate::clip_scan::{scan_zone_clips, ParsedClip};
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::model::ClipZone;
-use crate::sidecar::{is_sidecar_path, sidecar_path_for, SIDECAR_SUFFIX};
+use crate::sidecar::{is_sidecar_path, sidecar_path_for, sidecar_stem};
 use crate::sync_folder::{is_syncthing_conflict, should_ignore_path, SyncFolder, HISTORY_DIR_NAME};
 
 const MS_PER_DAY: i128 = 86_400_000;
@@ -125,23 +125,21 @@ impl LocalCache {
             return Ok(0);
         }
 
-        let mut stems = vec![clip.hash.clone(), hash_prefix8(&clip.hash).to_owned()];
+        let mut stems = vec![clip.hash.clone()];
         if let Some(stem) = Path::new(&clip.relative_path)
             .file_stem()
             .and_then(|stem| stem.to_str())
         {
-            stems.push(stem.to_owned());
+            if stem != clip.hash {
+                stems.push(stem.to_owned());
+            }
         }
-        stems.sort();
-        stems.dedup();
 
         let mut removed = 0;
         for stem in stems {
-            for extension in ["webp", "png", "jpg", "jpeg"] {
-                let thumbnail = thumbnail_dir.join(format!("{stem}.{extension}"));
-                if remove_file_if_present(&thumbnail)? {
-                    removed += 1;
-                }
+            let thumbnail = thumbnail_dir.join(format!("{stem}.webp"));
+            if remove_file_if_present(&thumbnail)? {
+                removed += 1;
             }
         }
         Ok(removed)
@@ -159,7 +157,12 @@ fn select_history_clips_to_remove(
     let cutoff_ms = i128::from(now_ms) - i128::from(max_age_days) * MS_PER_DAY;
 
     let mut removals = Vec::new();
-    for (index, clip) in scan.clips.into_iter().enumerate() {
+    for (index, clip) in scan
+        .clips
+        .into_iter()
+        .filter(|clip| clip.is_standard_filename)
+        .enumerate()
+    {
         let exceeds_max_items = max_items != 0 && index >= max_items;
         let older_than_max_age = max_age_days != 0 && i128::from(clip.created_at_ms) < cutoff_ms;
         if exceeds_max_items || older_than_max_age {
@@ -183,12 +186,25 @@ fn collect_orphan_history_sidecars(folder: &SyncFolder) -> Result<Vec<String>, F
         return Ok(Vec::new());
     }
     let mut orphans = Vec::new();
-    collect_orphan_sidecars_in_dir(&history_dir, Path::new(HISTORY_DIR_NAME), &mut orphans)?;
+    for entry in fs::read_dir(&history_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_utc_date_dir_name(&name) {
+            continue;
+        }
+        let dir_rel = Path::new(HISTORY_DIR_NAME).join(&name);
+        collect_orphan_sidecars_in_date_dir(&entry.path(), &dir_rel, &mut orphans)?;
+    }
     orphans.sort();
     Ok(orphans)
 }
 
-fn collect_orphan_sidecars_in_dir(
+fn collect_orphan_sidecars_in_date_dir(
     dir_abs: &Path,
     dir_rel: &Path,
     orphans: &mut Vec<String>,
@@ -198,7 +214,6 @@ fn collect_orphan_sidecars_in_dir(
 
     let mut clip_stems: HashSet<String> = HashSet::new();
     let mut sidecar_names: Vec<String> = Vec::new();
-    let mut subdirs: Vec<PathBuf> = Vec::new();
 
     for entry in entries {
         let rel_path = dir_rel.join(entry.file_name());
@@ -206,10 +221,6 @@ fn collect_orphan_sidecars_in_dir(
             continue;
         }
         let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            subdirs.push(entry.path());
-            continue;
-        }
         if !file_type.is_file() || is_syncthing_conflict(&rel_path) {
             continue;
         }
@@ -218,7 +229,7 @@ fn collect_orphan_sidecars_in_dir(
         };
         if is_sidecar_path(Path::new(&file_name)) {
             sidecar_names.push(file_name);
-        } else if is_supported_clip_file_name(&file_name) {
+        } else if is_standard_history_clip_file_name(dir_rel, &file_name) {
             if let Some(stem) = Path::new(&file_name)
                 .file_stem()
                 .and_then(|stem| stem.to_str())
@@ -232,43 +243,29 @@ fn collect_orphan_sidecars_in_dir(
         let Some(stem) = sidecar_stem(&sidecar_name) else {
             continue;
         };
+        if !is_standard_history_clip_stem(dir_rel, stem) {
+            continue;
+        }
         if !clip_stems.contains(stem) {
             let rel_path = dir_rel.join(&sidecar_name);
             orphans.push(to_posix_relative_path(&rel_path));
         }
     }
-
-    for subdir in subdirs {
-        let Some(name) = subdir.file_name() else {
-            continue;
-        };
-        collect_orphan_sidecars_in_dir(&subdir, &dir_rel.join(name), orphans)?;
-    }
     Ok(())
 }
 
-fn is_supported_clip_file_name(file_name: &str) -> bool {
+fn is_standard_history_clip_file_name(dir_rel: &Path, file_name: &str) -> bool {
     Path::new(file_name)
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
             is_supported_text_extension(extension) || is_supported_image_extension(extension)
         })
+        && parse_history_relative_path(&dir_rel.join(file_name)).is_some()
 }
 
-fn sidecar_stem(file_name: &str) -> Option<&str> {
-    if file_name.len() <= SIDECAR_SUFFIX.len() {
-        return None;
-    }
-    let split_at = file_name.len() - SIDECAR_SUFFIX.len();
-    if !file_name.is_char_boundary(split_at) {
-        return None;
-    }
-    let (stem, suffix) = file_name.split_at(split_at);
-    if stem.is_empty() || !suffix.eq_ignore_ascii_case(SIDECAR_SUFFIX) {
-        return None;
-    }
-    Some(stem)
+fn is_standard_history_clip_stem(dir_rel: &Path, stem: &str) -> bool {
+    parse_history_relative_path(&dir_rel.join(format!("{stem}.txt"))).is_some()
 }
 
 fn remove_empty_history_date_dirs(folder: &SyncFolder) -> Result<usize, FoldclipError> {
@@ -307,12 +304,8 @@ fn remove_empty_history_date_dirs(folder: &SyncFolder) -> Result<usize, Foldclip
 }
 
 fn is_utc_date_dir_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    let synthetic = Path::new(HISTORY_DIR_NAME)
+        .join(name)
+        .join("000000000_00000000.txt");
+    parse_history_relative_path(&synthetic).is_some()
 }

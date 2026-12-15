@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::clip::to_posix_relative_path;
+use crate::clip::{
+    is_supported_image_extension, is_supported_text_extension, parse_history_relative_path,
+    to_posix_relative_path,
+};
 use crate::config::{ConfigWarning, SyncConfig};
 use crate::error::FoldclipError;
 use crate::event::{CoreEvent, CoreEventListener};
@@ -34,6 +37,7 @@ pub const GC_ADDED_HISTORY_THRESHOLD: usize = 20;
 
 enum WorkerMessage {
     Event(Result<Event, notify::Error>),
+    HistoryClipAdded,
     Stop,
 }
 
@@ -54,8 +58,9 @@ pub struct FileWatcher {
 impl FileWatcher {
     /// Starts watching `folder` and reconciling external changes into `cache`.
     ///
-    /// Initial `config.toml` warnings are dispatched synchronously to `listener` before this
-    /// function returns. Subsequent events are dispatched from the background watcher thread.
+    /// Initial `Reconcile` events and `config.toml` warnings are dispatched synchronously to
+    /// `listener` before this function returns. Subsequent events are dispatched from the
+    /// background watcher thread.
     ///
     /// # Errors
     ///
@@ -86,6 +91,8 @@ impl FileWatcher {
             .watch(&watch_root, RecursiveMode::Recursive)
             .map_err(notify_error)?;
         let initial_report = cache.reconcile(&folder, &initial_config.config)?;
+        emit_zone_changes(listener.as_ref(), &initial_report);
+        emit_config_warnings(listener.as_ref(), &initial_warnings);
 
         let folder_for_worker = folder.clone();
         let cache = Arc::new(Mutex::new(cache));
@@ -100,16 +107,12 @@ impl FileWatcher {
             listener: listener_for_worker,
             roots,
             config: initial_config.config,
-            first_reconcile_done: true,
             gc_deadline: Some(Instant::now() + GC_INITIAL_DELAY),
             history_added_since_gc: 0,
         };
         let join_handle = std::thread::Builder::new()
             .name("foldclip-file-watcher".to_owned())
             .spawn(move || context.run(rx, watcher))?;
-
-        emit_zone_changes(listener.as_ref(), &initial_report);
-        emit_config_warnings(listener.as_ref(), &initial_warnings);
 
         Ok(Self {
             folder,
@@ -137,13 +140,20 @@ impl FileWatcher {
     ///
     /// Call this immediately after atomically writing the file and updating the `Local Cache`
     /// with the resulting state. The guard stores the file's BLAKE3 hash so a later external
-    /// change to the same path is still reconciled.
+    /// change to the same path is still reconciled. Standard `History Clip` writes also advance
+    /// the cumulative garbage collection counter.
     ///
     /// # Errors
     ///
     /// Returns [`FoldclipError::Io`] if the written file cannot be read for hashing.
     pub fn record_self_write(&self, relative_path: &str) -> Result<String, FoldclipError> {
-        self.guard.record_file(&self.folder, relative_path)
+        let hash = self.guard.record_file(&self.folder, relative_path)?;
+        if is_standard_history_clip_path(relative_path) {
+            if let Some(tx) = &self.stop_tx {
+                let _ = tx.send(WorkerMessage::HistoryClipAdded);
+            }
+        }
+        Ok(hash)
     }
 
     /// Manually triggers `History Clip` garbage collection against the watcher's `Sync Folder`
@@ -156,18 +166,12 @@ impl FileWatcher {
     /// the configuration is invalid.
     pub fn run_gc(&self) -> Result<GcReport, FoldclipError> {
         let loaded = SyncConfig::load_from_folder(self.folder.root())?;
-        let report = {
-            let mut cache_guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            cache_guard.run_gc(&self.folder, &loaded.config)?
-        };
-        if report.clips_removed > 0 {
-            self.listener.on_event(CoreEvent::HistoryChanged {
-                added: 0,
-                updated: 0,
-                removed: report.clips_removed,
-            });
-        }
-        Ok(report)
+        run_gc_with_listener(
+            &self.folder,
+            &self.cache,
+            &loaded.config,
+            self.listener.as_ref(),
+        )
     }
 }
 
@@ -189,7 +193,6 @@ struct WorkerContext {
     listener: Arc<dyn CoreEventListener>,
     roots: Vec<PathBuf>,
     config: SyncConfig,
-    first_reconcile_done: bool,
     gc_deadline: Option<Instant>,
     history_added_since_gc: usize,
 }
@@ -259,20 +262,19 @@ impl WorkerContext {
                     }
                 }
                 WorkerMessage::Event(Err(_)) => {}
+                WorkerMessage::HistoryClipAdded => {
+                    self.record_history_additions(1);
+                }
             }
         }
     }
 
     fn after_reconcile(&mut self, report: &ReconcileReport) {
-        if !self.first_reconcile_done {
-            self.first_reconcile_done = true;
-            if self.gc_deadline.is_none() {
-                self.gc_deadline = Some(Instant::now() + GC_INITIAL_DELAY);
-            }
-        }
-        self.history_added_since_gc = self
-            .history_added_since_gc
-            .saturating_add(report.history_added);
+        self.record_history_additions(report.history_added);
+    }
+
+    fn record_history_additions(&mut self, added: usize) {
+        self.history_added_since_gc = self.history_added_since_gc.saturating_add(added);
         if self.history_added_since_gc >= GC_ADDED_HISTORY_THRESHOLD {
             self.history_added_since_gc %= GC_ADDED_HISTORY_THRESHOLD;
             self.run_gc_and_emit();
@@ -280,19 +282,12 @@ impl WorkerContext {
     }
 
     fn run_gc_and_emit(&mut self) {
-        let gc_result = {
-            let mut cache_guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            cache_guard.run_gc(&self.folder, &self.config)
-        };
-        if let Ok(report) = gc_result {
-            if report.clips_removed > 0 {
-                self.listener.on_event(CoreEvent::HistoryChanged {
-                    added: 0,
-                    updated: 0,
-                    removed: report.clips_removed,
-                });
-            }
-        }
+        let _ = run_gc_with_listener(
+            &self.folder,
+            &self.cache,
+            &self.config,
+            self.listener.as_ref(),
+        );
     }
 
     fn flush_batch(&mut self, pending: &BTreeSet<PathBuf>) -> Option<ReconcileReport> {
@@ -357,6 +352,34 @@ impl WorkerContext {
         }
         reconcile_report
     }
+}
+
+fn run_gc_with_listener(
+    folder: &SyncFolder,
+    cache: &Mutex<LocalCache>,
+    config: &SyncConfig,
+    listener: &dyn CoreEventListener,
+) -> Result<GcReport, FoldclipError> {
+    let report = {
+        let mut cache_guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache_guard.run_gc(folder, config)?
+    };
+    if report.clips_removed > 0 {
+        listener.on_event(CoreEvent::HistoryChanged {
+            added: 0,
+            updated: 0,
+            removed: report.clips_removed,
+        });
+    }
+    Ok(report)
+}
+
+fn is_standard_history_clip_path(relative_path: &str) -> bool {
+    let Some(parsed) = parse_history_relative_path(Path::new(relative_path)) else {
+        return false;
+    };
+    is_supported_text_extension(&parsed.extension)
+        || is_supported_image_extension(&parsed.extension)
 }
 
 fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileReport) {
