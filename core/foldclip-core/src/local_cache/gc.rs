@@ -119,7 +119,7 @@ impl LocalCache {
                 report.thumbnails_removed += self.remove_thumbnails_for(clip)?;
             }
         }
-        self.sweep_orphan_thumbnails()?;
+        report.thumbnails_removed += self.sweep_orphan_thumbnails()?;
 
         Ok(report)
     }

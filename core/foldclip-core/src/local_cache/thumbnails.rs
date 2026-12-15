@@ -259,7 +259,7 @@ impl LocalCache {
     }
 
     /// Removes cached thumbnails whose hash is no longer referenced by an image clip.
-    pub(super) fn sweep_orphan_thumbnails(&self) -> Result<(), FoldclipError> {
+    pub(super) fn sweep_orphan_thumbnails(&self) -> Result<usize, FoldclipError> {
         let hashes: HashSet<String> = self
             .load_image_rows()?
             .into_iter()
@@ -355,13 +355,14 @@ fn max_source_bytes(config: &SyncConfig) -> u64 {
 fn remove_orphan_thumbnail_files(
     cache_dir: &Path,
     referenced_hashes: &HashSet<String>,
-) -> Result<(), FoldclipError> {
+) -> Result<usize, FoldclipError> {
     let dir = cache_dir.join(THUMBNAILS_DIR_NAME);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(FoldclipError::Io(err)),
     };
+    let mut removed = 0;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
@@ -373,9 +374,10 @@ fn remove_orphan_thumbnail_files(
         };
         if !referenced_hashes.contains(stem) {
             fs::remove_file(path)?;
+            removed += 1;
         }
     }
-    Ok(())
+    Ok(removed)
 }
 
 fn generate_thumbnail_file(
