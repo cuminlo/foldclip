@@ -373,7 +373,7 @@ pub fn parse_snippet_content(raw: &str) -> ParsedSnippetContent {
                 fm.enabled = Some(enabled);
             }
             "foldclip" => {
-                let Some(serialized) = emit_yaml_value(&value) else {
+                let Some(serialized) = emit_yaml_field_suffix("foldclip", value) else {
                     return fallback();
                 };
                 fm.foldclip_yaml = Some(serialized);
@@ -1533,22 +1533,28 @@ fn allocate_unique_snippet_filename_with_ext(
     }
 }
 
-fn emit_yaml_value(value: &Yaml) -> Option<String> {
+fn emit_yaml_field_suffix(key: &str, value: Yaml) -> Option<String> {
+    let mut wrapper = yaml_rust2::yaml::Hash::new();
+    wrapper.insert(Yaml::String(key.to_owned()), value);
     let mut out = String::new();
     let mut emitter = YamlEmitter::new(&mut out);
-    emitter.dump(value).ok()?;
-    let stripped = out.strip_prefix("---\n").unwrap_or(&out);
-    Some(stripped.trim_end_matches('\n').to_owned())
+    emitter.dump(&Yaml::Hash(wrapper)).ok()?;
+    let without_doc = out.strip_prefix("---\n").unwrap_or(&out);
+    let prefix = format!("{key}:");
+    let suffix = without_doc.strip_prefix(&prefix)?;
+    Some(suffix.trim_end_matches('\n').to_owned())
 }
 
-fn append_yaml_key_value(out: &mut String, key: &str, serialized_value: &str) {
-    if serialized_value.contains('\n') {
+fn append_yaml_key_value(out: &mut String, key: &str, raw_value: &str) {
+    if raw_value.starts_with('\n') || raw_value.starts_with(' ') {
+        let _ = writeln!(out, "{key}:{raw_value}");
+    } else if raw_value.contains('\n') || raw_value.contains(':') {
         let _ = writeln!(out, "{key}:");
-        for line in serialized_value.lines() {
+        for line in raw_value.lines() {
             let _ = writeln!(out, "  {line}");
         }
     } else {
-        let _ = writeln!(out, "{key}: {serialized_value}");
+        let _ = writeln!(out, "{key}: {raw_value}");
     }
 }
 
