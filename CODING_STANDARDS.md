@@ -1,0 +1,37 @@
+# Coding Standards
+
+Review-time standards for Foldclip. Tooling (`cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`) enforces formatting and baseline lints; this document defines repository overrides and judgement-call standards that automated tools cannot check.
+
+## Repository Overrides (Rust Best Practices)
+
+When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the following as intentional repository conventions rather than violations:
+
+- **Single crate error enum**: `FoldclipError` in `foldclip-core` is intentionally a single workspace-wide error type for straightforward UniFFI mapping.
+- **Root re-exports beside `pub mod`**: `foldclip-core` exposes submodules as `pub mod` and re-exports primary types and functions at the crate root for ergonomics.
+- **Internal `v0.x` evolution**: Workspace crates (`foldclip-core`, `foldclip-ffi`, `foldclip-cli`) are internal to this repository; `#[non_exhaustive]` is optional on public enums and structs until an external Semver contract exists.
+- **Co-located unit tests**: Unit tests for public and private internals may live together in `#[cfg(test)] mod tests` inside each module; `tests/` is optional unless testing multi-module integration flows.
+
+## Judgement-Call Standards
+
+### Memory & Streaming I/O (< 200 MB Budget)
+
+- **Stream large payloads**: Hash verification, deduplication scans, and **Reconcile** reads must stream files through fixed-size buffers (`File::open` + chunked reads) instead of loading entire clip files with `fs::read`.
+- **Cheap pre-filtering first**: Check filename metadata, extension whitelists, and `metadata.len()` before opening files for BLAKE3 hashing.
+
+### Sync Folder Safety & Path Hygiene
+
+- **Relative paths for ignore checks**: Pass paths relative to the **Sync Folder** root—never absolute paths—to `should_ignore_path`, so dot-prefixed ancestor directories (such as `~/.config/foldclip`) are never misclassified.
+- **POSIX relative path normalization**: Persist and return all `Sync Folder`-relative paths with forward slashes (`/`) regardless of host OS.
+- **Boundary validation on constructed paths**: Reject empty values, path separators, and `..` segments when accepting caller-supplied extensions, directory names, or hash prefixes used to build disk paths.
+- **Hands off manual user files**: Deduplication, cleanup, and **Sidecar** pairing must target only standard-named, extension-whitelisted files; leave manually placed or unrecognized files untouched.
+
+### Transactional Disk Mutations
+
+- **Write-new-then-delete-old**: Always complete atomic write and post-write verification of a new **History Clip** before removing superseded duplicates or old **Sidecar** files.
+- **Clean up partial failures**: If post-write hash verification or **Sidecar** persistence fails on a newly created path, remove the newly created file before returning the error.
+- **Respect disabled options on overwrite**: When writing or overwriting a **Clip** with **Sidecar** disabled (or empty/whitespace-only origin metadata), remove any stale `.meta.toml` paired with that target path.
+
+### Domain Consistency
+
+- **Ubiquitous language**: Use the exact terms defined in [`GLOSSARY.md`](GLOSSARY.md) (`Sync Folder`, `Clip`, `History Clip`, `Pinned Clip`, `Sidecar`, `Local Cache`, `Reconcile`, `Snippet`, `Snippet Group`) in symbols, error messages, and docs.
+- **Core-only domain logic**: Keep storage protocol parsing, deduplication, and search logic inside `foldclip-core`, leaving native clients (`apps/macos/`, `apps/android/`) purely presentational.
