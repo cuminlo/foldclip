@@ -138,7 +138,7 @@ pub enum OrderUpdate {
 ///
 /// Any `.md`/`.txt` files that fail validation (e.g. non-UTF-8 or > 10 MiB) or Syncthing
 /// `_folder.sync-conflict-*.toml` files are surfaced in `warnings` rather than aborting the scan.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SnippetCatalog {
     /// Sorted list of discovered `SnippetGroup` entries.
     pub groups: Vec<SnippetGroup>,
