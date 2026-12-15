@@ -9,7 +9,8 @@ Foldclip 的审查期标准。工具链（`cargo fmt`、`cargo clippy -- -D warn
 - **单一 crate 错误枚举**：`foldclip-core` 中的 `FoldclipError` 有意设计为全工作区统一的错误类型，以便直接映射到 UniFFI。
 - **在 `pub mod` 之外保留根级重导出**：`foldclip-core` 以 `pub mod` 暴露子模块，并在 crate 根重导出主要类型与函数以提升易用性。
 - **内部 `v0.x` 演进**：工作区各 crate（`foldclip-core`、`foldclip-ffi`、`foldclip-cli`）均属本仓库内部使用；在建立对外 Semver 契约之前，公共枚举与结构体上的 `#[non_exhaustive]` 为可选项。
-- **就近放置的单元测试与集成测试**：覆盖私有或 `pub(crate)` 内部实现的轻量单元测试保留在各模块内的 `#[cfg(test)] mod tests` 中。公共 API 端到端测试、多模块流程与大型测试夹具放入 crate 的 `tests/` 目录，避免膨胀源模块。
+- **分离单元测试与集成测试**：覆盖私有或 `pub(crate)` 内部实现的轻量单元测试保留在各模块内的 `#[cfg(test)] mod tests` 中。公共 API 端到端测试、多模块流程与大型测试夹具放入 crate 的 `tests/` 目录，避免膨胀源模块。
+- **FFI 与后台监听器的锁中毒恢复**：`foldclip-core` 的后台 `FileWatcher` 与 `foldclip-ffi` 边界的内部 `Mutex` 有意使用 `.unwrap_or_else(PoisonError::into_inner)` 而非 `.expect("lock poisoned")`，避免单次异常引发跨 FFI 边界或后台线程的级联 panic。
 
 ## 需人工判断的标准
 
@@ -35,6 +36,7 @@ Foldclip 的审查期标准。工具链（`cargo fmt`、`cargo clippy -- -D warn
 - **覆盖时遵循已禁用的选项**：在 **Sidecar** 已禁用（或来源元数据为空/仅含空白字符）的情况下写入或覆盖 **Clip** 时，移除与该目标路径配对的任何陈旧 `.meta.toml`。
 - **清理与回滚时保护分区根目录**：删除或移动失败后的递归父目录清理必须在移除 `history/`、`pinned/` 或 `snippets/` 根目录之前停止。
 - **仅记录已索引条目**：只有成功建立索引的文件才能记录到 `tracked_files`（或等价的 **Local Cache** 状态）；绝不可将失败或损坏的文件标记为最新。
+- **先提交缓存再登记防回环**：必须在磁盘变更与 **Local Cache** SQLite 事务提交成功后，再向 `SelfWriteGuard` 登记写入或删除路径，避免中途失败时在 TTL 内错误抑制 watcher 事件。
 
 ### 领域一致性
 
