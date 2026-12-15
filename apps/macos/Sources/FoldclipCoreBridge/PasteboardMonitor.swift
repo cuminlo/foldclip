@@ -1,0 +1,170 @@
+import AppKit
+import Foundation
+import Observation
+
+/// Supplies the current pasteboard state, or `nil` when it cannot be read.
+public protocol PasteboardSnapshotProviding: AnyObject {
+    func currentSnapshot() -> PasteboardSnapshot?
+}
+
+/// Reports the application that currently owns keyboard focus.
+public protocol FrontmostApplicationProviding: AnyObject {
+    var frontmostApplication: SourceApplication? { get }
+}
+
+/// Writes Foldclip's own content to the pasteboard and returns the resulting `changeCount`.
+public protocol PasteboardWriting: AnyObject {
+    @discardableResult
+    func write(text: String, markingInternal: Bool) -> Int
+    @discardableResult
+    func write(pngData: Data, markingInternal: Bool) -> Int
+}
+
+/// Production adapter over `NSPasteboard.general`.
+public final class SystemPasteboard: PasteboardSnapshotProviding, PasteboardWriting {
+    private let pasteboard: NSPasteboard
+
+    public init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
+    public func currentSnapshot() -> PasteboardSnapshot? {
+        SystemPasteboardSnapshot(pasteboard: pasteboard)
+    }
+
+    public func write(text: String, markingInternal: Bool) -> Int {
+        pasteboard.clearContents()
+        if markingInternal {
+            pasteboard.setData(Self.markerData, forType: Self.internalType)
+        }
+        pasteboard.setString(text, forType: .string)
+        return pasteboard.changeCount
+    }
+
+    public func write(pngData: Data, markingInternal: Bool) -> Int {
+        pasteboard.clearContents()
+        if markingInternal {
+            pasteboard.setData(Self.markerData, forType: Self.internalType)
+        }
+        pasteboard.setData(pngData, forType: .png)
+        return pasteboard.changeCount
+    }
+
+    private static let internalType = NSPasteboard.PasteboardType(rawValue: PasteboardTypeIdentifier.internalMarker)
+    /// Payload stored under the internal marker type.
+    private static let markerData = Data("foldclip".utf8)
+}
+
+/// Production provider backed by `NSWorkspace`.
+public final class WorkspaceFrontmostApplicationProvider: FrontmostApplicationProviding {
+    public init() {}
+
+    public var frontmostApplication: SourceApplication? {
+        guard let application = NSWorkspace.shared.frontmostApplication else {
+            return nil
+        }
+        return SourceApplication(
+            bundleIdentifier: application.bundleIdentifier,
+            localizedName: application.localizedName
+        )
+    }
+}
+
+public enum PasteboardPollOutcome: Equatable {
+    case unchanged
+    case ignored(PasteboardIgnoreReason)
+    case captured(PasteboardCapture)
+}
+
+/// Polls the pasteboard's `changeCount` every 250–300 ms and routes each new state through
+/// `PasteboardFilter`. `pollOnce()` is synchronous so the whole pipeline is unit-testable
+/// without a run loop or a real pasteboard.
+@MainActor
+@Observable
+public final class PasteboardMonitor {
+    public static let minimumPollingInterval: TimeInterval = 0.25
+    public static let maximumPollingInterval: TimeInterval = 0.3
+    /// Midpoint of the 250–300 ms window.
+    public nonisolated static let defaultPollingInterval: TimeInterval = 0.275
+
+    public static func clampPollingInterval(_ interval: TimeInterval) -> TimeInterval {
+        min(max(interval, minimumPollingInterval), maximumPollingInterval)
+    }
+
+    @ObservationIgnored private let snapshotProvider: any PasteboardSnapshotProviding
+    @ObservationIgnored private let applicationProvider: any FrontmostApplicationProviding
+    @ObservationIgnored private let filter: PasteboardFilter
+    @ObservationIgnored private let preferences: @MainActor () -> LocalPreferences
+    @ObservationIgnored private let deviceName: () -> String?
+    @ObservationIgnored private let pollingInterval: TimeInterval
+    @ObservationIgnored private let onCapture: @MainActor (PasteboardCapture) -> Void
+    @ObservationIgnored private var pollingTask: Task<Void, Never>?
+
+    public private(set) var isRunning = false
+    /// The last `changeCount` that was examined; `nil` until the first poll or `start()`.
+    public private(set) var lastProcessedChangeCount: Int?
+
+    public init(
+        snapshotProvider: any PasteboardSnapshotProviding,
+        applicationProvider: any FrontmostApplicationProviding,
+        filter: PasteboardFilter,
+        preferences: @escaping @MainActor () -> LocalPreferences,
+        deviceName: @escaping () -> String? = { Host.current().localizedName },
+        pollingInterval: TimeInterval = PasteboardMonitor.defaultPollingInterval,
+        onCapture: @escaping @MainActor (PasteboardCapture) -> Void
+    ) {
+        self.snapshotProvider = snapshotProvider
+        self.applicationProvider = applicationProvider
+        self.filter = filter
+        self.preferences = preferences
+        self.deviceName = deviceName
+        self.pollingInterval = Self.clampPollingInterval(pollingInterval)
+        self.onCapture = onCapture
+    }
+
+    /// Starts polling. Content already on the pasteboard before the first `start()` is not
+    /// recorded; only changes that happen afterwards are.
+    public func start() {
+        guard !isRunning else { return }
+        isRunning = true
+        if lastProcessedChangeCount == nil {
+            lastProcessedChangeCount = snapshotProvider.currentSnapshot()?.changeCount
+        }
+        pollingTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled {
+                self.pollOnce()
+                try? await Task.sleep(for: .seconds(self.pollingInterval))
+            }
+        }
+    }
+
+    public func stop() {
+        pollingTask?.cancel()
+        pollingTask = nil
+        isRunning = false
+    }
+
+    /// Examines the pasteboard once. Returns `.unchanged` when `changeCount` has not moved.
+    @discardableResult
+    public func pollOnce() -> PasteboardPollOutcome {
+        guard let snapshot = snapshotProvider.currentSnapshot() else {
+            return .unchanged
+        }
+        if let last = lastProcessedChangeCount, last == snapshot.changeCount {
+            return .unchanged
+        }
+        lastProcessedChangeCount = snapshot.changeCount
+        let context = PasteboardFilterContext(
+            preferences: preferences(),
+            sourceApplication: applicationProvider.frontmostApplication,
+            deviceName: deviceName()
+        )
+        switch filter.decide(snapshot, context: context) {
+        case .ignored(let reason):
+            return .ignored(reason)
+        case .captured(let capture):
+            onCapture(capture)
+            return .captured(capture)
+        }
+    }
+}

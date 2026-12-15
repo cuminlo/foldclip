@@ -1,0 +1,252 @@
+import Foundation
+import Observation
+
+/// Appearance of Foldclip windows and panels.
+public enum Theme: String, Codable, CaseIterable, Hashable, Sendable {
+    case system
+    case light
+    case dark
+}
+
+/// Where the history panel is placed on screen by default.
+public enum PanelPositionMode: String, Codable, CaseIterable, Hashable, Sendable {
+    case followCursor
+    case screenCenter
+    case belowMenuBar
+}
+
+/// Modifier keys of a global hotkey.
+public enum HotkeyModifier: String, Codable, CaseIterable, Hashable, Sendable {
+    case command
+    case option
+    case control
+    case shift
+}
+
+/// A global hotkey: a Carbon virtual key code (`kVK_ANSI_*`) plus modifiers.
+public struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
+    public var keyCode: UInt32
+    public var modifiers: Set<HotkeyModifier>
+
+    public init(keyCode: UInt32, modifiers: Set<HotkeyModifier>) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+    }
+
+    /// Ctrl+Shift+V — opens the history panel.
+    public static let openHistoryDefault = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
+    /// Ctrl+Shift+B — opens the Snippet panel.
+    public static let openSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.control, .shift])
+}
+
+/// The four global hotkey groups. A `nil` binding disables that shortcut.
+public struct HotkeyBindings: Codable, Equatable, Hashable, Sendable {
+    public var openHistory: HotkeyShortcut?
+    public var openSnippets: HotkeyShortcut?
+    public var toggleRecording: HotkeyShortcut?
+    public var clearHistory: HotkeyShortcut?
+
+    public init(
+        openHistory: HotkeyShortcut? = HotkeyShortcut.openHistoryDefault,
+        openSnippets: HotkeyShortcut? = HotkeyShortcut.openSnippetsDefault,
+        toggleRecording: HotkeyShortcut? = nil,
+        clearHistory: HotkeyShortcut? = nil
+    ) {
+        self.openHistory = openHistory
+        self.openSnippets = openSnippets
+        self.toggleRecording = toggleRecording
+        self.clearHistory = clearHistory
+    }
+}
+
+/// Device-local preferences of the macOS app.
+///
+/// Persisted as one JSON document in `UserDefaults` (never inside the Sync Folder). Decoding is
+/// tolerant: fields that are missing, malformed, or from another schema version fall back to
+/// their defaults so an older or newer document never prevents the app from launching.
+public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
+    /// Bump when a persisted field is renamed or changes meaning.
+    public static let currentSchemaVersion = 1
+    /// `UserDefaults` key that holds the JSON document.
+    public static let defaultsKey = "localPreferences"
+
+    /// Password managers and keychain tools whose clipboard writes are never recorded.
+    public static let builtInBlockedBundleIdentifiers: [String] = [
+        "com.agilebits.onepassword",  // 1Password 7 and earlier
+        "com.1password.1password",    // 1Password 8 and later
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.apple.keychainaccess",
+        "com.apple.passwords",         // Passwords.app (macOS 15+)
+    ]
+
+    public var schemaVersion: Int = LocalPreferences.currentSchemaVersion
+    /// Explicit Sync Folder path; `nil` lets the core resolve its default.
+    public var customSyncFolderPath: String?
+    public var hotkeys: HotkeyBindings = HotkeyBindings()
+    public var recordingPaused: Bool = false
+    public var panelPositionMode: PanelPositionMode = .followCursor
+    public var autoPasteEnabled: Bool = true
+    /// Move a History Clip back to the top after it is pasted.
+    public var promoteOnPaste: Bool = true
+    public var includeSnippetsInHistorySearch: Bool = false
+    /// Select results with plain number keys while the search field is empty.
+    public var plainNumberKeySelectionEnabled: Bool = false
+    public var theme: Theme = .system
+    /// Skip clipboard content carrying the system's secret/ephemeral markers.
+    public var respectSensitiveMarkers: Bool = true
+    public var blockedBundleIdentifiers: [String] = LocalPreferences.builtInBlockedBundleIdentifiers
+    public var recordSourceApplication: Bool = true
+    public var recordDeviceName: Bool = true
+
+    public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, customSyncFolderPath, hotkeys, recordingPaused, panelPositionMode
+        case autoPasteEnabled, promoteOnPaste, includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
+        case theme, respectSensitiveMarkers, blockedBundleIdentifiers, recordSourceApplication, recordDeviceName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func value<T: Decodable>(_ key: CodingKeys) -> T? {
+            (try? values.decodeIfPresent(T.self, forKey: key)).flatMap { $0 }
+        }
+        self.init()
+        if let version: Int = value(.schemaVersion) {
+            schemaVersion = version
+        }
+        customSyncFolderPath = Self.normalizeSyncFolderPath(value(.customSyncFolderPath) as String?)
+        if let bindings: HotkeyBindings = value(.hotkeys) {
+            hotkeys = bindings
+        }
+        if let paused: Bool = value(.recordingPaused) {
+            recordingPaused = paused
+        }
+        if let mode: PanelPositionMode = value(.panelPositionMode) {
+            panelPositionMode = mode
+        }
+        if let enabled: Bool = value(.autoPasteEnabled) {
+            autoPasteEnabled = enabled
+        }
+        if let promote: Bool = value(.promoteOnPaste) {
+            promoteOnPaste = promote
+        }
+        if let include: Bool = value(.includeSnippetsInHistorySearch) {
+            includeSnippetsInHistorySearch = include
+        }
+        if let numberKeys: Bool = value(.plainNumberKeySelectionEnabled) {
+            plainNumberKeySelectionEnabled = numberKeys
+        }
+        if let preferred: Theme = value(.theme) {
+            theme = preferred
+        }
+        if let respect: Bool = value(.respectSensitiveMarkers) {
+            respectSensitiveMarkers = respect
+        }
+        if let blocked: [String] = value(.blockedBundleIdentifiers) {
+            blockedBundleIdentifiers = blocked
+        }
+        if let recordApp: Bool = value(.recordSourceApplication) {
+            recordSourceApplication = recordApp
+        }
+        if let recordDevice: Bool = value(.recordDeviceName) {
+            recordDeviceName = recordDevice
+        }
+    }
+
+    /// Trims whitespace, expands a leading `~`, drops trailing slashes, and maps blank input
+    /// to `nil` so the core's default folder applies.
+    public static func normalizeSyncFolderPath(_ path: String?) -> String? {
+        guard var trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed == "~" || trimmed.hasPrefix("~/") {
+            let home = NSHomeDirectory()
+            trimmed = trimmed == "~" ? home : home + String(trimmed.dropFirst(1))
+        }
+        while trimmed.count > 1 && trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
+    public func encodedData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    public static func load(from defaults: UserDefaults = .standard) -> LocalPreferences {
+        guard let data = defaults.data(forKey: defaultsKey) else {
+            return LocalPreferences()
+        }
+        return (try? JSONDecoder().decode(LocalPreferences.self, from: data)) ?? LocalPreferences()
+    }
+}
+
+/// Observable, persisted holder of `LocalPreferences`.
+///
+/// Injects an isolated `UserDefaults` suite (`UserDefaults(suiteName:)`) so tests never touch the
+/// user's real preferences.
+@MainActor
+@Observable
+public final class LocalPreferencesStore {
+    private let defaults: UserDefaults
+    public private(set) var preferences: LocalPreferences
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.preferences = LocalPreferences.load(from: defaults)
+    }
+
+    public func update(_ mutate: (inout LocalPreferences) -> Void) {
+        var next = preferences
+        mutate(&next)
+        next.schemaVersion = LocalPreferences.currentSchemaVersion
+        preferences = next
+        persist()
+    }
+
+    public func reset() {
+        preferences = LocalPreferences()
+        persist()
+    }
+
+    public func setRecordingPaused(_ paused: Bool) {
+        update { $0.recordingPaused = paused }
+    }
+
+    public func toggleRecordingPaused() {
+        setRecordingPaused(!preferences.recordingPaused)
+    }
+
+    public func setCustomSyncFolderPath(_ path: String?) {
+        update { $0.customSyncFolderPath = LocalPreferences.normalizeSyncFolderPath(path) }
+    }
+
+    public func addBlockedBundleIdentifier(_ bundleIdentifier: String) {
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isBlocked(bundleIdentifier: trimmed) else { return }
+        update { $0.blockedBundleIdentifiers.append(trimmed) }
+    }
+
+    public func removeBlockedBundleIdentifier(_ bundleIdentifier: String) {
+        update {
+            $0.blockedBundleIdentifiers.removeAll {
+                $0.caseInsensitiveCompare(bundleIdentifier) == .orderedSame
+            }
+        }
+    }
+
+    public func isBlocked(bundleIdentifier: String) -> Bool {
+        preferences.blockedBundleIdentifiers.contains {
+            $0.caseInsensitiveCompare(bundleIdentifier) == .orderedSame
+        }
+    }
+
+    private func persist() {
+        // JSONEncoder only fails on unsupported value types, which this struct cannot contain.
+        defaults.set(try? preferences.encodedData(), forKey: LocalPreferences.defaultsKey)
+    }
+}

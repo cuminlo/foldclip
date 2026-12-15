@@ -1,0 +1,217 @@
+import Foundation
+import Testing
+import FoldclipCoreBridge
+
+@MainActor
+@Suite("AutoPasteService")
+struct AutoPasteServiceTests {
+    private let request = AutoPasteRequest(text: "pasted text", sourceRelativePath: "history/2026-01-01/000000000_deadbeef.txt", isHistoryClip: true)
+
+    private func makeService(
+        preferences: LocalPreferencesStore,
+        clipboard: RecordingClipboardWriter = RecordingClipboardWriter(),
+        trusted: Bool = true,
+        focusRestorer: FakeFocusRestorer = FakeFocusRestorer(),
+        dispatcher: FakePasteDispatcher = FakePasteDispatcher(),
+        store: FoldclipStore? = nil
+    ) -> (AutoPasteService, RecordingClipboardWriter, FakeFocusRestorer, FakePasteDispatcher, SelfWriteRegistry) {
+        let selfWrites = SelfWriteRegistry()
+        let service = AutoPasteService(
+            preferences: preferences,
+            clipboard: clipboard,
+            selfWrites: selfWrites,
+            focusRestorer: focusRestorer,
+            dispatcher: dispatcher,
+            store: store,
+            isAccessibilityTrusted: { trusted },
+            scheduler: MainActorSchedulers.immediate,
+            dispatchDelay: .zero
+        )
+        return (service, clipboard, focusRestorer, dispatcher, selfWrites)
+    }
+
+    private func makePreferences(_ configure: (inout LocalPreferences) -> Void = { _ in }) -> LocalPreferencesStore {
+        let store = LocalPreferencesStore(defaults: TestFixtures.makeUserDefaults().defaults)
+        store.update(configure)
+        return store
+    }
+
+    @Test("Trusted + enabled: fills clipboard as internal write, restores focus and sends ⌘V")
+    func grantedPathPastes() {
+        let (service, clipboard, focus, dispatcher, selfWrites) = makeService(preferences: makePreferences())
+
+        let outcome = service.autoPaste(request)
+
+        #expect(outcome.delivery == .clipboardAndPaste)
+        #expect(outcome.notice == nil)
+        #expect(outcome.promotedRelativePath == nil)
+        #expect(clipboard.texts == ["pasted text"])
+        #expect(clipboard.markingFlags == [true])
+        #expect(selfWrites.isRegistered(outcome.changeCount))
+        #expect(focus.restoreCount == 1)
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(service.lastOutcome == outcome)
+    }
+
+    @Test("Without Accessibility permission: clipboard only + notice, no focus change, no ⌘V")
+    func untrustedFallsBackToClipboardOnly() {
+        let (service, clipboard, focus, dispatcher, _) = makeService(preferences: makePreferences(), trusted: false)
+
+        let outcome = service.autoPaste(request)
+
+        #expect(outcome.delivery == .clipboardOnly)
+        #expect(outcome.notice == .accessibilityNotGranted)
+        #expect(clipboard.texts == ["pasted text"])
+        #expect(clipboard.markingFlags == [true])
+        #expect(focus.restoreCount == 0)
+        #expect(dispatcher.dispatchCount == 0)
+    }
+
+    @Test("Auto-paste disabled: clipboard only + notice even when trusted")
+    func disabledFallsBackToClipboardOnly() {
+        let (service, clipboard, focus, dispatcher, _) = makeService(preferences: makePreferences { $0.autoPasteEnabled = false })
+
+        let outcome = service.autoPaste(request)
+
+        #expect(outcome.delivery == .clipboardOnly)
+        #expect(outcome.notice == .autoPasteDisabled)
+        #expect(clipboard.texts == ["pasted text"])
+        #expect(focus.restoreCount == 0)
+        #expect(dispatcher.dispatchCount == 0)
+    }
+
+    @Test("No application to hand focus back to: clipboard only + notice")
+    func noRestorableApplicationFallsBack() {
+        let (service, _, focus, dispatcher, _) = makeService(preferences: makePreferences(), focusRestorer: FakeFocusRestorer())
+        focus.restoreResult = false
+
+        let outcome = service.autoPaste(request)
+
+        #expect(outcome.delivery == .clipboardOnly)
+        #expect(outcome.notice == .noFrontmostApplication)
+        #expect(focus.restoreCount == 1)
+        #expect(dispatcher.dispatchCount == 0)
+    }
+
+    @Test("Dispatch failure is reported through the callback")
+    func dispatchFailureReported() {
+        let dispatcher = FakePasteDispatcher()
+        dispatcher.result = false
+        let (service, _, _, _, _) = makeService(preferences: makePreferences(), dispatcher: dispatcher)
+        var failures = 0
+        service.onDispatchFailure = { failures += 1 }
+
+        #expect(service.autoPaste(request).delivery == .clipboardAndPaste)
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(failures == 1)
+    }
+
+    @Test("Clipboard-only variant (Option+Enter) never touches focus or sends ⌘V")
+    func fillClipboardOnlyNeverDispatches() {
+        let (service, clipboard, focus, dispatcher, selfWrites) = makeService(preferences: makePreferences())
+
+        let outcome = service.fillClipboardOnly(request)
+
+        #expect(outcome.delivery == .clipboardOnly)
+        #expect(outcome.notice == nil)
+        #expect(clipboard.texts == ["pasted text"])
+        #expect(clipboard.markingFlags == [true])
+        #expect(selfWrites.isRegistered(outcome.changeCount))
+        #expect(focus.restoreCount == 0)
+        #expect(dispatcher.dispatchCount == 0)
+    }
+
+    @Test("The paste keystroke goes through the scheduler after the configured delay")
+    func dispatchGoesThroughScheduler() {
+        var scheduledDelay: Duration?
+        var scheduledBody: (@MainActor () -> Void)?
+        let dispatcher = FakePasteDispatcher()
+        let service = AutoPasteService(
+            preferences: makePreferences(),
+            clipboard: RecordingClipboardWriter(),
+            selfWrites: SelfWriteRegistry(),
+            focusRestorer: FakeFocusRestorer(),
+            dispatcher: dispatcher,
+            store: nil,
+            isAccessibilityTrusted: { true },
+            scheduler: { delay, body in
+                scheduledDelay = delay
+                scheduledBody = body
+            },
+            dispatchDelay: .milliseconds(35)
+        )
+
+        service.autoPaste(request)
+        #expect(scheduledDelay == .milliseconds(35))
+        #expect(dispatcher.dispatchCount == 0)
+
+        scheduledBody?()
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(AutoPasteService.defaultDispatchDelay == .milliseconds(40))
+    }
+
+    @Test("History clips are promoted after paste when the preference is on")
+    func promotesHistoryClip() throws {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let preferences = try makePreferencesWithStore(root)
+        let store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true))
+        let older = try store.writeText("older")
+        try store.writeText("newer")
+        guard case let .written(olderClip) = older else {
+            Issue.record("expected written")
+            return
+        }
+        let (service, _, _, _, _) = makeService(preferences: preferences, store: store)
+
+        let outcome = service.autoPaste(AutoPasteRequest(text: "older", sourceRelativePath: olderClip.relativePath, isHistoryClip: true))
+        // Promotion moves the file to the newest timestamp path, so the clip's address changes.
+        let promotedPath = try #require(outcome.promotedRelativePath)
+        #expect(promotedPath.hasPrefix("history/"))
+        #expect(promotedPath != olderClip.relativePath)
+        store.refresh()
+        #expect(store.overview?.visibleHistory.first?.relativePath == promotedPath)
+        #expect(store.overview?.visibleHistory.first?.previewText == "older")
+        #expect(store.overview?.visibleHistory.count == 2)
+
+        // The old path is gone, so asking again by it is a no-op; Snippets are never promoted.
+        #expect(service.autoPaste(AutoPasteRequest(text: "older", sourceRelativePath: olderClip.relativePath, isHistoryClip: true)).promotedRelativePath == nil)
+        let snippetRequest = AutoPasteRequest(text: "snippet", sourceRelativePath: "snippets/work/links/abc.txt", isHistoryClip: false)
+        #expect(service.autoPaste(snippetRequest).promotedRelativePath == nil)
+
+        // The plain-clipboard variant (Option+Enter) promotes as well.
+        let filled = service.fillClipboardOnly(AutoPasteRequest(text: "older", sourceRelativePath: promotedPath, isHistoryClip: true))
+        #expect(filled.promotedRelativePath?.hasPrefix("history/") == true)
+        store.refresh()
+        #expect(store.overview?.visibleHistory.first?.previewText == "older")
+    }
+
+    @Test("Promotion is skipped when the preference is off")
+    func promotionOptional() throws {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let preferences = try makePreferencesWithStore(root) { $0.promoteOnPaste = false }
+        let store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true))
+        let written = try store.writeText("clip")
+        guard case let .written(clip) = written else {
+            Issue.record("expected written")
+            return
+        }
+        let (service, _, _, _, _) = makeService(preferences: preferences, store: store)
+
+        let outcome = service.autoPaste(AutoPasteRequest(text: "clip", sourceRelativePath: clip.relativePath, isHistoryClip: true))
+        #expect(outcome.promotedRelativePath == nil)
+        #expect(outcome.delivery == .clipboardAndPaste)
+    }
+
+    private func makePreferencesWithStore(_ root: URL, _ configure: (inout LocalPreferences) -> Void = { _ in }) throws -> LocalPreferencesStore {
+        let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
+        try FileManager.default.createDirectory(at: syncFolder, withIntermediateDirectories: true)
+        let preferences = LocalPreferencesStore(defaults: TestFixtures.makeUserDefaults().defaults)
+        preferences.update {
+            $0.customSyncFolderPath = syncFolder.path
+            configure(&$0)
+        }
+        return preferences
+    }
+}

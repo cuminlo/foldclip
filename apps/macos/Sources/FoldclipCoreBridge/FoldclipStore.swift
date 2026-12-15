@@ -1,0 +1,540 @@
+import AppKit
+import Foundation
+import Observation
+
+public enum FoldclipStoreError: LocalizedError, Equatable {
+    case engineNotOpen
+
+    public var errorDescription: String? {
+        switch self {
+        case .engineNotOpen:
+            return "The Sync Folder is not open."
+        }
+    }
+}
+
+/// A Snippet conflict copy the core detected in the Sync Folder.
+public struct SnippetConflictNotice: Equatable, Hashable, Sendable {
+    public var relativePath: String
+    public var message: String
+
+    public init(relativePath: String, message: String) {
+        self.relativePath = relativePath
+        self.message = message
+    }
+}
+
+/// Bounded in-memory cache of image clip payloads (keyed by relative path, FIFO eviction).
+final class ImageDataCache {
+    private var storage: [String: Data] = [:]
+    private var insertionOrder: [String] = []
+    private(set) var byteCount = 0
+    let byteLimit: Int
+
+    init(byteLimit: Int = 64 << 20) {
+        self.byteLimit = byteLimit
+    }
+
+    var count: Int {
+        storage.count
+    }
+
+    func data(for key: String) -> Data? {
+        storage[key]
+    }
+
+    func store(_ data: Data, for key: String) {
+        if let existing = storage[key] {
+            byteCount -= existing.count
+            insertionOrder.removeAll { $0 == key }
+        }
+        storage[key] = data
+        insertionOrder.append(key)
+        byteCount += data.count
+        while byteCount > byteLimit, let oldest = insertionOrder.first {
+            insertionOrder.removeFirst()
+            byteCount -= storage.removeValue(forKey: oldest)?.count ?? 0
+        }
+    }
+
+    func removeAll() {
+        storage.removeAll()
+        insertionOrder.removeAll(keepingCapacity: true)
+        byteCount = 0
+    }
+}
+
+/// Forwards `CoreEvent`s from core threads to the main actor in coalesced batches.
+/// `onEvent` only buffers and schedules, so it returns in microseconds.
+final class CoreEventRelay: CoreEventListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [CoreEvent] = []
+    private var isFlushScheduled = false
+    /// Set once, before any engine is opened with this relay.
+    var consume: (@MainActor ([CoreEvent]) -> Void)?
+
+    func onEvent(event: CoreEvent) throws {
+        lock.lock()
+        pending.append(event)
+        let shouldSchedule = !isFlushScheduled
+        isFlushScheduled = true
+        lock.unlock()
+        if shouldSchedule {
+            Task { @MainActor [weak self] in
+                self?.flush()
+            }
+        }
+    }
+
+    @MainActor
+    private func flush() {
+        lock.lock()
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+        isFlushScheduled = false
+        lock.unlock()
+        guard !batch.isEmpty else { return }
+        consume?(batch)
+    }
+}
+
+/// Main-actor façade over `CoreEngine` for the macOS app.
+///
+/// All Sync Folder access goes through the engine: this type never scans or parses the folder
+/// itself. It owns the fixed Local Cache directory, resolves the Sync Folder path through the
+/// FFI, initializes everything on first launch, and keeps read-only summary state that the UI
+/// observes.
+@MainActor
+@Observable
+public final class FoldclipStore {
+    /// `~/Library/Caches/com.foldclip.app/` — never inside the Sync Folder.
+    nonisolated public static let defaultCacheDirectory: URL = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        return caches.appendingPathComponent("com.foldclip.app", isDirectory: true)
+    }()
+
+    nonisolated public static let defaultInactivityThreshold: TimeInterval = 15
+
+    public let cacheDirectory: URL
+    public let preferencesStore: LocalPreferencesStore
+
+    // Read-only summary state for the UI.
+    public private(set) var overview: HistoryOverview?
+    public private(set) var stats: SyncFolderStats?
+    public private(set) var snippetGroups: [SnippetGroup] = []
+    public private(set) var snippets: [Snippet] = []
+    public private(set) var snippetConflicts: [SnippetConflictNotice] = []
+    public private(set) var configWarnings: [ConfigWarning] = []
+    public private(set) var lastError: String?
+    public private(set) var lastMemoryTrimDate: Date?
+    public private(set) var cachedImageCount = 0
+
+    @ObservationIgnored private var engine: CoreEngine?
+    @ObservationIgnored private let eventRelay = CoreEventRelay()
+    @ObservationIgnored private let imageCache = ImageDataCache()
+    @ObservationIgnored private let thumbnailCache = NSCache<NSString, NSImage>()
+    @ObservationIgnored private var pendingRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var needsOverviewRefresh = false
+    @ObservationIgnored private var needsSnippetRefresh = false
+    @ObservationIgnored private let inactivityThreshold: TimeInterval
+    @ObservationIgnored private var inactivityTask: Task<Void, Never>?
+    @ObservationIgnored private var isPanelVisible = false
+    @ObservationIgnored private var isApplicationActive = false
+
+    public var isEngineOpen: Bool {
+        engine != nil
+    }
+
+    /// Absolute path of the Sync Folder currently open (no trailing separator), or `nil` when
+    /// the engine is closed.
+    public var syncFolderPath: String? {
+        guard let engine else { return nil }
+        return (try? engine.syncFolderPath()).map(Self.displayPath)
+    }
+
+    /// The core reports roots with a trailing separator; preferences and UI never carry one.
+    nonisolated static func displayPath(_ path: String) -> String {
+        var path = path
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
+
+    /// Opens the Sync Folder selected in `preferencesStore` (auto-initializing it on first
+    /// launch) with the Local Cache under `cacheDirectory`.
+    public init(
+        preferencesStore: LocalPreferencesStore,
+        cacheDirectory: URL = FoldclipStore.defaultCacheDirectory,
+        inactivityThreshold: TimeInterval = FoldclipStore.defaultInactivityThreshold
+    ) throws {
+        self.preferencesStore = preferencesStore
+        self.cacheDirectory = cacheDirectory
+        self.inactivityThreshold = inactivityThreshold
+        thumbnailCache.countLimit = 400
+        eventRelay.consume = { [weak self] events in
+            self?.handle(events)
+        }
+        try open()
+    }
+
+    deinit {
+        inactivityTask?.cancel()
+        pendingRefreshTask?.cancel()
+    }
+
+    // MARK: - Lifecycle
+
+    /// Opens the engine at the configured Sync Folder. No-op when already open.
+    public func open() throws {
+        guard engine == nil else { return }
+        let path = try resolveSyncFolderPath(explicit: preferencesStore.preferences.customSyncFolderPath)
+        try reopen(syncFolderPath: path, restoring: nil)
+    }
+
+    /// Stops the watcher and releases the engine. Call at application termination.
+    public func shutdown() {
+        inactivityTask?.cancel()
+        inactivityTask = nil
+        pendingRefreshTask?.cancel()
+        pendingRefreshTask = nil
+        engine?.close()
+        engine = nil
+        imageCache.removeAll()
+        thumbnailCache.removeAllObjects()
+        cachedImageCount = 0
+    }
+
+    /// Switches to another Sync Folder: closes the engine, wipes the Local Cache, then opens
+    /// the new folder (which runs a full Reconcile). The previous folder is left untouched.
+    /// Passing `nil` returns to the core's default folder.
+    public func switchSyncFolder(to path: String?) throws {
+        let customPath = path.flatMap(LocalPreferences.normalizeSyncFolderPath)
+        let target = try resolveSyncFolderPath(explicit: customPath)
+        let previous = engine?.syncFolderPath()
+        if FoldclipStore.displayPath(target) != previous.map(FoldclipStore.displayPath) {
+            try reopen(syncFolderPath: target, restoring: previous)
+        }
+        preferencesStore.setCustomSyncFolderPath(customPath)
+    }
+
+    /// Closes the engine, wipes the Local Cache and re-opens the same Sync Folder so the next
+    /// Reconcile rebuilds `index.db` and thumbnails from scratch.
+    public func rebuildLocalCache() throws {
+        guard let current = engine?.syncFolderPath() else {
+            throw FoldclipStoreError.engineNotOpen
+        }
+        try reopen(syncFolderPath: current, restoring: nil)
+    }
+
+    /// Drops every image in memory and asks the core to trim its own caches.
+    public func trimMemory() {
+        imageCache.removeAll()
+        cachedImageCount = 0
+        thumbnailCache.removeAllObjects()
+        do {
+            try engine?.trimMemory()
+        } catch {
+            lastError = describe(error)
+        }
+        lastMemoryTrimDate = Date()
+    }
+
+    // MARK: - Inactivity memory governance
+
+    public func notePanelShown() {
+        isPanelVisible = true
+        updateInactivityTimer()
+    }
+
+    public func notePanelHidden() {
+        isPanelVisible = false
+        updateInactivityTimer()
+    }
+
+    public func noteApplicationBecameActive() {
+        isApplicationActive = true
+        updateInactivityTimer()
+    }
+
+    public func noteApplicationBecameInactive() {
+        isApplicationActive = false
+        updateInactivityTimer()
+    }
+
+    /// When neither the panel is visible nor the app active for longer than the threshold,
+    /// image caches and core memory are trimmed.
+    private func updateInactivityTimer() {
+        if isPanelVisible || isApplicationActive {
+            inactivityTask?.cancel()
+            inactivityTask = nil
+            return
+        }
+        guard inactivityTask == nil else { return }
+        inactivityTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let threshold = self.inactivityThreshold
+            try? await Task.sleep(for: .seconds(threshold))
+            guard !Task.isCancelled else { return }
+            self.inactivityTask = nil
+            self.trimMemory()
+        }
+    }
+
+    // MARK: - Recording
+
+    /// Records a capture produced by `PasteboardFilter`.
+    @discardableResult
+    public func capture(_ capture: PasteboardCapture) throws -> ClipWriteOutcome {
+        switch capture {
+        case .text(let text, let sidecar):
+            return try writeText(text, sidecar: sidecar)
+        case .image(let png, let sidecar):
+            return try writeImage(pngData: png, sidecar: sidecar)
+        }
+    }
+
+    @discardableResult
+    public func writeText(_ text: String, sidecar: SidecarOption = .disabled) throws -> ClipWriteOutcome {
+        try requireEngine().writeTextClip(text: text, options: WriteClipOptions(createdAtMs: nil, sidecar: sidecar))
+    }
+
+    @discardableResult
+    public func writeImage(pngData: Data, sidecar: SidecarOption = .disabled) throws -> ClipWriteOutcome {
+        try requireEngine().writeImageClip(bytes: pngData, options: WriteClipOptions(createdAtMs: nil, sidecar: sidecar))
+    }
+
+    @discardableResult
+    public func pin(relativePath: String) throws -> MovedClip {
+        try requireEngine().pinClip(relativePath: relativePath)
+    }
+
+    @discardableResult
+    public func unpin(relativePath: String) throws -> MovedClip {
+        try requireEngine().unpinClip(relativePath: relativePath)
+    }
+
+    @discardableResult
+    public func promoteHistoryClip(relativePath: String) throws -> PromoteClipOutcome {
+        try requireEngine().promoteHistoryClip(relativePath: relativePath)
+    }
+
+    public func delete(relativePath: String) throws {
+        try requireEngine().deleteClip(relativePath: relativePath)
+    }
+
+    @discardableResult
+    public func clearHistory() throws -> ClearHistoryReport {
+        try requireEngine().clearHistory()
+    }
+
+    @discardableResult
+    public func runGarbageCollection() throws -> GcReport {
+        try requireEngine().runGc()
+    }
+
+    // MARK: - Queries
+
+    public func foldGroupClips(groupIndex: UInt32) throws -> [ClipSummary] {
+        try requireEngine().foldGroupClips(groupIndex: groupIndex)
+    }
+
+    /// Searches clips; Snippets are included only when the preference is on.
+    public func search(_ query: String, limit: UInt32 = 50) throws -> SearchResults {
+        let scope: SearchScope = preferencesStore.preferences.includeSnippetsInHistorySearch ? .clipsAndSnippets : .clipsOnly
+        return try requireEngine().search(query: query, scope: scope, limit: limit)
+    }
+
+    public func searchSnippets(_ query: String, limit: UInt32 = 50) throws -> SearchResults {
+        try requireEngine().search(query: query, scope: .snippetsOnly, limit: limit)
+    }
+
+    public func clipText(relativePath: String) throws -> String {
+        try requireEngine().loadClipText(relativePath: relativePath)
+    }
+
+    /// Loads an image clip as PNG bytes, served from the in-memory cache when possible.
+    public func clipImage(relativePath: String) throws -> Data {
+        if let cached = imageCache.data(for: relativePath) {
+            return cached
+        }
+        let data = try requireEngine().loadClipImage(relativePath: relativePath)
+        imageCache.store(data, for: relativePath)
+        cachedImageCount = imageCache.count
+        return data
+    }
+
+    public func thumbnailPath(hash: String) throws -> String? {
+        try requireEngine().thumbnailPath(hash: hash)
+    }
+
+    /// Thumbnail of a clip, cached in memory. `nil` for text clips or missing thumbnails.
+    public func thumbnail(for summary: ClipSummary) -> NSImage? {
+        guard let path = summary.thumbnailPath else { return nil }
+        if let cached = thumbnailCache.object(forKey: path as NSString) {
+            return cached
+        }
+        guard let image = NSImage(contentsOfFile: path) else { return nil }
+        thumbnailCache.setObject(image, forKey: path as NSString)
+        return image
+    }
+
+    public func config() throws -> ConfigSnapshot {
+        try requireEngine().config()
+    }
+
+    @discardableResult
+    public func updateConfig(_ config: SyncConfig) throws -> ConfigSnapshot {
+        try requireEngine().updateConfig(config: config)
+    }
+
+    /// Forces a Reconcile (after the app returns from the background or a sync tool finishes).
+    public func reconcile() throws {
+        try requireEngine().reconcile()
+    }
+
+    // MARK: - Snippets
+
+    @discardableResult
+    public func createSnippet(_ request: CreateSnippetRequest) throws -> Snippet {
+        try requireEngine().createSnippet(request: request)
+    }
+
+    @discardableResult
+    public func updateSnippet(relativePath: String, request: UpdateSnippetRequest) throws -> Snippet {
+        try requireEngine().updateSnippet(relativePath: relativePath, request: request)
+    }
+
+    public func deleteSnippet(relativePath: String) throws {
+        try requireEngine().deleteSnippet(relativePath: relativePath)
+    }
+
+    @discardableResult
+    public func createSnippetGroup(_ request: CreateSnippetGroupRequest) throws -> SnippetGroup {
+        try requireEngine().createSnippetGroup(request: request)
+    }
+
+    @discardableResult
+    public func updateSnippetGroup(groupId: String, request: UpdateSnippetGroupRequest) throws -> SnippetGroup {
+        try requireEngine().updateSnippetGroup(groupId: groupId, request: request)
+    }
+
+    public func deleteSnippetGroup(groupId: String) throws {
+        try requireEngine().deleteSnippetGroup(groupId: groupId)
+    }
+
+    /// Dismisses a conflict notice after the user has handled it.
+    public func clearSnippetConflicts() {
+        snippetConflicts.removeAll()
+    }
+
+    // MARK: - Event handling
+
+    private func handle(_ events: [CoreEvent]) {
+        for event in events {
+            switch event {
+            case .historyChanged, .pinnedChanged:
+                needsOverviewRefresh = true
+            case .snippetsChanged:
+                needsSnippetRefresh = true
+            case .conflictDetected(let relativePath, let message):
+                needsSnippetRefresh = true
+                if !snippetConflicts.contains(where: { $0.relativePath == relativePath }) {
+                    snippetConflicts.append(SnippetConflictNotice(relativePath: relativePath, message: message))
+                }
+            case .configWarning(let field, let message):
+                let warning = ConfigWarning(field: field, message: message)
+                if !configWarnings.contains(warning) {
+                    configWarnings.append(warning)
+                }
+            }
+        }
+        scheduleRefresh()
+    }
+
+    private func scheduleRefresh() {
+        guard pendingRefreshTask == nil else { return }
+        pendingRefreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingRefreshTask = nil
+            self.refreshDirtyState()
+        }
+    }
+
+    /// Re-reads every summary from the engine.
+    public func refresh() {
+        needsOverviewRefresh = true
+        needsSnippetRefresh = true
+        refreshDirtyState()
+    }
+
+    private func refreshDirtyState() {
+        guard let engine else { return }
+        if needsOverviewRefresh {
+            needsOverviewRefresh = false
+            do {
+                overview = try engine.historyOverview()
+                stats = try engine.stats()
+            } catch {
+                lastError = describe(error)
+            }
+        }
+        if needsSnippetRefresh {
+            needsSnippetRefresh = false
+            do {
+                snippetGroups = try engine.listSnippetGroups()
+                snippets = try engine.listSnippets()
+            } catch {
+                lastError = describe(error)
+            }
+        }
+    }
+
+    // MARK: - Engine plumbing
+
+    private func requireEngine() throws -> CoreEngine {
+        guard let engine else {
+            throw FoldclipStoreError.engineNotOpen
+        }
+        return engine
+    }
+
+    /// Drops the current engine (closing its SQLite handles), wipes the Local Cache and opens
+    /// `syncFolderPath`. If that fails and `restoring` is given, the previous folder is
+    /// re-opened so the app stays usable.
+    private func reopen(syncFolderPath: String, restoring previous: String?) throws {
+        engine?.close()
+        engine = nil
+        try wipeLocalCache()
+        do {
+            engine = try CoreEngine.open(syncFolder: syncFolderPath, cacheDir: cacheDirectory.path, listener: eventRelay)
+        } catch {
+            if let previous {
+                engine = try? CoreEngine.open(syncFolder: previous, cacheDir: cacheDirectory.path, listener: eventRelay)
+            }
+            lastError = describe(error)
+            refresh()
+            throw error
+        }
+        lastError = nil
+        refresh()
+    }
+
+    private func wipeLocalCache() throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        for item in try fileManager.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
+            try fileManager.removeItem(at: item)
+        }
+    }
+
+    private func describe(_ error: Error) -> String {
+        if let localized = error as? LocalizedError, let description = localized.errorDescription {
+            return description
+        }
+        if let core = error as? CoreError {
+            return "\(core)"
+        }
+        return error.localizedDescription
+    }
+}
