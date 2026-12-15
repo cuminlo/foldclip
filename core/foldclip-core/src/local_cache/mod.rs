@@ -1,0 +1,161 @@
+//! Device-local SQLite + FTS5 `Local Cache`, single-transaction incremental `Reconcile`,
+//! `Fold Group` pagination, and hybrid CJK/Latin search.
+
+mod query;
+mod reconcile;
+mod row_map;
+mod schema;
+mod snapshot;
+mod store;
+
+use std::path::PathBuf;
+
+use rusqlite::Connection;
+
+use crate::model::{ClipSummary, FoldGroup, SnippetSummary};
+
+/// SQLite index file name stored inside the `Local Cache` directory.
+pub const INDEX_DB_FILE_NAME: &str = "index.db";
+
+/// Current `Local Cache` SQLite schema version (`PRAGMA user_version`).
+pub const CURRENT_CACHE_SCHEMA: i32 = 1;
+
+/// Text size threshold (2 MiB) above which FTS5 indexing truncates to [`MAX_LARGE_TEXT_INDEX_BYTES`].
+pub const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Maximum UTF-8 bytes indexed in `Local Cache` for payloads exceeding 2 MiB (64 KiB).
+pub const MAX_LARGE_TEXT_INDEX_BYTES: usize = 64 * 1024;
+
+const DEFAULT_SEARCH_LIMIT: usize = 50;
+pub(super) const MINIMUM_TRIGRAM_TERM_CHARS: usize = 3;
+
+/// Classification for non-fatal warnings emitted during `Reconcile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReconcileWarningKind {
+    /// A text clip file contained invalid UTF-8 bytes.
+    InvalidUtf8,
+    /// A file exceeded the configured maximum payload size.
+    PayloadTooLarge,
+    /// An image clip file failed magic header or dimension validation.
+    InvalidImage,
+    /// A paired `.meta.toml` `Sidecar` was malformed and ignored.
+    InvalidSidecar,
+    /// A `_folder.toml` or `Snippet` file failed validation and fell back or was skipped.
+    InvalidSnippetMetadata,
+    /// A file could not be read due to an underlying I/O error.
+    UnreadableFile,
+    /// A Syncthing conflict copy was detected under `snippets/`.
+    ConflictSnippet,
+}
+
+/// Non-fatal warning recorded during incremental `Reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconcileWarning {
+    /// Path relative to the `Sync Folder` root (POSIX `/` separators).
+    pub relative_path: String,
+    /// Category of the warning.
+    pub kind: ReconcileWarningKind,
+    /// Human-readable diagnostic message.
+    pub message: String,
+}
+
+/// Summary counters and warnings produced by [`LocalCache::reconcile`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconcileReport {
+    /// Number of newly discovered `Clip` files indexed.
+    pub clips_added: usize,
+    /// Number of modified `Clip` files (or sidecar changes) re-indexed.
+    pub clips_updated: usize,
+    /// Number of deleted `Clip` records removed from `Local Cache`.
+    pub clips_removed: usize,
+    /// Number of unchanged `Clip` files skipped via `stat` comparison.
+    pub clips_unchanged: usize,
+    /// Number of newly discovered `Snippet` files indexed.
+    pub snippets_added: usize,
+    /// Number of modified `Snippet` files re-indexed.
+    pub snippets_updated: usize,
+    /// Number of deleted `Snippet` records removed from `Local Cache`.
+    pub snippets_removed: usize,
+    /// Number of unchanged `Snippet` files skipped via `stat` comparison.
+    pub snippets_unchanged: usize,
+    /// Non-fatal warnings encountered while reconciling.
+    pub warnings: Vec<ReconcileWarning>,
+}
+
+/// Unsearched history overview returning `Pinned Clip` items, directly visible `History Clip`
+/// items, and collapsed `Fold Group` ranges.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryOverview {
+    /// All `Pinned Clip` entries ordered newest-first.
+    pub pinned: Vec<ClipSummary>,
+    /// Directly expanded top `History Clip` entries (`<= default_visible_history`).
+    pub visible_history: Vec<ClipSummary>,
+    /// Collapsed `Fold Group` ranges beyond `visible_history` (e.g. `11–20`).
+    pub fold_groups: Vec<FoldGroup>,
+    /// Total number of `History Clip` entries currently indexed.
+    pub total_history_count: usize,
+}
+
+/// Scope selector for [`LocalCache::search`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SearchScope {
+    /// Search only `History Clip` and `Pinned Clip` entries.
+    #[default]
+    ClipsOnly,
+    /// Search both `Clip` entries and enabled `Snippet` entries.
+    ClipsAndSnippets,
+    /// Search only enabled `Snippet` entries.
+    SnippetsOnly,
+}
+
+/// Parameters controlling [`LocalCache::search`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SearchOptions {
+    /// Whether to search clips, snippets, or both.
+    pub scope: SearchScope,
+    /// Maximum number of results returned per section (`clips` and `snippets`).
+    pub limit: usize,
+}
+
+impl SearchOptions {
+    /// Creates default search options (`ClipsOnly`, limit `50`).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates search options with an explicit [`SearchScope`] and default limit (`50`).
+    #[must_use]
+    pub fn with_scope(scope: SearchScope) -> Self {
+        Self {
+            scope,
+            limit: DEFAULT_SEARCH_LIMIT,
+        }
+    }
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            scope: SearchScope::ClipsOnly,
+            limit: DEFAULT_SEARCH_LIMIT,
+        }
+    }
+}
+
+/// Lightweight search results returned by [`LocalCache::search`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchResults {
+    /// Matching `ClipSummary` records ordered by relevance and recency.
+    pub clips: Vec<ClipSummary>,
+    /// Matching `SnippetSummary` records ordered by relevance and `Snippet` sort order.
+    pub snippets: Vec<SnippetSummary>,
+}
+
+/// Device-local SQLite + FTS5 cache handle (`index.db`), strictly isolated from `Sync Folder`.
+#[derive(Debug)]
+pub struct LocalCache {
+    pub(super) conn: Connection,
+    pub(super) cache_dir: PathBuf,
+    pub(super) db_path: PathBuf,
+}

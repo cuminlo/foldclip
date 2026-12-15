@@ -1,0 +1,436 @@
+use std::fs;
+
+use foldclip_core::{
+    atomic_write, create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
+    list_snippet_groups, parse_snippet_content, read_snippet, render_snippet_content,
+    scan_snippets, update_snippet, update_snippet_group, write_folder_metadata,
+    CreateSnippetGroupRequest, CreateSnippetRequest, FoldclipError, OrderUpdate,
+    SnippetFrontmatter, SnippetGroupMetadata, SnippetRenderInput, SnippetWarningKind, SyncFolder,
+    UpdateSnippetGroupRequest, UpdateSnippetRequest, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME,
+    UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
+};
+use tempfile::TempDir;
+
+#[test]
+fn parse_whitelisted_frontmatter_strips_metadata_and_keeps_exact_body() {
+    let raw = "\
+---
+title: Git 强制同步远程分支
+order: 20
+enabled: true
+foldclip:
+  pinned_hint: false
+---
+git fetch --all && git reset --hard origin/main
+echo {{date}}
+";
+    let parsed = parse_snippet_content(raw);
+    let fm = parsed.frontmatter.expect("frontmatter should be parsed");
+    assert_eq!(fm.title.as_deref(), Some("Git 强制同步远程分支"));
+    assert_eq!(fm.order, Some(20));
+    assert_eq!(fm.enabled, Some(true));
+    assert!(fm.foldclip_yaml.is_some());
+    assert_eq!(
+        parsed.body,
+        "git fetch --all && git reset --hard origin/main\necho {{date}}\n"
+    );
+}
+
+#[test]
+fn parse_whitelisted_frontmatter_supports_crlf_and_leading_blank_line_in_body() {
+    let raw = "---\r\ntitle: Hello\r\n---\r\n\r\nbody line\r\n";
+    let parsed = parse_snippet_content(raw);
+    assert_eq!(
+        parsed.frontmatter,
+        Some(SnippetFrontmatter {
+            title: Some("Hello".to_owned()),
+            order: None,
+            enabled: None,
+            foldclip_yaml: None,
+        })
+    );
+    assert_eq!(parsed.body, "\r\nbody line\r\n");
+}
+
+#[test]
+fn parse_non_whitelisted_frontmatter_keeps_entire_markdown_template_verbatim() {
+    let raw = "\
+---
+title: Weekly Report
+author: Alice
+tags:
+  - engineering
+date: 2026-12-15
+---
+# Weekly Report
+Content here.
+";
+    let parsed = parse_snippet_content(raw);
+    assert_eq!(parsed.frontmatter, None);
+    assert_eq!(parsed.body, raw);
+}
+
+#[test]
+fn parse_plain_horizontal_rules_and_invalid_delimiters_stay_verbatim() {
+    for raw in [
+        "---\n",
+        "---\n---\n",
+        "---\nJust a markdown section\n---\nMore text\n",
+        " ---\ntitle: Indented\n---\nbody\n",
+        "---\ntitle: Unclosed\nbody\n",
+        "---\n- item1\n- item2\n---\nbody\n",
+        "---\ntitle: 123\n---\nbody\n",
+        "---\norder: \"not-an-int\"\n---\nbody\n",
+        "---\nenabled: \"yes\"\n---\nbody\n",
+        "---\ntitle: [broken\n---\nbody\n",
+    ] {
+        let parsed = parse_snippet_content(raw);
+        assert_eq!(parsed.frontmatter, None, "input {raw:?}");
+        assert_eq!(parsed.body, raw, "input {raw:?}");
+    }
+}
+
+#[test]
+fn render_snippet_restraint_rule_omits_frontmatter_when_redundant() {
+    let rendered = render_snippet_content(&SnippetRenderInput {
+        filename: "01_个人邮箱.md",
+        title: "个人邮箱",
+        order: Some(1),
+        enabled: true,
+        foldclip_yaml: None,
+        body: "me@example.com\n",
+    });
+    assert_eq!(rendered, "me@example.com\n");
+
+    let rendered_unordered = render_snippet_content(&SnippetRenderInput {
+        filename: "email.md",
+        title: "email",
+        order: None,
+        enabled: true,
+        foldclip_yaml: None,
+        body: "---\nauthor: Bob\n---\nhello",
+    });
+    assert_eq!(rendered_unordered, "---\nauthor: Bob\n---\nhello");
+}
+
+#[test]
+fn render_snippet_writes_minimal_frontmatter_when_needed_and_roundtrips_yaml_scalars() {
+    for special_title in ["true: #prod/deploy", "0x10", "0o77", "+.inf", ".NaN"] {
+        let rendered = render_snippet_content(&SnippetRenderInput {
+            filename: "01_deploy.md",
+            title: special_title,
+            order: Some(1),
+            enabled: false,
+            foldclip_yaml: None,
+            body: "kubectl apply -f app.yaml\n",
+        });
+        assert!(rendered.starts_with("---\n"));
+        assert!(!rendered.contains("order: 1"));
+        assert!(rendered.contains("enabled: false\n"));
+
+        let reparsed = parse_snippet_content(&rendered);
+        assert_eq!(
+            reparsed.frontmatter,
+            Some(SnippetFrontmatter {
+                title: Some(special_title.to_owned()),
+                order: None,
+                enabled: Some(false),
+                foldclip_yaml: None,
+            }),
+            "title {special_title:?}"
+        );
+        assert_eq!(reparsed.body, "kubectl apply -f app.yaml\n");
+    }
+}
+
+#[test]
+fn render_snippet_never_emits_empty_frontmatter_when_order_cleared_on_prefixed_file() {
+    let rendered = render_snippet_content(&SnippetRenderInput {
+        filename: "01_email.md",
+        title: "email",
+        order: None,
+        enabled: true,
+        foldclip_yaml: None,
+        body: "me@example.com\n",
+    });
+    assert_eq!(rendered, "me@example.com\n");
+}
+
+#[test]
+fn update_snippet_preserves_foldclip_namespace_and_clears_numeric_prefix_order() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("ops"))
+        .expect("create group");
+
+    let rel = format!("{}/01_deploy.md", group.id);
+    let raw = "\
+---
+title: Deploy Prod
+foldclip:
+  shortcut_hint: p1
+---
+kubectl apply
+";
+    atomic_write(&folder.root().join(&rel), raw.as_bytes()).expect("write seed");
+
+    let updated = update_snippet(
+        &folder,
+        &rel,
+        &UpdateSnippetRequest {
+            body: Some("helm upgrade\n".to_owned()),
+            order: OrderUpdate::Clear,
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("update snippet");
+
+    assert_eq!(updated.summary.order, DEFAULT_SORT_ORDER);
+    assert_eq!(updated.summary.title, "Deploy Prod");
+    assert_eq!(updated.body, "helm upgrade\n");
+    assert_ne!(updated.summary.relative_path, rel);
+
+    let on_disk =
+        fs::read_to_string(folder.root().join(&updated.summary.relative_path)).expect("read");
+    let reparsed = parse_snippet_content(&on_disk);
+    let fm = reparsed.frontmatter.expect("frontmatter preserved");
+    assert!(fm.foldclip_yaml.is_some());
+}
+
+#[test]
+fn scan_snippets_flattens_nested_dirs_preserves_parent_order_and_dot_ancestors() {
+    let temp = TempDir::new().expect("create temp dir");
+    // Dot-prefixed ancestor (e.g. ~/.config/foldclip) must never trigger ignore rules.
+    let sync_root = temp.path().join(".config/foldclip");
+    let folder = SyncFolder::init(&sync_root).expect("init sync folder");
+
+    fs::write(folder.snippets_dir().join("99_root_note.txt"), "root body").expect("write root");
+    fs::create_dir_all(folder.snippets_dir().join("01_开发/Docker")).expect("mkdir nested");
+    fs::write(
+        folder.snippets_dir().join("01_开发/Docker/01_查看日志.md"),
+        "docker logs -f app",
+    )
+    .expect("write docker snippet");
+
+    fs::create_dir_all(folder.snippets_dir().join("02_work")).expect("mkdir work");
+    write_folder_metadata(
+        &folder.snippets_dir().join("02_work"),
+        &SnippetGroupMetadata {
+            schema: 1,
+            name: Some("工作常用".to_owned()),
+            order: Some(0),
+            enabled: Some(false),
+        },
+    )
+    .expect("write folder meta");
+    fs::write(
+        folder.snippets_dir().join("02_work/01_个人邮箱.md"),
+        "alice@company.com",
+    )
+    .expect("write work snippet");
+
+    // Ignored dot-files must not show up.
+    fs::write(folder.snippets_dir().join(".DS_Store"), "junk").expect("write ds store");
+
+    let catalog = scan_snippets(&folder).expect("scan snippets");
+    assert_eq!(catalog.groups.len(), 3);
+
+    // First group: explicit order 0 from _folder.toml
+    assert_eq!(catalog.groups[0].name, "工作常用");
+    assert_eq!(catalog.groups[0].order, 0);
+    assert!(!catalog.groups[0].enabled);
+    assert_eq!(catalog.groups[0].snippet_count, 1);
+
+    // Second group: flattened nested path 开发/Docker inherits ancestor order 1
+    assert_eq!(catalog.groups[1].id, "snippets/01_开发/Docker");
+    assert_eq!(catalog.groups[1].name, "开发/Docker");
+    assert_eq!(catalog.groups[1].order, 1);
+    assert!(catalog.groups[1].enabled);
+
+    // Third group: virtual uncategorized group always sorted last
+    assert_eq!(catalog.groups[2].id, UNCATEGORIZED_GROUP_ID);
+    assert_eq!(catalog.groups[2].name, UNCATEGORIZED_GROUP_NAME);
+    assert_eq!(catalog.groups[2].snippet_count, 1);
+
+    assert_eq!(catalog.snippets.len(), 3);
+    let work_snippet = catalog
+        .snippets
+        .iter()
+        .find(|s| s.summary.title == "个人邮箱")
+        .expect("find work snippet");
+    assert!(!work_snippet.summary.enabled);
+    assert_eq!(work_snippet.summary.group_name, "工作常用");
+
+    let docker_snippet = catalog
+        .snippets
+        .iter()
+        .find(|s| s.summary.title == "查看日志")
+        .expect("find docker snippet");
+    assert_eq!(docker_snippet.summary.group_name, "开发/Docker");
+    assert_eq!(docker_snippet.body, "docker logs -f app");
+}
+
+#[test]
+fn scan_snippets_detects_conflicts_and_tolerates_corrupt_meta_and_non_utf8_files() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let group_dir = folder.snippets_dir().join("01_ops");
+    fs::create_dir_all(&group_dir).expect("create ops dir");
+    fs::write(group_dir.join(FOLDER_META_FILE_NAME), "not valid = toml [")
+        .expect("write corrupt toml");
+    fs::write(
+        group_dir.join("_folder.sync-conflict-20261215-010203-ABCDEF.toml"),
+        "schema = 1\nname = \"ops-conflict\"\n",
+    )
+    .expect("write folder conflict");
+    fs::write(
+        group_dir.join("01_restart.sync-conflict-20261215-010203-ABCDEF.md"),
+        "systemctl restart nginx",
+    )
+    .expect("write conflict file");
+    fs::write(group_dir.join("02_invalid_utf8.txt"), [0xFF, 0xFE, 0x00]).expect("write non-utf8");
+
+    let catalog = scan_snippets(&folder).expect("scan snippets should tolerate bad files");
+    assert_eq!(catalog.groups.len(), 1);
+    assert_eq!(catalog.groups[0].name, "ops");
+    assert_eq!(catalog.groups[0].order, 1);
+    assert!(catalog.groups[0].enabled);
+
+    assert_eq!(catalog.snippets.len(), 1);
+    assert!(catalog.snippets[0].summary.has_conflict);
+
+    assert_eq!(catalog.warnings.len(), 2);
+    assert!(catalog
+        .warnings
+        .iter()
+        .any(|w| w.kind == SnippetWarningKind::GroupMetadataConflict));
+    assert!(catalog
+        .warnings
+        .iter()
+        .any(|w| w.kind == SnippetWarningKind::SkippedFile));
+}
+
+#[test]
+fn snippet_group_and_snippet_crud_lifecycle_respects_restraint_rule() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+
+    let mut group_req = CreateSnippetGroupRequest::new("开发命令");
+    group_req.order = Some(1);
+    let created_group = create_snippet_group(&folder, &group_req).expect("create group");
+    assert_eq!(created_group.id, "snippets/01_开发命令");
+    assert_eq!(created_group.name, "开发命令");
+    assert!(created_group.enabled);
+    assert!(!folder
+        .snippets_dir()
+        .join("01_开发命令")
+        .join(FOLDER_META_FILE_NAME)
+        .exists());
+
+    // Creating a snippet with matching title/order and enabled=true writes zero frontmatter.
+    let mut s_req = CreateSnippetRequest::new(&created_group.id, "Git 清理", "git gc\n");
+    s_req.order = Some(1);
+    let s1 = create_snippet(&folder, &s_req).expect("create snippet");
+    assert_eq!(
+        s1.summary.relative_path,
+        "snippets/01_开发命令/01_Git 清理.md"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.root().join(&s1.summary.relative_path)).expect("read raw"),
+        "git gc\n"
+    );
+
+    // Creating duplicate title allocates a distinct filename while keeping clean title via frontmatter.
+    let s2 = create_snippet(&folder, &s_req).expect("create duplicate snippet");
+    assert_eq!(
+        s2.summary.relative_path,
+        "snippets/01_开发命令/01_Git 清理-2.md"
+    );
+    assert_eq!(s2.summary.title, "Git 清理");
+    assert_eq!(s2.summary.order, 1);
+
+    // Disable group -> writes _folder.toml; re-enable -> clears overrides without deleting existing file.
+    let disabled = update_snippet_group(
+        &folder,
+        &created_group.id,
+        &UpdateSnippetGroupRequest {
+            enabled: Some(false),
+            ..UpdateSnippetGroupRequest::new()
+        },
+    )
+    .expect("disable group");
+    assert!(!disabled.enabled);
+    assert!(folder
+        .snippets_dir()
+        .join("01_开发命令")
+        .join(FOLDER_META_FILE_NAME)
+        .exists());
+
+    let re_enabled = update_snippet_group(
+        &folder,
+        &created_group.id,
+        &UpdateSnippetGroupRequest {
+            enabled: Some(true),
+            ..UpdateSnippetGroupRequest::new()
+        },
+    )
+    .expect("re-enable group");
+    assert!(re_enabled.enabled);
+    assert_eq!(re_enabled.snippet_count, 2);
+
+    // Update snippet body and enabled state, then delete it.
+    let updated_s1 = update_snippet(
+        &folder,
+        &s1.summary.relative_path,
+        &UpdateSnippetRequest {
+            body: Some("git prune\n".to_owned()),
+            enabled: Some(false),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("update snippet");
+    assert!(!updated_s1.summary.enabled);
+    assert_eq!(updated_s1.body, "git prune\n");
+
+    delete_snippet(&folder, &s1.summary.relative_path).expect("delete snippet");
+    assert!(matches!(
+        read_snippet(&folder, &s1.summary.relative_path),
+        Err(FoldclipError::NotFound(_))
+    ));
+
+    delete_snippet_group(&folder, &created_group.id).expect("delete group");
+    assert!(list_snippet_groups(&folder).expect("list").is_empty());
+}
+
+#[test]
+fn crud_rejects_path_traversal_ignored_names_and_virtual_uncategorized_mutations() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+
+    assert!(matches!(
+        read_snippet(&folder, "snippets/../config.toml"),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        read_snippet(&folder, "history/2026-12-15/abc.txt"),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        delete_snippet_group(&folder, UNCATEGORIZED_GROUP_ID),
+        Err(FoldclipError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        update_snippet_group(
+            &folder,
+            UNCATEGORIZED_GROUP_ID,
+            &UpdateSnippetGroupRequest::new()
+        ),
+        Err(FoldclipError::InvalidInput(_))
+    ));
+
+    // Ignored OS filenames like Thumbs.db are sanitized away rather than creating a ghost group.
+    let created = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Thumbs.db"))
+        .expect("sanitized group should be scannable");
+    assert_eq!(created.dir_name, "group");
+    assert_eq!(list_snippet_groups(&folder).expect("list").len(), 1);
+}

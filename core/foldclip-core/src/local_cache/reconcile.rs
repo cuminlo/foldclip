@@ -1,0 +1,389 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use super::schema::sqlite_err;
+use super::snapshot::{scan_disk_snapshot, DiskSnapshot, EntryKind, FileStat, TrackedEntry};
+use super::store::{
+    apply_snippet_changes, apply_snippet_group_changes, delete_clip_row, replace_all_snippets,
+    sync_tracked_files, upsert_clip_row,
+};
+use super::{
+    LocalCache, ReconcileReport, ReconcileWarning, ReconcileWarningKind,
+    LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES,
+};
+use crate::clip::to_posix_relative_path;
+use crate::clip_scan::{append_bounded_utf8, inspect_clip_for_index, ClipWarningKind};
+use crate::config::SyncConfig;
+use crate::error::FoldclipError;
+use crate::model::SnippetSummary;
+use crate::sidecar::sidecar_path_for;
+use crate::snippet::{scan_snippets, SnippetWarningKind, FOLDER_META_FILE_NAME};
+use crate::sync_folder::{SyncFolder, SNIPPETS_DIR_NAME};
+
+#[derive(Debug, Clone)]
+pub(super) struct SnippetIndexEntry {
+    pub(super) summary: SnippetSummary,
+    pub(super) indexed_body: String,
+}
+
+impl LocalCache {
+    /// Incrementally reconciles the on-disk `Sync Folder` state into `Local Cache` inside a single
+    /// SQLite transaction.
+    ///
+    /// Performs a fast `stat`-only traversal first (filtering strictly on paths relative to
+    /// `folder.root()`), skips unchanged files, streams new/modified clips one at a time inside
+    /// the transaction (truncating > 2 MiB text FTS payloads to 64 KiB) to stay within the memory
+    /// budget, and removes deleted entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::Io`] if directory traversal fails, [`FoldclipError::InvalidPath`]
+    /// on malformed `Sync Folder` paths, or [`FoldclipError::LocalCache`] on SQLite failures.
+    pub fn reconcile(
+        &mut self,
+        folder: &SyncFolder,
+        config: &SyncConfig,
+    ) -> Result<ReconcileReport, FoldclipError> {
+        let tracked = self.load_tracked_entries()?;
+        let snapshot = scan_disk_snapshot(folder)?;
+
+        let mut report = ReconcileReport::default();
+
+        // Phase 1: Classify clips purely from stat + paired sidecar stat (no file reads).
+        struct PendingClip {
+            rel_path: String,
+            disk_stat: FileStat,
+            sidecar_rel: Option<String>,
+            sidecar_stat: Option<FileStat>,
+            is_existing: bool,
+        }
+
+        let mut pending_clips: Vec<PendingClip> = Vec::new();
+        let mut clips_to_remove: Vec<String> = Vec::new();
+        let mut next_tracked: HashMap<String, TrackedEntry> = HashMap::new();
+
+        for (rel_path, disk_stat) in &snapshot.clips {
+            let sidecar_rel = sidecar_path_for(Path::new(rel_path))
+                .ok()
+                .map(|path| to_posix_relative_path(&path));
+            let tracked_clip = tracked.get(rel_path);
+            let sidecar_disk = sidecar_rel
+                .as_deref()
+                .and_then(|rel| snapshot.sidecars.get(rel))
+                .copied();
+            let sidecar_tracked = sidecar_rel.as_deref().and_then(|rel| tracked.get(rel));
+
+            let clip_unchanged = tracked_clip.is_some_and(|entry| {
+                entry.entry_kind == EntryKind::Clip && entry.stat == *disk_stat
+            });
+            let sidecar_unchanged = match (sidecar_disk, sidecar_tracked) {
+                (None, None) => true,
+                (Some(d), Some(t)) => t.entry_kind == EntryKind::Sidecar && t.stat == d,
+                _ => false,
+            };
+
+            if clip_unchanged && sidecar_unchanged {
+                report.clips_unchanged += 1;
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::Clip,
+                        stat: *disk_stat,
+                    },
+                );
+                if let (Some(sc_rel), Some(sc_stat)) = (sidecar_rel, sidecar_disk) {
+                    next_tracked.insert(
+                        sc_rel,
+                        TrackedEntry {
+                            entry_kind: EntryKind::Sidecar,
+                            stat: sc_stat,
+                        },
+                    );
+                }
+            } else {
+                pending_clips.push(PendingClip {
+                    rel_path: rel_path.clone(),
+                    disk_stat: *disk_stat,
+                    sidecar_rel,
+                    sidecar_stat: sidecar_disk,
+                    is_existing: tracked_clip.is_some(),
+                });
+            }
+        }
+
+        for (rel_path, entry) in &tracked {
+            if entry.entry_kind == EntryKind::Clip && !snapshot.clips.contains_key(rel_path) {
+                clips_to_remove.push(rel_path.clone());
+            }
+        }
+
+        // Phase 2: Check whether any snippet or group metadata file (including conflict copies) changed.
+        let snippets_dirty =
+            has_entry_kind_changes(&tracked, &snapshot.snippets, EntryKind::Snippet)
+                || has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
+
+        let group_meta_changed =
+            has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
+
+        if !snippets_dirty {
+            report.snippets_unchanged = snapshot.snippets.len();
+            for (rel_path, stat) in &snapshot.snippets {
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::Snippet,
+                        stat: *stat,
+                    },
+                );
+            }
+            for (rel_path, stat) in &snapshot.group_metas {
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::GroupMeta,
+                        stat: *stat,
+                    },
+                );
+            }
+        }
+
+        if pending_clips.is_empty() && clips_to_remove.is_empty() && !snippets_dirty {
+            return Ok(report);
+        }
+
+        // Phase 3: Execute all reads and mutations inside one SQLite transaction, streaming one
+        // clip at a time so at most a single clip payload resides in memory concurrently.
+        let tx = self.conn.transaction().map_err(sqlite_err)?;
+
+        for rel in &clips_to_remove {
+            delete_clip_row(&tx, rel)?;
+            report.clips_removed += 1;
+        }
+
+        for item in pending_clips {
+            let mut clip_warnings = Vec::new();
+            match inspect_clip_for_index(
+                folder,
+                config,
+                Path::new(&item.rel_path),
+                Some(&mut clip_warnings),
+            ) {
+                Ok(indexed) => {
+                    upsert_clip_row(&tx, &indexed)?;
+                    if item.is_existing {
+                        report.clips_updated += 1;
+                    } else {
+                        report.clips_added += 1;
+                    }
+                    next_tracked.insert(
+                        item.rel_path,
+                        TrackedEntry {
+                            entry_kind: EntryKind::Clip,
+                            stat: item.disk_stat,
+                        },
+                    );
+                    if let (Some(sc_rel), Some(sc_stat)) = (item.sidecar_rel, item.sidecar_stat) {
+                        next_tracked.insert(
+                            sc_rel,
+                            TrackedEntry {
+                                entry_kind: EntryKind::Sidecar,
+                                stat: sc_stat,
+                            },
+                        );
+                    }
+                }
+                Err(err) => {
+                    if let Some(warning) = clip_error_to_warning(&item.rel_path, &err) {
+                        report.warnings.push(warning);
+                    }
+                    if item.is_existing {
+                        delete_clip_row(&tx, &item.rel_path)?;
+                        report.clips_removed += 1;
+                    }
+                }
+            }
+
+            for warning in clip_warnings {
+                report.warnings.push(ReconcileWarning {
+                    relative_path: warning.relative_path,
+                    kind: map_clip_warning_kind(warning.kind),
+                    message: warning.message,
+                });
+            }
+        }
+
+        if snippets_dirty {
+            let catalog = scan_snippets(folder)?;
+            for warning in catalog.warnings {
+                report.warnings.push(ReconcileWarning {
+                    relative_path: warning.relative_path,
+                    kind: map_snippet_warning_kind(warning.kind),
+                    message: warning.message,
+                });
+            }
+
+            let mut old_snippet_paths: HashSet<String> = tracked
+                .iter()
+                .filter(|(_, entry)| entry.entry_kind == EntryKind::Snippet)
+                .map(|(path, _)| path.clone())
+                .collect();
+
+            let mut entries = Vec::with_capacity(catalog.snippets.len());
+            let mut upserted_snippets = Vec::new();
+            for snippet in catalog.snippets {
+                let rel = snippet.summary.relative_path.clone();
+                let existed = old_snippet_paths.remove(&rel);
+                if let Some(stat) = snapshot.snippets.get(&rel) {
+                    next_tracked.insert(
+                        rel.clone(),
+                        TrackedEntry {
+                            entry_kind: EntryKind::Snippet,
+                            stat: *stat,
+                        },
+                    );
+                }
+
+                let indexed_body = truncate_for_index(&snippet.body);
+                let entry = SnippetIndexEntry {
+                    summary: snippet.summary,
+                    indexed_body,
+                };
+
+                if !existed {
+                    report.snippets_added += 1;
+                    upserted_snippets.push(entry.clone());
+                } else {
+                    let file_unchanged = tracked
+                        .get(&rel)
+                        .zip(snapshot.snippets.get(&rel))
+                        .is_some_and(|(t, d)| t.stat == *d);
+                    let meta_changed = has_ancestor_group_meta_changed(&rel, &tracked, &snapshot);
+                    if file_unchanged && !meta_changed {
+                        report.snippets_unchanged += 1;
+                    } else {
+                        report.snippets_updated += 1;
+                        upserted_snippets.push(entry.clone());
+                    }
+                }
+                entries.push(entry);
+            }
+
+            for (rel_path, stat) in &snapshot.group_metas {
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::GroupMeta,
+                        stat: *stat,
+                    },
+                );
+            }
+
+            let mut removed_snippet_paths: Vec<String> = old_snippet_paths.into_iter().collect();
+            removed_snippet_paths.sort();
+            report.snippets_removed = removed_snippet_paths.len();
+
+            apply_snippet_group_changes(&tx, &catalog.groups)?;
+            if group_meta_changed {
+                replace_all_snippets(&tx, &entries)?;
+            } else {
+                apply_snippet_changes(&tx, &removed_snippet_paths, &upserted_snippets)?;
+            }
+        }
+
+        sync_tracked_files(&tx, &tracked, &next_tracked)?;
+        tx.commit().map_err(sqlite_err)?;
+
+        Ok(report)
+    }
+}
+
+fn has_entry_kind_changes(
+    tracked: &HashMap<String, TrackedEntry>,
+    disk: &HashMap<String, FileStat>,
+    kind: EntryKind,
+) -> bool {
+    let tracked_count = tracked
+        .values()
+        .filter(|entry| entry.entry_kind == kind)
+        .count();
+    if tracked_count != disk.len() {
+        return true;
+    }
+    disk.iter().any(|(path, stat)| {
+        tracked
+            .get(path)
+            .is_none_or(|entry| entry.entry_kind != kind || entry.stat != *stat)
+    })
+}
+
+fn has_ancestor_group_meta_changed(
+    snippet_rel_path: &str,
+    tracked: &HashMap<String, TrackedEntry>,
+    snapshot: &DiskSnapshot,
+) -> bool {
+    let Some((dir_part, _)) = snippet_rel_path.rsplit_once('/') else {
+        return false;
+    };
+    let mut current = dir_part;
+    while current != SNIPPETS_DIR_NAME
+        && current
+            .strip_prefix(SNIPPETS_DIR_NAME)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        let meta_rel = format!("{current}/{FOLDER_META_FILE_NAME}");
+        let same = match (snapshot.group_metas.get(&meta_rel), tracked.get(&meta_rel)) {
+            (None, None) => true,
+            (Some(d), Some(t)) => t.entry_kind == EntryKind::GroupMeta && t.stat == *d,
+            _ => false,
+        };
+        if !same {
+            return true;
+        }
+        match current.rsplit_once('/') {
+            Some((parent, _)) => current = parent,
+            None => break,
+        }
+    }
+    false
+}
+
+fn truncate_for_index(text: &str) -> String {
+    if u64::try_from(text.len()).is_ok_and(|len| len <= LARGE_TEXT_INDEX_THRESHOLD_BYTES) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(MAX_LARGE_TEXT_INDEX_BYTES);
+    let _ = append_bounded_utf8(&mut out, text, MAX_LARGE_TEXT_INDEX_BYTES);
+    out
+}
+
+fn map_clip_warning_kind(kind: ClipWarningKind) -> ReconcileWarningKind {
+    match kind {
+        ClipWarningKind::InvalidUtf8 => ReconcileWarningKind::InvalidUtf8,
+        ClipWarningKind::PayloadTooLarge => ReconcileWarningKind::PayloadTooLarge,
+        ClipWarningKind::InvalidImage => ReconcileWarningKind::InvalidImage,
+        ClipWarningKind::InvalidSidecar => ReconcileWarningKind::InvalidSidecar,
+        ClipWarningKind::UnreadableFile => ReconcileWarningKind::UnreadableFile,
+    }
+}
+
+fn map_snippet_warning_kind(kind: SnippetWarningKind) -> ReconcileWarningKind {
+    match kind {
+        SnippetWarningKind::GroupMetadataConflict => ReconcileWarningKind::ConflictSnippet,
+        SnippetWarningKind::SkippedFile => ReconcileWarningKind::InvalidSnippetMetadata,
+    }
+}
+
+fn clip_error_to_warning(relative_path: &str, err: &FoldclipError) -> Option<ReconcileWarning> {
+    let kind = match err {
+        FoldclipError::InvalidUtf8 { .. } => ReconcileWarningKind::InvalidUtf8,
+        FoldclipError::PayloadTooLarge { .. } => ReconcileWarningKind::PayloadTooLarge,
+        FoldclipError::InvalidImage(_) => ReconcileWarningKind::InvalidImage,
+        FoldclipError::Io(_) => ReconcileWarningKind::UnreadableFile,
+        _ => return None,
+    };
+    Some(ReconcileWarning {
+        relative_path: relative_path.to_owned(),
+        kind,
+        message: err.to_string(),
+    })
+}

@@ -9,7 +9,7 @@ When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the 
 - **Single crate error enum**: `FoldclipError` in `foldclip-core` is intentionally a single workspace-wide error type for straightforward UniFFI mapping.
 - **Root re-exports beside `pub mod`**: `foldclip-core` exposes submodules as `pub mod` and re-exports primary types and functions at the crate root for ergonomics.
 - **Internal `v0.x` evolution**: Workspace crates (`foldclip-core`, `foldclip-ffi`, `foldclip-cli`) are internal to this repository; `#[non_exhaustive]` is optional on public enums and structs until an external Semver contract exists.
-- **Co-located unit tests**: Unit tests for public and private internals may live together in `#[cfg(test)] mod tests` inside each module; `tests/` is optional unless testing multi-module integration flows.
+- **Co-located unit tests vs. integration tests**: Keep lightweight unit tests that exercise private or `pub(crate)` internals co-located in `#[cfg(test)] mod tests` inside each module. Place public-API end-to-end tests, multi-module flows, and large test fixtures in the crate's `tests/` directory rather than inflating source modules.
 
 ## Judgement-Call Standards
 
@@ -40,3 +40,9 @@ When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the 
 
 - **Ubiquitous language**: Use the exact terms defined in [`GLOSSARY.md`](GLOSSARY.md) (`Sync Folder`, `Clip`, `History Clip`, `Pinned Clip`, `Sidecar`, `Local Cache`, `Reconcile`, `Snippet`, `Snippet Group`) in symbols, error messages, and docs. Even when an on-disk protocol filename uses another word (such as `_folder.toml`), Rust public types, error variants, and error messages must still use `SnippetGroup` rather than the forbidden term `Folder`.
 - **Core-only domain logic**: Keep storage protocol parsing, deduplication, and search logic inside `foldclip-core`, leaving native clients (`apps/macos/`, `apps/android/`) purely presentational.
+
+### Module Sizing & Test Layering
+
+- **Split oversized modules into private submodules**: When a single module's implementation code (excluding tests) grows past ~600 lines or aggregates multiple orthogonal responsibilities (such as SQLite schema setup, disk stat snapshots, transactional reconciliation, and search queries), split it into a directory module (`<module>/mod.rs` plus single-purpose private submodule files) keeping each implementation file at or below ~600 lines.
+- **Preserve public API and visibility boundaries**: Keep all `pub mod` paths, `pub` signatures, and crate-root `pub use` re-exports unchanged when splitting a module. Declare internal submodules as private `mod` (re-exporting public items from `mod.rs` and sharing internal helpers via `pub(super)` / `pub(crate)`), and never widen private or `pub(crate)` items to `pub` solely to accommodate tests.
+- **Separate unit and integration tests**: Keep `#[cfg(test)] mod tests` concise and focused on private or `pub(crate)` implementation details. Put end-to-end public-API tests, cross-module workflows, and shared binary fixtures in `tests/` (with shared helpers only for items used across multiple integration test binaries so `dead_code` lints stay clean).
