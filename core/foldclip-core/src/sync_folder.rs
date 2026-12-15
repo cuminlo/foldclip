@@ -34,7 +34,7 @@ pub const GITIGNORE_FILE_NAME: &str = ".gitignore";
 /// Environment variable overriding the default `Sync Folder` path in desktop and CLI clients.
 pub const SYNC_FOLDER_ENV_VAR: &str = "FOLDCLIP_SYNC_FOLDER";
 
-/// Returns the platform default `Sync Folder` path (`$HOME/.config/foldclip` on macOS and Linux).
+/// Returns the platform default `Sync Folder` path (`$HOME/.config/foldclip`).
 ///
 /// # Errors
 ///
@@ -62,9 +62,7 @@ pub fn resolve_sync_folder_path(explicit: Option<&Path>) -> Result<PathBuf, Fold
 }
 
 fn user_home_dir() -> Option<OsString> {
-    env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .or_else(|| env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+    env::var_os("HOME").filter(|value| !value.is_empty())
 }
 
 fn default_sync_folder_path_from(home: Option<&OsStr>) -> Result<PathBuf, FoldclipError> {

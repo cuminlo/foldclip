@@ -124,7 +124,7 @@ fn utf8(path: &Path) -> &str {
 }
 
 /// Prepends the `--cache-dir` flag so a sandboxed run never touches the real user cache.
-fn with_cache<'a>(cache: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+fn with_cache_dir<'a>(cache: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     let mut all = vec!["--cache-dir", cache];
     all.extend_from_slice(args);
     all
@@ -922,7 +922,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &with_cache(cache, &["--sync-folder", utf8(&flag), "init"]),
+        &with_cache_dir(cache, &["--sync-folder", utf8(&flag), "init"]),
     );
     assert!(
         flag.join("history").is_dir() && !env_folder.exists(),
@@ -931,7 +931,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &with_cache(cache, &["init"]),
+        &with_cache_dir(cache, &["init"]),
     );
     assert!(
         env_folder.join("history").is_dir(),
@@ -940,7 +940,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &with_cache(cache, &["init", utf8(&positional)]),
+        &with_cache_dir(cache, &["init", utf8(&positional)]),
     );
     assert!(
         positional.join("history").is_dir(),
@@ -949,7 +949,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     let err = home.fails(
         &[],
-        &with_cache(
+        &with_cache_dir(
             cache,
             &["--sync-folder", utf8(&flag), "init", utf8(&positional)],
         ),
@@ -963,7 +963,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
         "{err}"
     );
 
-    home.ok(&[], &with_cache(cache, &["init"]));
+    home.ok(&[], &with_cache_dir(cache, &["init"]));
     assert!(
         home.path().join("home/.config/foldclip/history").is_dir(),
         "default is $HOME/.config/foldclip"
@@ -1050,13 +1050,47 @@ fn relative_and_absolute_sync_folder_spellings_share_one_cache() {
 #[test]
 fn sync_folder_stays_pure_across_the_full_lifecycle() {
     let fixture = Fixture::initialized();
-    let clip = fixture.written(&["add", "text", "purity clip"]);
+    // 写入 + 去重
+    let first = fixture.ok(&["add", "text", "purity clip"]);
+    assert!(written_path(&first).starts_with("history/"));
+    let dedup = fixture.ok(&["add", "text", "purity clip"]);
+    assert!(
+        dedup.contains("  deduplicated: removed 1 duplicate(s)\n"),
+        "{dedup}"
+    );
+    let clip = written_path(&dedup);
     let png = fixture.write_aux_file("dot.png", PNG_1X1);
     fixture.ok(&["add", "image", &png]);
+    // 置顶 / 取消置顶
     let pinned_path = fixture.moved(&["pin", &clip]);
     fixture.ok(&["unpin", &pinned_path]);
+    // 手工放入外部文件，增量 Reconcile 两轮（新增、unchanged）
+    let external = "history/2026-01-02/030405000_deadbeef.txt";
+    fixture.write_sync_file(external, b"external clip alpha");
+    let out = fixture.ok(&["reconcile"]);
+    assert!(
+        out.contains("  Clips: added=1 updated=0 removed=0 unchanged=0\n"),
+        "{out}"
+    );
+    let out = fixture.ok(&["reconcile"]);
+    assert!(
+        out.contains("  Clips: added=0 updated=0 removed=0 unchanged=1\n"),
+        "{out}"
+    );
+    // 搜索 + 片段读取
+    let search = fixture.ok(&["search", "purity"]);
+    assert!(search.contains("Clips (1):\n"), "{search}");
     fixture.ok(&["snippets", "group-add", "Work"]);
-    fixture.ok(&["snippets", "add", "Greeting", "hi", "--group", "Work"]);
+    let added = fixture.ok(&["snippets", "add", "Greeting", "hi", "--group", "Work"]);
+    let snippet_path = added
+        .lines()
+        .find_map(|line| line.strip_prefix("  path: "))
+        .unwrap_or_else(|| panic!("no path in snippet add output:\n{added}"));
+    let show = fixture.ok(&["snippets", "show", snippet_path]);
+    assert!(
+        show.contains("Title: Greeting\n") && show.ends_with("---\nhi\n"),
+        "{show}"
+    );
     for args in [
         &["list"][..],
         &["search", "purity"][..],

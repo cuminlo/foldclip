@@ -1,9 +1,10 @@
 //! Command implementations for `foldclip-cli`.
 //!
-//! Every read command reconciles the `Local Cache` first so its output always reflects the
-//! `Sync Folder` on disk, and every write command reconciles afterwards so the `Local Cache` is
-//! consistent when the process exits. Output is line-oriented and escapes control characters so
-//! tests can match it deterministically.
+//! Commands that read clips and snippets reconcile the `Local Cache` first so their output
+//! reflects the `Sync Folder` on disk, and commands that change clips reconcile afterwards so the
+//! cache is consistent when the process exits. Purely file-backed commands (`config`, snippet
+//! listing and showing) and `snippets group-add` touch only the `Sync Folder`. Output is
+//! line-oriented and escapes control characters so tests can match it deterministically.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -18,7 +19,7 @@ use foldclip_core::{
     INDEX_DB_FILE_NAME, UNCATEGORIZED_GROUP_ID,
 };
 
-use crate::Command;
+use crate::args::Command;
 
 /// Runs `command` against `sync_folder`, placing the `Local Cache` in `cache_dir` (or the
 /// resolved default when `None`).
@@ -83,7 +84,7 @@ fn open_cache(
     folder: &SyncFolder,
     cache_dir: Option<&Path>,
 ) -> Result<(PathBuf, LocalCache), String> {
-    let dir = crate::resolve_cache_dir(cache_dir, folder.root())?;
+    let dir = crate::paths::resolve_cache_dir(cache_dir, folder.root())?;
     let cache = LocalCache::open(folder, &dir).map_err(|err| err.to_string())?;
     Ok((dir, cache))
 }
@@ -187,6 +188,9 @@ fn escape_preview(text: &str) -> String {
             '\n' => escaped.push_str("\\n"),
             '\r' => escaped.push_str("\\r"),
             '\t' => escaped.push_str("\\t"),
+            '\u{2028}' => escaped.push_str("\\u{2028}"),
+            '\u{2029}' => escaped.push_str("\\u{2029}"),
+            ch if ch.is_control() => escaped.push_str(&format!("\\u{{{:04x}}}", ch as u32)),
             _ => escaped.push(ch),
         }
     }
@@ -630,7 +634,7 @@ fn snippets_add(
 fn reconcile(sync_folder: &Path, cache_dir: Option<&Path>, full: bool) -> Result<(), String> {
     let folder = open_folder(sync_folder)?;
     let config = load_config(&folder)?;
-    let dir = crate::resolve_cache_dir(cache_dir, folder.root())?;
+    let dir = crate::paths::resolve_cache_dir(cache_dir, folder.root())?;
     if full {
         remove_cache_db(&dir)?;
     }
