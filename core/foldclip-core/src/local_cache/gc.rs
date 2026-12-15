@@ -90,7 +90,6 @@ impl LocalCache {
                 }
                 removed_tracked_paths.push(sidecar_rel_str);
             }
-
         }
 
         for orphan_rel in collect_orphan_history_sidecars(folder)? {
