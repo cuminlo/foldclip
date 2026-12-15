@@ -405,6 +405,47 @@ fn snippet_group_and_snippet_crud_lifecycle_respects_restraint_rule() {
 }
 
 #[test]
+fn update_group_clear_order_strips_directory_prefix_without_writing_meta() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+
+    let created = create_snippet_group(
+        &folder,
+        &CreateSnippetGroupRequest {
+            name: "Work".to_owned(),
+            order: Some(5),
+            enabled: true,
+        },
+    )
+    .expect("create prefixed group");
+    assert_eq!(created.id, "snippets/05_Work");
+
+    let updated = update_snippet_group(
+        &folder,
+        &created.id,
+        &UpdateSnippetGroupRequest {
+            order: OrderUpdate::Clear,
+            ..UpdateSnippetGroupRequest::new()
+        },
+    )
+    .expect("clear group order");
+
+    assert_eq!(updated.id, "snippets/Work");
+    assert_eq!(updated.dir_name, "Work");
+    assert_eq!(updated.order, DEFAULT_SORT_ORDER);
+    assert!(folder.snippets_dir().join("Work").is_dir());
+    assert!(!folder.snippets_dir().join("05_Work").exists());
+    assert!(
+        !folder
+            .snippets_dir()
+            .join("Work")
+            .join(FOLDER_META_FILE_NAME)
+            .exists(),
+        "clearing the only prefix must not leave a schema-only _folder.toml"
+    );
+}
+
+#[test]
 fn crud_rejects_path_traversal_ignored_names_and_virtual_uncategorized_mutations() {
     let temp = TempDir::new().expect("create temp dir");
     let folder = SyncFolder::init(temp.path()).expect("init sync folder");

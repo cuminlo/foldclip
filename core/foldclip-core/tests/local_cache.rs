@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use foldclip_core::sidecar::{sidecar_path_for, write_sidecar};
 use foldclip_core::{
-    atomic_write, blake3_hex, create_snippet, create_snippet_group, delete_snippet, pin_clip,
-    update_snippet, update_snippet_group, write_text_history_clip, ClipKind, ClipOrigin,
-    ClipWriteOutcome, ClipZone, CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig,
-    FoldGroup, FoldclipError, LocalCache, OrderUpdate, ReconcileWarningKind, SearchOptions,
-    SearchScope, SidecarMetadata, SidecarOption, SyncConfig, SyncFolder, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest, WriteClipOptions, INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES,
-    MAX_LARGE_TEXT_INDEX_BYTES,
+    atomic_write, blake3_hex, create_snippet, create_snippet_group, delete_snippet,
+    delete_snippet_group, pin_clip, update_snippet, update_snippet_group, write_text_history_clip,
+    ClipKind, ClipOrigin, ClipWriteOutcome, ClipZone, CreateSnippetGroupRequest,
+    CreateSnippetRequest, DisplayConfig, FoldGroup, FoldclipError, LocalCache, OrderUpdate,
+    ReconcileWarningKind, SearchOptions, SearchScope, SidecarMetadata, SidecarOption, SyncConfig,
+    SyncFolder, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
+    INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES,
 };
 use tempfile::TempDir;
 
@@ -710,4 +710,32 @@ fn hybrid_cjk_and_english_search_covers_short_long_mixed_and_snippets() {
     assert_eq!(stats.snippet_count, 2);
     assert!(stats.total_bytes > 0);
     cache.shrink_memory().expect("shrink memory");
+}
+
+#[test]
+fn reconcile_tracks_empty_group_creation_and_deletion() {
+    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Empty"))
+        .expect("create empty group");
+
+    cache.reconcile(&folder, &config).expect("reconcile create");
+    assert_eq!(
+        cache
+            .stats()
+            .expect("stats after create")
+            .snippet_group_count,
+        1,
+        "a newly created empty group directory must enter the cache"
+    );
+
+    delete_snippet_group(&folder, &group.id).expect("delete group");
+    cache.reconcile(&folder, &config).expect("reconcile delete");
+    assert_eq!(
+        cache
+            .stats()
+            .expect("stats after delete")
+            .snippet_group_count,
+        0,
+        "deleting an empty group must prune its cache row"
+    );
 }

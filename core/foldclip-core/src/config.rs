@@ -532,6 +532,29 @@ fold_group_size = 0
         assert_eq!(loaded.warnings[0].field, CONFIG_FILE_NAME);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unsearchable_config_parent_falls_back_to_defaults_with_warning() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new().expect("create temp dir");
+        let sub = temp.path().join("sub");
+        fs::create_dir(&sub).expect("create subdir");
+        fs::write(sub.join(CONFIG_FILE_NAME), "schema = 1\n").expect("write config");
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000))
+            .expect("make subdir unsearchable");
+
+        let loaded = SyncConfig::load_from_folder(&sub);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755))
+            .expect("restore subdir permissions");
+        let loaded = loaded.expect("load config under unsearchable parent");
+
+        assert!(loaded.existed);
+        assert_eq!(loaded.config, SyncConfig::default());
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(loaded.warnings[0].field, CONFIG_FILE_NAME);
+    }
+
     #[test]
     fn save_rejects_zero_fold_group_size() {
         let temp = TempDir::new().expect("create temp dir");
