@@ -117,8 +117,9 @@ Foldclip 在桌面端使用一套轻量级自定义悬浮面板，提供「历�
 
 ## 4. Android 原生客户端规范 (`apps/android/`)
 
-### 4.1 权限与文件访问
+### 4.1 权限、目标版本与文件访问
 
+- **目标版本与架构**：Android 端约定 `minSdk = 30`（Android 11+），`compileSdk = targetSdk = 36`（Android 16）。日常开发与调试优先构建 `arm64-v8a` 并在真机验证，正式发版再按需扩展多 ABI。
 - **默认路径与开箱预填**：Android 默认 **Sync Folder** 为 `Documents/foldclip`（由 Kotlin 通过 `Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)/foldclip` 解析绝对路径后传给 `foldclip-ffi`）。
 - **权限申请与自定义**：首次启动引导申请 `MANAGE_EXTERNAL_STORAGE`（Android 11+ `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`），引导页预填上述默认路径，允许用户直接确认开用，或当场/后续在设置中自由更改为本地任意目录（如第三方同步文件夹），直接交由 Rust 核心进行原生读写与 `inotify` 监听。
 - **切换目录策略**：在设置中更改 **Sync Folder** 路径时，仅切换指向并初始化新目录（切换/重建 **Local Cache** 后触发 **Reconcile**），保留旧目录原封不动并提示用户如需合并可手动复制。
@@ -126,6 +127,8 @@ Foldclip 在桌面端使用一套轻量级自定义悬浮面板，提供「历�
 ### 4.2 混合采集架构（5 条通道）
 
 由于 Android 10+ 限制普通后台进程静默读取剪贴板，客户端提供基础开箱通道与进阶可选通道：
+
+> **M3 MVP 分期说明**：M3 MVP 先交付基础通道 **1 + 2 + 3**（App 前台自动捕获、下拉快捷磁贴、系统分享菜单）以及完整的历史/片段/设置页面和切回前台自动 **Reconcile**；通道 **4**（悬浮球/悬浮面板）与通道 **5**（Shizuku 后台监听）归入 M3 之后的增强迭代（代码层预留扩展接口，不阻塞 MVP 交付）。
 
 | 通道 | 面向用户 | 触发机制与实现要点 |
 | :--- | :--- | :--- |

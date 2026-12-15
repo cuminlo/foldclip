@@ -43,6 +43,13 @@ foldclip/
   4. File Watcher debounces bursts with a 300 ms sliding window and batches **Local Cache** updates inside a single SQLite transaction.
   5. Inactive clients trim image caches and run `PRAGMA shrink_memory` when hidden > 15s or on `onTrimMemory`.
 
+## Build & CI Workflow (Low Local Disk)
+
+1. **CI-First Rust Workflow**: All Rust compilation, tests, `clippy`, and benchmarks run on GitHub Actions (`.github/workflows/ci.yml`). Do **not** run `cargo build`, `cargo test`, or `cargo clippy` locally, and do **not** keep `core/target/` on the local machine.
+2. **Android Cloud Build**: Full Android builds (`cargo-ndk` compiling `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`) run on GitHub Actions and upload APK artifacts. Do not install Android Studio, NDK, Gradle, or emulators locally; test on device via `gh run download` + `adb install -r`.
+3. **macOS FFI Artifacts**: `foldclip-ffi` binaries and Swift bindings for macOS are built on GitHub Actions. Local development consumes only the lightweight prebuilt artifacts or downloads the CI-built `.app`.
+4. **Git Branch & Push Convention**: Feature branches may be pushed directly (`git push`) to trigger CI and checked via `gh run watch` / `gh run view --log-failed`. Merging into `main` and closing GitHub Issues still require explicit user confirmation.
+
 ## Key Docs
 
 - Domain vocabulary: [`GLOSSARY.md`](GLOSSARY.md)
