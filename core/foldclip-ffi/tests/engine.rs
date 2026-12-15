@@ -1149,11 +1149,6 @@ fn promote_history_clip_promotes_to_top_skips_pinned_and_manual_and_suppresses_e
         .engine
         .pin_clip(to_pin.relative_path)
         .expect("pin clip");
-
-    let manual_rel = "history/2023-11-14/manual_drop.txt";
-    atomic_write(&harness.folder.root().join(manual_rel), b"manual content")
-        .expect("write manual file");
-    harness.engine.reconcile().expect("reconcile manual");
     harness.listener.take();
 
     // Promote older clip to current UTC timestamp (now top of history).
@@ -1218,6 +1213,12 @@ fn promote_history_clip_promotes_to_top_skips_pinned_and_manual_and_suppresses_e
             reason: PromoteSkipReason::Pinned,
         }
     );
+
+    let manual_rel = "history/2023-11-14/manual_drop.txt";
+    atomic_write(&harness.folder.root().join(manual_rel), b"manual content")
+        .expect("write manual file");
+    harness.engine.reconcile().expect("reconcile manual");
+    harness.listener.take();
 
     let skipped_manual = harness
         .engine
