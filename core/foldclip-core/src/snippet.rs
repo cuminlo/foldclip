@@ -374,7 +374,8 @@ pub fn read_folder_metadata(dir: &Path) -> Result<Option<FolderMetadata>, Foldcl
 ///
 /// Returns [`FoldclipError::FolderMetadataSerialize`] or [`FoldclipError::Io`] on failure.
 pub fn write_folder_metadata(dir: &Path, metadata: &FolderMetadata) -> Result<(), FoldclipError> {
-    let rendered = toml::to_string_pretty(metadata).map_err(FoldclipError::FolderMetadataSerialize)?;
+    let rendered =
+        toml::to_string_pretty(metadata).map_err(FoldclipError::FolderMetadataSerialize)?;
     atomic_write(&dir.join(FOLDER_META_FILE_NAME), rendered.as_bytes())
 }
 
@@ -660,23 +661,22 @@ pub fn create_snippet(
         ));
     }
 
-    let (target_dir, dir_rel_prefix) = if request.group_id.is_empty()
-        || request.group_id == UNCATEGORIZED_GROUP_ID
-    {
-        let root = folder.snippets_dir();
-        fs::create_dir_all(&root)?;
-        (root, SNIPPETS_DIR_NAME.to_owned())
-    } else {
-        let dir_rel = normalize_group_dir_under_snippets(&request.group_id)?;
-        let dir_path = folder.snippets_dir().join(&dir_rel);
-        if !dir_path.is_dir() {
-            return Err(FoldclipError::NotFound(format!(
-                "snippet group not found: {}",
-                request.group_id
-            )));
-        }
-        (dir_path, format!("{SNIPPETS_DIR_NAME}/{dir_rel}"))
-    };
+    let (target_dir, dir_rel_prefix) =
+        if request.group_id.is_empty() || request.group_id == UNCATEGORIZED_GROUP_ID {
+            let root = folder.snippets_dir();
+            fs::create_dir_all(&root)?;
+            (root, SNIPPETS_DIR_NAME.to_owned())
+        } else {
+            let dir_rel = normalize_group_dir_under_snippets(&request.group_id)?;
+            let dir_path = folder.snippets_dir().join(&dir_rel);
+            if !dir_path.is_dir() {
+                return Err(FoldclipError::NotFound(format!(
+                    "snippet group not found: {}",
+                    request.group_id
+                )));
+            }
+            (dir_path, format!("{SNIPPETS_DIR_NAME}/{dir_rel}"))
+        };
 
     let filename = allocate_unique_snippet_filename(&target_dir, trimmed_title, request.order);
     let rendered = render_snippet_content(&SnippetRenderInput {
@@ -898,9 +898,7 @@ fn scan_directory(
     let should_emit_group = if is_root {
         snippet_count > 0
     } else {
-        snippet_count > 0
-            || folder_meta.is_some()
-            || (is_top_level_subdir && child_dirs.is_empty())
+        snippet_count > 0 || folder_meta.is_some() || (is_top_level_subdir && child_dirs.is_empty())
     };
 
     if should_emit_group {
@@ -985,7 +983,9 @@ fn resolve_owning_group_for_file(
 ) -> Result<(String, String, bool), FoldclipError> {
     let under_snippets = normalized_rel
         .strip_prefix(&format!("{SNIPPETS_DIR_NAME}/"))
-        .ok_or_else(|| FoldclipError::InvalidPath(format!("outside snippets/: {normalized_rel}")))?;
+        .ok_or_else(|| {
+            FoldclipError::InvalidPath(format!("outside snippets/: {normalized_rel}"))
+        })?;
 
     let Some((dir_rel_posix, _)) = under_snippets.rsplit_once('/') else {
         return Ok((
@@ -1008,9 +1008,7 @@ fn resolve_owning_group_for_file(
     }
 
     let (_, default_name) = default_group_order_and_name(dir_rel_posix);
-    let group_name = leaf_meta
-        .and_then(|m| m.name)
-        .unwrap_or(default_name);
+    let group_name = leaf_meta.and_then(|m| m.name).unwrap_or(default_name);
     let group_id = format!("{SNIPPETS_DIR_NAME}/{dir_rel_posix}");
     Ok((group_id, group_name, enabled))
 }
@@ -1052,7 +1050,9 @@ fn find_closing_delimiter(after_open: &str) -> Option<(&str, &str)> {
     let mut offset = 0;
     for line in after_open.split_inclusive('\n') {
         let line_without_nl = line.strip_suffix('\n').unwrap_or(line);
-        let line_trimmed_eol = line_without_nl.strip_suffix('\r').unwrap_or(line_without_nl);
+        let line_trimmed_eol = line_without_nl
+            .strip_suffix('\r')
+            .unwrap_or(line_without_nl);
         if line_trimmed_eol == "---" {
             let yaml_block = &after_open[..offset];
             let after_close = &after_open[offset + line.len()..];
@@ -1169,8 +1169,7 @@ fn validate_relative_segments(raw_path: &str) -> Result<Vec<&str>, FoldclipError
 fn sanitize_fs_segment(raw: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.trim().chars() {
-        if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control()
-        {
+        if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() {
             out.push('-');
         } else {
             out.push(ch);
@@ -1422,7 +1421,9 @@ Content here.
         fs::write(folder.snippets_dir().join("99_root_note.txt"), "root body").expect("write root");
         fs::create_dir_all(folder.snippets_dir().join("01_开发/02_Docker")).expect("mkdir nested");
         fs::write(
-            folder.snippets_dir().join("01_开发/02_Docker/01_查看日志.md"),
+            folder
+                .snippets_dir()
+                .join("01_开发/02_Docker/01_查看日志.md"),
             "docker logs -f app",
         )
         .expect("write docker snippet");
@@ -1530,7 +1531,10 @@ Content here.
         let mut s_req = CreateSnippetRequest::new(&created_group.id, "Git 清理", "git gc\n");
         s_req.order = Some(1);
         let s1 = create_snippet(&folder, &s_req).expect("create snippet");
-        assert_eq!(s1.summary.relative_path, "snippets/01_开发命令/01_Git 清理.md");
+        assert_eq!(
+            s1.summary.relative_path,
+            "snippets/01_开发命令/01_Git 清理.md"
+        );
         assert_eq!(
             fs::read_to_string(folder.root().join(&s1.summary.relative_path)).expect("read raw"),
             "git gc\n"

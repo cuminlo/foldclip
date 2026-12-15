@@ -34,8 +34,8 @@ pub use snippet::{
     scan_snippets, update_snippet, update_snippet_group, write_folder_metadata,
     CreateSnippetGroupRequest, CreateSnippetRequest, FolderMetadata, ParsedSnippetContent,
     SnippetCatalog, SnippetFrontmatter, SnippetRenderInput, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest, CURRENT_FOLDER_META_SCHEMA, DEFAULT_SNIPPET_ORDER,
-    FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
+    UpdateSnippetRequest, CURRENT_FOLDER_META_SCHEMA, DEFAULT_SNIPPET_ORDER, FOLDER_META_FILE_NAME,
+    UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
 };
 pub use sync_folder::{
     atomic_write, is_syncthing_conflict, should_ignore_path, SyncFolder,
