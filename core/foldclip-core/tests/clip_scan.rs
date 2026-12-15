@@ -1,3 +1,5 @@
+//! Integration tests for `foldclip_core::clip_scan` compatibility parsing and zone scanning.
+
 mod common;
 
 use std::collections::BTreeMap;

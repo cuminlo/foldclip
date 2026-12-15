@@ -1,3 +1,5 @@
+//! Integration tests for `foldclip_core::snippet` frontmatter parsing, scanning, and CRUD.
+
 use std::fs;
 
 use foldclip_core::{

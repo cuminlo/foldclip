@@ -1,3 +1,5 @@
+//! Integration tests for `foldclip_core::clip` path naming, deduplication, and pinning.
+
 mod common;
 
 use std::fs;

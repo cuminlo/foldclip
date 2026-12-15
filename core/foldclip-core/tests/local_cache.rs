@@ -1,3 +1,5 @@
+//! Integration tests for `foldclip_core::local_cache` reconciliation, pagination, and search.
+
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
