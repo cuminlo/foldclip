@@ -16,7 +16,7 @@ use crate::clip::to_posix_relative_path;
 use crate::clip_scan::{append_bounded_utf8, inspect_clip_for_index, ClipWarningKind};
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
-use crate::model::SnippetSummary;
+use crate::model::{ClipKind, SnippetSummary};
 use crate::sidecar::sidecar_path_for;
 use crate::snippet::{
     is_supported_snippet_extension, scan_snippets, SnippetWarningKind, FOLDER_META_FILE_NAME,
@@ -158,16 +158,27 @@ impl LocalCache {
             }
         }
 
+        let first_thumbnail_sync = !self.thumbnails_backfilled;
         if pending_clips.is_empty() && clips_to_remove.is_empty() && !snippets_dirty {
+            if first_thumbnail_sync {
+                self.backfill_missing_thumbnails(folder, config)?;
+                self.thumbnails_backfilled = true;
+            }
             return Ok(report);
         }
 
         // Phase 3: Execute all reads and mutations inside one SQLite transaction, streaming one
         // clip at a time so at most a single clip payload resides in memory concurrently.
         let tx = self.conn.transaction().map_err(sqlite_err)?;
+        let mut thumbnail_hashes_to_prune: HashSet<String> = HashSet::new();
+        let mut thumbnails_to_generate: Vec<(PathBuf, String)> = Vec::new();
 
         for rel in &clips_to_remove {
-            delete_clip_row(&tx, rel)?;
+            if let Some(removed) = delete_clip_row(&tx, rel)? {
+                if removed.kind == ClipKind::Image {
+                    thumbnail_hashes_to_prune.insert(removed.hash);
+                }
+            }
             report.clips_removed += 1;
             record_removed_zone(&mut report, rel);
         }
@@ -181,7 +192,17 @@ impl LocalCache {
                 Some(&mut clip_warnings),
             ) {
                 Ok(indexed) => {
-                    upsert_clip_row(&tx, &indexed)?;
+                    if let Some(removed) = upsert_clip_row(&tx, &indexed)? {
+                        if removed.kind == ClipKind::Image {
+                            thumbnail_hashes_to_prune.insert(removed.hash);
+                        }
+                    }
+                    if indexed.parsed.kind == ClipKind::Image {
+                        thumbnails_to_generate.push((
+                            folder.root().join(&indexed.parsed.relative_path),
+                            indexed.parsed.hash.clone(),
+                        ));
+                    }
                     if item.is_existing {
                         report.clips_updated += 1;
                         record_updated_zone(&mut report, &item.rel_path);
@@ -211,7 +232,11 @@ impl LocalCache {
                         report.warnings.push(warning);
                     }
                     if item.is_existing {
-                        delete_clip_row(&tx, &item.rel_path)?;
+                        if let Some(removed) = delete_clip_row(&tx, &item.rel_path)? {
+                            if removed.kind == ClipKind::Image {
+                                thumbnail_hashes_to_prune.insert(removed.hash);
+                            }
+                        }
                         report.clips_removed += 1;
                         record_removed_zone(&mut report, &item.rel_path);
                     }
@@ -307,6 +332,18 @@ impl LocalCache {
 
         sync_tracked_files(&tx, &tracked, &next_tracked)?;
         tx.commit().map_err(sqlite_err)?;
+
+        for hash in thumbnail_hashes_to_prune {
+            self.prune_thumbnail_if_unreferenced(&hash)?;
+        }
+        if first_thumbnail_sync {
+            self.backfill_missing_thumbnails(folder, config)?;
+            self.thumbnails_backfilled = true;
+        } else {
+            for (source_path, hash) in thumbnails_to_generate {
+                self.enqueue_thumbnail(&source_path, &hash, config)?;
+            }
+        }
 
         Ok(report)
     }

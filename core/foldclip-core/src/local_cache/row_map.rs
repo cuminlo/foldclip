@@ -26,7 +26,7 @@ fn db_to_zone(raw: &str) -> rusqlite::Result<ClipZone> {
     }
 }
 
-fn db_to_kind(raw: &str) -> rusqlite::Result<ClipKind> {
+pub(super) fn db_to_kind(raw: &str) -> rusqlite::Result<ClipKind> {
     match raw {
         "text" => Ok(ClipKind::Text),
         "image" => Ok(ClipKind::Image),
@@ -41,6 +41,11 @@ fn db_to_kind(raw: &str) -> rusqlite::Result<ClipKind> {
 pub(super) fn map_clip_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipSummary> {
     let zone_raw: String = row.get(1)?;
     let kind_raw: String = row.get(2)?;
+    let kind = db_to_kind(&kind_raw)?;
+    let hash: String = row.get(3)?;
+    let thumbnail_path = (kind == ClipKind::Image)
+        .then(|| super::thumbnails::thumbnail_relative_path(&hash))
+        .flatten();
     let byte_size_i64: i64 = row.get(6)?;
     let byte_size = u64::try_from(byte_size_i64).map_err(|_| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -77,8 +82,8 @@ pub(super) fn map_clip_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Clip
     Ok(ClipSummary {
         id: row.get(0)?,
         zone: db_to_zone(&zone_raw)?,
-        kind: db_to_kind(&kind_raw)?,
-        hash: row.get(3)?,
+        kind,
+        hash,
         created_at_ms: row.get(4)?,
         preview_text: row.get(5)?,
         byte_size,
@@ -88,6 +93,7 @@ pub(super) fn map_clip_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Clip
         device: row.get(10)?,
         image_width,
         image_height,
+        thumbnail_path,
     })
 }
 

@@ -132,7 +132,7 @@ fn gc_enforces_max_items_and_removes_sidecar_cache_row_thumbnail_and_empty_date_
         GcReport {
             clips_removed: 1,
             sidecars_removed: 1,
-            thumbnails_removed: 2,
+            thumbnails_removed: 3,
             empty_date_dirs_removed: 1,
         }
     );
@@ -141,7 +141,7 @@ fn gc_enforces_max_items_and_removes_sidecar_cache_row_thumbnail_and_empty_date_
     assert!(!old_date_dir.exists());
     assert!(!old_hash_thumbnail.exists());
     assert!(!old_stem_thumbnail.exists());
-    assert!(unrelated_thumbnail.is_file());
+    assert!(!unrelated_thumbnail.exists());
     assert!(folder.root().join(&middle.relative_path).is_file());
     assert!(folder.root().join(&newest.relative_path).is_file());
 

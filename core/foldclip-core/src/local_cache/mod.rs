@@ -8,14 +8,17 @@ mod row_map;
 mod schema;
 mod snapshot;
 mod store;
+mod thumbnails;
 
 pub use gc::GcReport;
+pub use thumbnails::{THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION};
 
 use std::path::PathBuf;
 
 use rusqlite::Connection;
 
 use crate::model::{ClipSummary, FoldGroup, SnippetSummary};
+use thumbnails::ThumbnailQueue;
 
 /// SQLite index file name stored inside the `Local Cache` directory.
 pub const INDEX_DB_FILE_NAME: &str = "index.db";
@@ -173,4 +176,6 @@ pub struct LocalCache {
     pub(super) conn: Connection,
     pub(super) cache_dir: PathBuf,
     pub(super) db_path: PathBuf,
+    pub(super) thumbnails: ThumbnailQueue,
+    pub(super) thumbnails_backfilled: bool,
 }

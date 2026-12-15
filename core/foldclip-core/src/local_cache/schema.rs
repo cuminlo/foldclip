@@ -79,6 +79,8 @@ impl LocalCache {
             conn,
             cache_dir: cache_path.to_path_buf(),
             db_path,
+            thumbnails: super::thumbnails::ThumbnailQueue::start()?,
+            thumbnails_backfilled: false,
         };
         cache.ensure_schema()?;
         Ok(cache)
@@ -96,15 +98,21 @@ impl LocalCache {
         &self.db_path
     }
 
-    /// Releases idle SQLite page cache memory via `PRAGMA shrink_memory`.
+    /// Releases idle memory held by SQLite and cached prepared statements.
+    ///
+    /// Runs `PRAGMA shrink_memory` and flushes rusqlite's prepared statement cache. Client
+    /// integrations call this after being inactive for more than 15 seconds or on
+    /// `onTrimMemory` to stay within the process memory budget.
     ///
     /// # Errors
     ///
     /// Returns [`FoldclipError::LocalCache`] if SQLite rejects the pragma.
-    pub fn shrink_memory(&self) -> Result<(), FoldclipError> {
+    pub fn trim_memory(&self) -> Result<(), FoldclipError> {
         self.conn
             .execute_batch("PRAGMA shrink_memory;")
-            .map_err(sqlite_err)
+            .map_err(sqlite_err)?;
+        self.conn.flush_prepared_statement_cache();
+        Ok(())
     }
 
     fn ensure_schema(&mut self) -> Result<(), FoldclipError> {

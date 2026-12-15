@@ -51,6 +51,10 @@ pub struct ClipSummary {
     pub image_width: Option<u32>,
     /// Image height in pixels when `kind == ClipKind::Image`.
     pub image_height: Option<u32>,
+    /// Path relative to the `Local Cache` directory for the cached WebP thumbnail
+    /// (`thumbnails/<hash>.webp`), present only for image clips. The file may not exist until
+    /// the background thumbnail queue finishes.
+    pub thumbnail_path: Option<String>,
 }
 
 /// Optional `*.meta.toml` sidecar metadata paired with a `Clip`.

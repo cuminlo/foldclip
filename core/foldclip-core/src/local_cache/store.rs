@@ -3,43 +3,83 @@ use std::collections::HashMap;
 use rusqlite::{params, OptionalExtension, Transaction};
 
 use super::reconcile::SnippetIndexEntry;
-use super::row_map::{kind_to_db, zone_to_db};
+use super::row_map::{db_to_kind, kind_to_db, zone_to_db};
 use super::schema::sqlite_err;
 use super::snapshot::TrackedEntry;
 use crate::clip_scan::IndexedClipData;
 use crate::error::FoldclipError;
-use crate::model::SnippetGroup;
+use crate::model::{ClipKind, SnippetGroup};
 
-pub(super) fn delete_clip_row(tx: &Transaction<'_>, rel_path: &str) -> Result<(), FoldclipError> {
-    let existing: Option<(i64, String, Option<String>, Option<String>)> = tx
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemovedClip {
+    pub(super) kind: ClipKind,
+    pub(super) hash: String,
+}
+
+struct ExistingClipRow {
+    rowid: i64,
+    indexed_text: String,
+    kind: String,
+    hash: String,
+    source_app_name: Option<String>,
+    device: Option<String>,
+}
+
+pub(super) fn delete_clip_row(
+    tx: &Transaction<'_>,
+    rel_path: &str,
+) -> Result<Option<RemovedClip>, FoldclipError> {
+    let existing = tx
         .query_row(
-            "SELECT rowid, indexed_text, source_app_name, device FROM clips WHERE relative_path = ?1",
+            "SELECT rowid, indexed_text, kind, hash, source_app_name, device \
+             FROM clips WHERE relative_path = ?1",
             params![rel_path],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok(ExistingClipRow {
+                    rowid: row.get(0)?,
+                    indexed_text: row.get(1)?,
+                    kind: row.get(2)?,
+                    hash: row.get(3)?,
+                    source_app_name: row.get(4)?,
+                    device: row.get(5)?,
+                })
+            },
         )
         .optional()
         .map_err(sqlite_err)?;
 
-    if let Some((rowid, old_text, old_app, old_device)) = existing {
-        tx.execute(
-            "INSERT INTO clips_fts(clips_fts, rowid, indexed_text, source_app_name, device) \
-             VALUES ('delete', ?1, ?2, ?3, ?4)",
-            params![rowid, old_text, old_app, old_device],
-        )
-        .map_err(sqlite_err)?;
-        tx.execute("DELETE FROM clips WHERE rowid = ?1", params![rowid])
-            .map_err(sqlite_err)?;
-    }
-
-    Ok(())
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+    tx.execute(
+        "INSERT INTO clips_fts(clips_fts, rowid, indexed_text, source_app_name, device) \
+         VALUES ('delete', ?1, ?2, ?3, ?4)",
+        params![
+            existing.rowid,
+            existing.indexed_text,
+            existing.source_app_name,
+            existing.device
+        ],
+    )
+    .map_err(sqlite_err)?;
+    tx.execute(
+        "DELETE FROM clips WHERE rowid = ?1",
+        params![existing.rowid],
+    )
+    .map_err(sqlite_err)?;
+    let kind = db_to_kind(&existing.kind).map_err(sqlite_err)?;
+    Ok(Some(RemovedClip {
+        kind,
+        hash: existing.hash,
+    }))
 }
 
 pub(super) fn upsert_clip_row(
     tx: &Transaction<'_>,
     item: &IndexedClipData,
-) -> Result<(), FoldclipError> {
+) -> Result<Option<RemovedClip>, FoldclipError> {
     let parsed = &item.parsed;
-    delete_clip_row(tx, &parsed.relative_path)?;
+    let removed = delete_clip_row(tx, &parsed.relative_path)?;
 
     let zone_str = zone_to_db(parsed.zone);
     let kind_str = kind_to_db(parsed.kind);
@@ -88,7 +128,7 @@ pub(super) fn upsert_clip_row(
     )
     .map_err(sqlite_err)?;
 
-    Ok(())
+    Ok(removed)
 }
 
 pub(super) fn apply_snippet_group_changes(
