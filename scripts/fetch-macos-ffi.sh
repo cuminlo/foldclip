@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Fetch the prebuilt macOS arm64 `FoldclipFFI.xcframework` and `foldclip_ffi.swift` bindings from
+# GitHub Actions CI so local SwiftPM builds (`swift build` / `swift test`) work without compiling Rust.
+#
+# Usage:
+#   scripts/fetch-macos-ffi.sh [--run-id <id>] [--branch <branch>]
+#
+# Options:
+#   --run-id <id>      Download `macos-ffi-arm64` from a specific `ci.yml` GitHub Actions run ID
+#   --branch <branch>  Download from the latest successful `ci.yml` run on <branch>
+#                      (defaults to the current git branch, falling back to `main` if none found)
+#   -h, --help         Show this help message
+#
+# Examples:
+#   scripts/fetch-macos-ffi.sh
+#   scripts/fetch-macos-ffi.sh --branch main
+#   scripts/fetch-macos-ffi.sh --run-id 1234567890
+set -euo pipefail
+
+usage() {
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+run_id=""
+branch=""
+branch_explicit=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --run-id)
+      if [ "$#" -lt 2 ]; then
+        echo "error: --run-id requires a value" >&2
+        exit 2
+      fi
+      run_id="$2"
+      shift 2
+      ;;
+    --branch)
+      if [ "$#" -lt 2 ]; then
+        echo "error: --branch requires a value" >&2
+        exit 2
+      fi
+      branch="$2"
+      branch_explicit=1
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if ! command -v gh >/dev/null 2>&1; then
+  echo "error: GitHub CLI (gh) is required. Install it from https://cli.github.com/" >&2
+  exit 1
+fi
+
+if ! gh auth status >/dev/null 2>&1; then
+  echo "error: gh is not authenticated. Run 'gh auth login' first." >&2
+  exit 1
+fi
+
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo_root"
+
+find_latest_success_run() {
+  local target_branch="$1"
+  gh run list --workflow ci.yml --branch "$target_branch" --status success --limit 1 \
+    --json databaseId --jq '.[0].databaseId // empty'
+}
+
+if [ -z "$run_id" ]; then
+  if [ "$branch_explicit" -eq 0 ]; then
+    branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+    if [ "$branch" = "HEAD" ] || [ -z "$branch" ]; then
+      branch="main"
+    fi
+  fi
+
+  run_id=$(find_latest_success_run "$branch")
+  if [ -z "$run_id" ] && [ "$branch_explicit" -eq 0 ] && [ "$branch" != "main" ]; then
+    echo "No successful CI run found on branch '$branch'; falling back to 'main'..."
+    branch="main"
+    run_id=$(find_latest_success_run "$branch")
+  fi
+
+  if [ -z "$run_id" ]; then
+    echo "error: no successful ci.yml run found for branch '$branch'. Pass --run-id <id>." >&2
+    exit 1
+  fi
+fi
+
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "$tmp_dir"' EXIT
+
+echo "Downloading macos-ffi-arm64 from CI run $run_id..."
+gh run download "$run_id" --name macos-ffi-arm64 --dir "$tmp_dir"
+
+xcframework_src="$tmp_dir/FoldclipFFI.xcframework"
+swift_src="$tmp_dir/foldclip_ffi.swift"
+
+if [ ! -d "$xcframework_src" ] || [ ! -f "$swift_src" ]; then
+  echo "error: downloaded artifact is missing FoldclipFFI.xcframework or foldclip_ffi.swift" >&2
+  ls -la "$tmp_dir" >&2
+  exit 1
+fi
+
+vendor_dir="$repo_root/apps/macos/Vendor"
+generated_dir="$repo_root/apps/macos/Sources/FoldclipCoreBridge/Generated"
+mkdir -p "$vendor_dir" "$generated_dir"
+
+rm -rf "$vendor_dir/FoldclipFFI.xcframework"
+cp -R "$xcframework_src" "$vendor_dir/FoldclipFFI.xcframework"
+cp "$swift_src" "$generated_dir/foldclip_ffi.swift"
+
+echo "Installed prebuilt FFI artifacts:"
+echo "  - apps/macos/Vendor/FoldclipFFI.xcframework"
+echo "  - apps/macos/Sources/FoldclipCoreBridge/Generated/foldclip_ffi.swift"
+echo ""
+echo "Next steps:"
+echo "  swift build --package-path apps/macos"
+echo "  swift test --package-path apps/macos"

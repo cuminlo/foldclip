@@ -6,9 +6,10 @@ license.workspace = true
 description = "UniFFI bindings layer for Foldclip."
 
 [lib]
-# `cdylib` is the native library loaded by Swift / Kotlin; `lib` keeps the crate linkable for
-# Rust integration tests (`cargo test`) and other Rust consumers.
-crate-type = ["cdylib", "lib"]
+# `cdylib` is loaded by Kotlin/Android (and used by `uniffi-bindgen` metadata inspection),
+# `staticlib` is packaged into `FoldclipFFI.xcframework` for macOS SwiftPM, and `lib` keeps the
+# crate linkable for Rust integration tests (`cargo test`) and other Rust consumers.
+crate-type = ["cdylib", "staticlib", "lib"]
 
 [[bin]]
 # Workspace-local `uniffi-bindgen` so generated bindings always match the `uniffi` version

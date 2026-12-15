@@ -20,11 +20,18 @@ gh workflow run ci.yml --ref <branch>
 
 预算基准（1000 文件无变更 Reconcile < 50 ms、查询 RSS < 200 MB）位于 `core/foldclip-core/tests/benchmarks.rs`，随 GitHub Actions `rust-test` job 运行并以 `--nocapture` 打印实测数据。
 
-## 3. macOS FFI 产物与 UniFFI 绑定生成
+## 3. macOS FFI 产物、SwiftPM 构建与 `.app` 打包
 
-- `foldclip-ffi` 二进制文件与 macOS Swift 绑定在 GitHub Actions 上构建；本地开发仅使用轻量预构建产物，或下载 CI 构建的 `.app`。
-- Swift / Kotlin 绑定源码由 `scripts/gen-bindings.sh <swift|kotlin> [out-dir]` 从编译好的 cdylib 生成（CI 的 `ffi-bindings` job 会生成两种绑定并上传 `uniffi-bindings` 产物）。
-- 如需在本地生成绑定，同样必须使用临时 `CARGO_TARGET_DIR`，不得在本地保留 `core/target/`。
+- `foldclip-ffi` `aarch64-apple-darwin` 静态库（`FoldclipFFI.xcframework`）、Swift 绑定与 ad-hoc 签名的 `Foldclip.app` 由 GitHub Actions `macos-build` job 构建，分别产出 `macos-ffi-arm64` 与 `macos-app-arm64` 两个 CI Artifact。
+- 本地开发无需编译 Rust，先拉取预编译产物，即可直接执行 SwiftPM 构建、测试与 `.app` 打包：
+  ```bash
+  scripts/fetch-macos-ffi.sh          # 默认拉取当前分支（或回退 main）最新成功 CI 的 macos-ffi-arm64
+  swift build --package-path apps/macos
+  swift test --package-path apps/macos
+  scripts/bundle-macos-app.sh         # 输出到 apps/macos/dist/Foldclip.app（已 gitignore）
+  ```
+- 若需单独为 Swift / Kotlin 生成源码绑定，使用 `scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会上传 `uniffi-bindings` 产物）。
+- 如需在本地运行 `gen-bindings.sh` 或 `build-macos-xcframework.sh`，同样应使用临时 `CARGO_TARGET_DIR`，不得在本地保留 `core/target/`。
 
 ## 4. Android 云端构建与真机测试
 

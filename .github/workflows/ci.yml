@@ -131,3 +131,60 @@ jobs:
           path: build/bindings/
           retention-days: 14
 
+  macos-build:
+    name: macOS Build & Test
+    runs-on: macos-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust dependencies and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "core -> target"
+
+      - name: Build FoldclipFFI XCFramework and Swift bindings
+        run: |
+          scripts/build-macos-xcframework.sh --out-dir build/macos-ffi --install
+          test -d build/macos-ffi/FoldclipFFI.xcframework
+          test -f build/macos-ffi/foldclip_ffi.swift
+
+      - name: Build and test macOS SwiftPM package
+        run: |
+          swift build --package-path apps/macos -c debug
+          swift test --package-path apps/macos
+          swift build --package-path apps/macos -c release
+
+      - name: Bundle and verify Foldclip.app
+        run: |
+          bin_dir=$(swift build --package-path apps/macos -c release --show-bin-path)
+          scripts/bundle-macos-app.sh \
+            --configuration release \
+            --binary "$bin_dir/FoldclipApp" \
+            --output build/macos-app/Foldclip.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' build/macos-app/Foldclip.app/Contents/Info.plist)" = "true"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/macos-app/Foldclip.app/Contents/Info.plist)" = "com.foldclip.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' build/macos-app/Foldclip.app/Contents/Info.plist)" = "14.0"
+          codesign --verify --deep --strict --verbose=2 build/macos-app/Foldclip.app
+
+      - name: Upload macOS FFI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-ffi-arm64
+          path: build/macos-ffi/
+          retention-days: 14
+
+      - name: Upload Foldclip.app
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-arm64
+          path: build/macos-app/
+          retention-days: 14
+
