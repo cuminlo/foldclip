@@ -2,6 +2,8 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use foldclip_core::{atomic_write, blake3_hex, history_relative_path, SyncFolder};
 use foldclip_ffi::{

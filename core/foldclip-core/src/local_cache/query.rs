@@ -14,6 +14,7 @@ use crate::clip::{is_supported_text_extension, to_posix_relative_path, BYTES_PER
 use crate::clip_scan::validate_clip_zone_relative_path;
 use crate::config::{DisplayConfig, SyncConfig};
 use crate::error::FoldclipError;
+use crate::image_meta::inspect_image;
 use crate::model::{ClipKind, ClipSummary, ClipZone, FoldGroup, SnippetSummary, SyncFolderStats};
 use crate::sync_folder::SyncFolder;
 
@@ -150,52 +151,44 @@ impl LocalCache {
         config: &SyncConfig,
         relative_path: &str,
     ) -> Result<String, FoldclipError> {
-        let (_zone, normalized_rel) = validate_clip_zone_relative_path(Path::new(relative_path))?;
-        let posix_rel = to_posix_relative_path(&normalized_rel);
-        let abs_path = folder.root().join(&normalized_rel);
-
-        let metadata = match fs::symlink_metadata(&abs_path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                return Err(FoldclipError::NotFound(format!("clip file {posix_rel}")));
-            }
-            Err(err) => return Err(FoldclipError::Io(err)),
-        };
-        if !metadata.is_file() {
-            return Err(FoldclipError::InvalidPath(format!(
-                "clip path is not a regular file: {posix_rel}"
-            )));
-        }
-
-        let ext = normalized_rel
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or_default();
-        if !is_supported_text_extension(ext) {
-            return Err(FoldclipError::InvalidPath(format!(
-                "clip is not a supported text file: {posix_rel}"
-            )));
-        }
-
-        let byte_size = metadata.len();
-        let max_bytes = u64::from(config.history.max_text_size_mb).saturating_mul(BYTES_PER_MIB);
-        if byte_size > max_bytes {
-            return Err(FoldclipError::PayloadTooLarge {
-                kind: ClipKind::Text,
-                byte_size,
-                max_bytes,
-            });
-        }
-
-        let capacity = usize::try_from(byte_size).unwrap_or(0);
-        let mut file = File::open(&abs_path)?;
-        let mut bytes = Vec::with_capacity(capacity);
-        file.read_to_end(&mut bytes)?;
-
+        let (_normalized_rel, posix_rel, bytes) =
+            read_clip_file(folder, config, relative_path, ClipKind::Text)?;
         String::from_utf8(bytes).map_err(|err| FoldclipError::InvalidUtf8 {
             path: PathBuf::from(&posix_rel),
             source: std::io::Error::new(ErrorKind::InvalidData, err.utf8_error()),
         })
+    }
+
+    /// Lazily loads the full image payload of a `Clip` directly from `Sync Folder` on demand,
+    /// enforcing `config.history.max_image_size_mb` to respect the memory budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::InvalidPath`] if `relative_path` is not a valid `history/` or
+    /// `pinned/` image path, [`FoldclipError::NotFound`] if the file does not exist,
+    /// [`FoldclipError::PayloadTooLarge`] if the file exceeds `max_image_size_mb`,
+    /// [`FoldclipError::InvalidImage`] if the bytes fail image header validation or do not match
+    /// the file extension, or [`FoldclipError::Io`] on filesystem read errors.
+    pub fn load_clip_image(
+        &self,
+        folder: &SyncFolder,
+        config: &SyncConfig,
+        relative_path: &str,
+    ) -> Result<Vec<u8>, FoldclipError> {
+        let (normalized_rel, _posix_rel, bytes) =
+            read_clip_file(folder, config, relative_path, ClipKind::Image)?;
+        let ext = normalized_rel
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        let metadata = inspect_image(&bytes)?;
+        if !matches_image_extension(ext, metadata.format) {
+            return Err(FoldclipError::InvalidImage(format!(
+                "file extension '.{ext}' does not match detected {:?} image header",
+                metadata.format
+            )));
+        }
+        Ok(bytes)
     }
 
     /// Searches indexed `Clip` and/or enabled `Snippet` summaries using hybrid FTS5 `trigram`

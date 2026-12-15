@@ -1,6 +1,7 @@
 //! UTC clip path naming, streaming BLAKE3 hashing, deduplication, and `History Clip` / `Pinned Clip`
 //! disk operations.
 
+mod delete;
 mod naming;
 mod pin;
 mod write;

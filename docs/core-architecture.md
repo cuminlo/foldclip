@@ -16,12 +16,12 @@
 | --- | --- | --- |
 | `sync_folder.rs` | Sync Folder 初始化与路径解析、原子写入、忽略规则、Syncthing 冲突识别 | `SyncFolder`, `atomic_write`, `should_ignore_path` |
 | `config.rs` | `config.toml` schema、默认值、容错加载与配置警告 | `SyncConfig::load_from_folder`, `ConfigWarning` |
-| `clip/` | History/Pinned Clip 命名与路径解析、文本/图片写入去重、置顶移动 | `history_relative_path`, `write_text_history_clip`, `pin_clip` |
+| `clip/` | History/Pinned Clip 命名与路径解析、文本/图片写入去重、置顶移动、显式删除 | `history_relative_path`, `write_text_history_clip`, `pin_clip`, `delete_clip` |
 | `clip_scan.rs` | 扫描并解析 Clip 文件、时间戳兜底与扫描警告 | `scan_clips`, `inspect_clip_file` |
 | `snippet/` | Snippet / Snippet Group 路径、frontmatter 白名单、目录扫描与 CRUD | `scan_snippets`, `create_snippet`, `update_snippet` |
 | `sidecar.rs` | 可选 `.meta.toml` Sidecar 路径解析与读写 | `is_sidecar_path`, `read_sidecar`, `write_sidecar` |
 | `image_meta.rs` / `model.rs` | 图片格式魔数与尺寸校验、领域数据模型 | `inspect_image`, `ClipSummary`, `Snippet` |
-| `local_cache/` | 本机 SQLite 缓存：schema、磁盘 stat 快照、增量 Reconcile、FTS5 查询 | `LocalCache::open`, `LocalCache::reconcile` |
+| `local_cache/` | 本机 SQLite 缓存：schema、磁盘 stat 快照、增量 Reconcile、FTS5 查询与按需载荷读取 | `LocalCache::open`, `LocalCache::reconcile`, `LocalCache::load_clip_text`, `LocalCache::load_clip_image` |
 | `local_cache/reconcile.rs` | 将磁盘快照与 `tracked_files` 对比，在单个事务内增量更新缓存并产出报告 | `LocalCache::reconcile`, `ReconcileReport` |
 | `local_cache/gc.rs` | 清理严格限定在 `history/` 内的历史 Clip、孤立 Sidecar 与空日期目录（含本地缓存行与缩略图） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
 | `local_cache/thumbnails.rs` | 后台线程生成有界 WebP 缩略图（`Local Cache/thumbnails/<hash>.webp`）、缩略图清理与内存回收 | `LocalCache::enqueue_thumbnail`, `LocalCache::generate_thumbnail`, `LocalCache::trim_memory` |
@@ -31,11 +31,11 @@
 
 ## `foldclip-ffi` 模块职责
 
-以下路径均位于 `core/foldclip-ffi/src/`。`foldclip-core` 不依赖 `uniffi`；跨边界的每个类型都在此镜像（字段同名），并在需要的方向上提供 `From` 转换。
+以下路径均位于 `core/foldclip-ffi/src/`。`foldclip-core` 不依赖 `uniffi`；跨边界的每个类型都在此镜像（字段同名），并在需要的方向上提供 `From` 或缓存感知的 `from_core` 转换。
 
 | 模块 | 职责 | 主要入口 |
 | --- | --- | --- |
-| `engine.rs` | `CoreEngine`：持有 `SyncFolder`、`Local Cache` 与 `FileWatcher` 的长生命周期对象；Clip / Snippet / Config 方法先重读 `config.toml`，写操作完成后登记自写、同步 Reconcile 并发出事件 | `CoreEngine::open`, `write_text_clip`, `history_overview`, `search`, `config`, `update_config`, `close`, `reconcile` |
+| `engine.rs` | `CoreEngine`：持有 `SyncFolder`、`Local Cache` 与 `FileWatcher` 的长生命周期对象；Clip / Snippet / Config 方法先重读 `config.toml`，写操作完成后登记自写、同步 Reconcile 并发出事件 | `CoreEngine::open`, `write_text_clip`, `load_clip_image`, `delete_clip`, `history_overview`, `search`, `config`, `update_config`, `close`, `reconcile` |
 | `listener.rs` | `CoreEventListener`（`#[uniffi::export(foreign)]`）与把外部实现适配为 core 监听器的 `ListenerBridge` | `CoreEventListener::on_event` |
 | `types.rs` | 领域类型的 UniFFI Record / Enum 镜像（`ClipSummary`、`CoreEvent`、`SyncConfig`、`ConfigSnapshot`、请求对象等）与 `usize` ↔ `u32` 收窄 | `ClipSummary`, `Snippet`, `WriteClipOptions`, `SyncConfig` |
 | `error.rs` | `CoreError`（`#[derive(uniffi::Error)]`，带字段的扁平错误）与 `From<FoldclipError>` 的映射（覆盖全部变体，4 个序列化变体合并为 `Serialization`） | `CoreError` |
@@ -46,7 +46,8 @@
 
 - `CoreEngine::open` 要求客户端显式传入位于 **Sync Folder** 之外的 `cache_dir`（`LocalCache::open` 会拒绝内部路径）；`FileWatcher::start` 的首轮 Reconcile 与 `config.toml` 警告在返回前同步送达监听器（即调用 `open` 的线程）。
 - `CoreEventListener::on_event` 也在调用 `open`、`reconcile`、写方法或 `config` 写入的线程上同步调用（事件先于对应调用返回），其余来自文件监听线程；`on_event` 返回 `Err` 或用 `uniffi::` 异常时只记录日志，不中断事件流。客户端需自行切回主线程更新 UI。
-- 查询类方法按调用短持缓存锁；Clip / Snippet 写操作先登记 `record_self_write`（Clip 含 Sidecar；Snippet 仅限已写入且存在的文件，删除与分组目录重命名交给监听器防抖 Reconcile），再在锁内 Reconcile、锁外派发事件，监听器里回调引擎方法不会死锁。`update_config` 故意**不**登记自写，让监听器像处理外部修改一样重新加载有效配置；`reconcile` 只发出 `config.toml` 警告与 zone 事件，`ConflictDetected` 仅由监听器防抖批处理发出，避免重复调用 `reconcile` 反复上报旧冲突。
+- 查询类方法按调用短持缓存锁；Clip / Snippet 写操作先登记 `record_self_write`（Clip 含 Sidecar；Snippet 仅限已写入且存在的文件，删除与分组目录重命名交给监听器防抖 Reconcile），再在锁内 Reconcile、锁外派发事件，监听器里回调引擎方法不会死锁。`delete_clip` 删除主文件与 Sidecar 后立即同步 Reconcile，由核心清理缓存行、缩略图与空的 `history/` 日期子目录并发出移除事件。`update_config` 故意**不**登记自写，让监听器像处理外部修改一样重新加载有效配置；`reconcile` 只发出 `config.toml` 警告与 zone 事件，`ConflictDetected` 仅由监听器防抖批处理发出，避免重复调用 `reconcile` 反复上报旧冲突。
+- `ClipSummary.thumbnail_path` 在 core 中相对 `Local Cache`（`thumbnails/<hash>.webp`）；FFI 输出绝对路径，且仅当缩略图文件已生成时返回 `Some`。完整文本与原始图片分别通过 `load_clip_text` / `load_clip_image` 按需读取，后者校验图片魔数、扩展名与 `history.max_image_size_mb`。
 - `config()` 返回 `ConfigSnapshot`（有效配置、`existed`、逐字段回退警告）；`update_config` 校验并写回整个 `config.toml` 后返回重新加载的快照；`close()` 幂等地停止并 join 监听线程（引擎仍可用于查询与写入）；`Drop` 也会停止监听线程。
 - 绑定生成：`scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会生成并上传两种绑定）。
 - 预算基准：`core/foldclip-core/tests/benchmarks.rs` 用单个顺序测试守卫 1000 文件无变更 Reconcile < 50 ms 与查询 RSS < 200 MB（避免并行测试污染时间与 RSS 读数），并在 CI 中打印实测数据。

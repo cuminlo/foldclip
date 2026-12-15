@@ -643,7 +643,7 @@ fn system_time_to_utc_millis(time: SystemTime) -> Option<i64> {
     i64::try_from(elapsed.as_millis()).ok()
 }
 
-fn matches_image_extension(ext: &str, format: ImageFormat) -> bool {
+pub(crate) fn matches_image_extension(ext: &str, format: ImageFormat) -> bool {
     match format {
         ImageFormat::Png => ext.eq_ignore_ascii_case("png"),
         ImageFormat::Jpeg => ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"),

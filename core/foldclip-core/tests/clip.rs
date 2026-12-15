@@ -8,7 +8,7 @@ use std::path::Path;
 use common::{sample_png_bytes, to_posix_path};
 use foldclip_core::sidecar::{read_sidecar, write_sidecar};
 use foldclip_core::{
-    atomic_write, blake3_hex, history_relative_path, parse_history_relative_path,
+    atomic_write, blake3_hex, delete_clip, history_relative_path, parse_history_relative_path,
     parse_pinned_filename, parse_pinned_relative_path, pin_clip, pinned_relative_path, unpin_clip,
     write_image_history_clip, write_text_history_clip, ClipKind, ClipOrigin, ClipWriteOutcome,
     ClipZone, FoldclipError, SidecarMetadata, SidecarOption, SyncConfig, SyncFolder,
@@ -848,6 +848,91 @@ fn pin_and_unpin_manual_files_and_reject_conflicts_or_invalid_paths() {
             &config,
             Path::new("history/2026-12-15/015301842_a1b2c3d4.meta.toml")
         ),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+}
+
+#[test]
+fn delete_clip_removes_payload_sidecar_and_empty_dirs() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    let sidecar_option = || {
+        SidecarOption::Enabled(ClipOrigin {
+            source_app: Some("com.example.app".to_owned()),
+            source_app_name: Some("Example".to_owned()),
+            device: None,
+        })
+    };
+    let first = write_text_history_clip(
+        &folder,
+        &config,
+        "first clip to delete",
+        &WriteClipOptions {
+            created_at_ms: Some(1_797_299_581_842),
+            sidecar: sidecar_option(),
+        },
+    )
+    .expect("write first clip");
+    let ClipWriteOutcome::Written(first) = first else {
+        panic!("expected Written first clip");
+    };
+    let second = write_text_history_clip(
+        &folder,
+        &config,
+        "second clip to pin and delete",
+        &WriteClipOptions {
+            created_at_ms: Some(1_797_299_582_842),
+            sidecar: sidecar_option(),
+        },
+    )
+    .expect("write second clip");
+    let ClipWriteOutcome::Written(second) = second else {
+        panic!("expected Written second clip");
+    };
+    let first_sidecar = first.sidecar_relative_path.clone().expect("first sidecar");
+    let pinned = pin_clip(&folder, &config, Path::new(&second.relative_path)).expect("pin second");
+    let pinned_sidecar = pinned
+        .to_sidecar_relative_path
+        .clone()
+        .expect("pinned sidecar");
+
+    delete_clip(&folder, Path::new(&first.relative_path)).expect("delete first clip");
+    assert!(!folder.root().join(&first.relative_path).exists());
+    assert!(!folder.root().join(&first_sidecar).exists());
+    assert!(!folder.history_dir().join("2026-12-15").exists());
+    assert!(folder.history_dir().is_dir());
+    assert!(folder.root().join(&pinned.to_relative_path).is_file());
+
+    delete_clip(&folder, Path::new(&pinned.to_relative_path)).expect("delete pinned clip");
+    assert!(!folder.root().join(&pinned.to_relative_path).exists());
+    assert!(!folder.root().join(&pinned_sidecar).exists());
+    assert!(folder.pinned_dir().is_dir());
+
+    assert!(matches!(
+        delete_clip(&folder, Path::new("history/2026-12-15/missing.txt")),
+        Err(FoldclipError::NotFound(_))
+    ));
+    assert!(matches!(
+        delete_clip(&folder, Path::new("history/../pinned/secret.txt")),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        delete_clip(
+            &folder,
+            Path::new("history/2026-12-15/015301842_a1b2c3d4.meta.toml")
+        ),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        delete_clip(&folder, Path::new("history/notes/todo.exe")),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    let dir_clip = folder.history_dir().join("folder.txt");
+    fs::create_dir_all(&dir_clip).expect("create directory named like a clip");
+    assert!(matches!(
+        delete_clip(&folder, Path::new("history/folder.txt")),
         Err(FoldclipError::InvalidPath(_))
     ));
 }

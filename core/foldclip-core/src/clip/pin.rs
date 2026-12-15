@@ -165,7 +165,7 @@ fn move_clip_between_zones(
     })
 }
 
-fn cleanup_empty_zone_parents(src_abs: &Path, folder: &SyncFolder, zone: ClipZone) {
+pub(super) fn cleanup_empty_zone_parents(src_abs: &Path, folder: &SyncFolder, zone: ClipZone) {
     let zone_root = match zone {
         ClipZone::History => folder.history_dir(),
         ClipZone::Pinned => folder.pinned_dir(),

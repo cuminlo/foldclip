@@ -1,9 +1,12 @@
 //! Integration tests for `foldclip_core::local_cache` reconciliation, pagination, and search.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use common::sample_png_bytes;
 use foldclip_core::sidecar::{sidecar_path_for, write_sidecar};
 use foldclip_core::{
     atomic_write, blake3_hex, create_snippet, create_snippet_group, delete_snippet,
@@ -738,4 +741,89 @@ fn reconcile_tracks_empty_group_creation_and_deletion() {
         0,
         "deleting an empty group must prune its cache row"
     );
+}
+
+#[test]
+fn load_clip_image_returns_bytes_and_validates_kind_extension_and_size() {
+    let (_sync_temp, folder, _cache_temp, cache, config) = setup_env();
+    let png = sample_png_bytes(64, 48);
+    let outcome = write_image_history_clip(
+        &folder,
+        &config,
+        &png,
+        &WriteClipOptions {
+            created_at_ms: Some(BASE_TS_MS),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("write image clip");
+    let ClipWriteOutcome::Written(image) = outcome else {
+        panic!("expected Written image clip");
+    };
+
+    assert_eq!(
+        cache
+            .load_clip_image(&folder, &config, &image.relative_path)
+            .expect("load image"),
+        png
+    );
+
+    let mut strict_config = config.clone();
+    strict_config.history.max_image_size_mb = 1;
+    let mut oversized = png.clone();
+    oversized.resize(1024 * 1024 + 1, 0);
+    fs::write(folder.root().join(&image.relative_path), &oversized).expect("write oversized png");
+    let err = cache
+        .load_clip_image(&folder, &strict_config, &image.relative_path)
+        .expect_err("reject oversized image");
+    assert!(matches!(
+        err,
+        FoldclipError::PayloadTooLarge {
+            kind: ClipKind::Image,
+            byte_size,
+            max_bytes,
+        } if byte_size == 1024 * 1024 + 1 && max_bytes == 1024 * 1024
+    ));
+
+    fs::write(folder.root().join(&image.relative_path), &png).expect("restore png");
+    let mismatch = "history/2026-12-15/mismatch.jpg";
+    fs::write(folder.root().join(mismatch), &png).expect("write mismatched image");
+    assert!(matches!(
+        cache.load_clip_image(&folder, &config, mismatch),
+        Err(FoldclipError::InvalidImage(_))
+    ));
+
+    let text_rel = write_history_text(
+        &folder,
+        &config,
+        "plain text",
+        BASE_TS_MS + 1000,
+        SidecarOption::Disabled,
+    );
+    assert!(matches!(
+        cache.load_clip_image(&folder, &config, &text_rel),
+        Err(FoldclipError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        cache.load_clip_image(&folder, &config, "history/2026-12-15/missing.png"),
+        Err(FoldclipError::NotFound(_))
+    ));
+}
+
+#[test]
+fn delete_clip_persists_removal_on_next_reconcile() {
+    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+    let text_rel = write_history_text(
+        &folder,
+        &config,
+        "delete me from cache",
+        BASE_TS_MS,
+        SidecarOption::Disabled,
+    );
+    cache.reconcile(&folder, &config).expect("reconcile");
+
+    delete_clip(&folder, Path::new(&text_rel)).expect("delete clip");
+    let report = cache.reconcile(&folder, &config).expect("reconcile delete");
+    assert_eq!(report.clips_removed, 1);
+    assert_eq!(cache.stats().expect("stats").history_count, 0);
 }

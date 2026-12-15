@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foldclip_core::{
-    create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
+    create_snippet, create_snippet_group, delete_clip, delete_snippet, delete_snippet_group,
     emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, pin_clip,
     read_snippet, unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
     write_text_history_clip, FileWatcher, LocalCache, ReconcileReport, SearchOptions,
@@ -88,7 +88,8 @@ impl CoreEngine {
     pub fn history_overview(&self) -> Result<HistoryOverview, CoreError> {
         let config = self.load_config()?;
         let cache = self.lock_cache();
-        Ok(cache.query_history_overview(&config.display)?.into())
+        let overview = cache.query_history_overview(&config.display)?;
+        Ok(HistoryOverview::from_core(overview, &self.cache_dir))
     }
 
     /// Returns the clips of one fold group (see [`HistoryOverview::fold_groups`]).
@@ -103,7 +104,7 @@ impl CoreEngine {
         Ok(cache
             .query_fold_group_clips(&config.display, widen(group_index))?
             .into_iter()
-            .map(ClipSummary::from)
+            .map(|summary| ClipSummary::from_core(summary, &self.cache_dir))
             .collect())
     }
 
@@ -126,7 +127,7 @@ impl CoreEngine {
                 limit: widen(limit),
             },
         )?;
-        Ok(results.into())
+        Ok(SearchResults::from_core(results, &self.cache_dir))
     }
 
     /// Loads the full UTF-8 text of a clip (`preview_text` is only a prefix).
@@ -139,6 +140,20 @@ impl CoreEngine {
         let config = self.load_config()?;
         let cache = self.lock_cache();
         Ok(cache.load_clip_text(&self.folder, &config, &relative_path)?)
+    }
+
+    /// Loads the full original image bytes (PNG / JPEG / WebP / GIF) of a clip for preview.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidPath`] if `relative_path` is not a valid image path,
+    /// [`CoreError::NotFound`] if the file no longer exists, [`CoreError::PayloadTooLarge`]
+    /// beyond `history.max_image_size_mb`, or [`CoreError::InvalidImage`] if the bytes fail
+    /// image header validation.
+    pub fn load_clip_image(&self, relative_path: String) -> Result<Vec<u8>, CoreError> {
+        let config = self.load_config()?;
+        let cache = self.lock_cache();
+        Ok(cache.load_clip_image(&self.folder, &config, &relative_path)?)
     }
 
     /// Returns the indexed counts and total payload bytes of the `Sync Folder`.
@@ -291,6 +306,20 @@ impl CoreEngine {
         let moved = unpin_clip(&self.folder, &config, Path::new(&relative_path))?;
         self.finish_moved_clip(&config, &moved)?;
         Ok(moved.into())
+    }
+
+    /// Deletes a clip and its optional `Sidecar`, then re-indexes and emits `HistoryChanged` /
+    /// `PinnedChanged`. Any cached thumbnail for the clip is pruned during the reconcile.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidPath`] if `relative_path` is not a supported clip under
+    /// `history/` or `pinned/`, [`CoreError::NotFound`] if the clip does not exist, or a
+    /// [`CoreError::Io`] / config error if removal or re-indexing fails.
+    pub fn delete_clip(&self, relative_path: String) -> Result<(), CoreError> {
+        let config = self.load_config()?;
+        delete_clip(&self.folder, Path::new(&relative_path))?;
+        self.emit_reconcile(&config)
     }
 
     /// Creates `snippets/<dir_name>/` and emits `SnippetsChanged`.

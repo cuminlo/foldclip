@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::path::{Component, Path};
 
 pub fn sample_png_bytes(width: u32, height: u32) -> Vec<u8> {

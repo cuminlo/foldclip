@@ -3,6 +3,8 @@
 //! `foldclip-core` deliberately stays free of FFI derives, so every type crossing the boundary is
 //! mirrored here with identical names and a `From` conversion in each direction it travels.
 
+use std::path::Path;
+
 use foldclip_core as fc;
 
 /// Narrows a `usize` count to the `u32` UniFFI carries, saturating instead of wrapping.
@@ -92,8 +94,14 @@ pub struct ClipSummary {
     pub thumbnail_path: Option<String>,
 }
 
-impl From<fc::ClipSummary> for ClipSummary {
-    fn from(summary: fc::ClipSummary) -> Self {
+impl ClipSummary {
+    pub(crate) fn from_core(summary: fc::ClipSummary, cache_dir: &Path) -> Self {
+        let thumbnail_path = summary.thumbnail_path.and_then(|relative| {
+            let absolute = cache_dir.join(relative);
+            absolute
+                .is_file()
+                .then(|| absolute.to_string_lossy().into_owned())
+        });
         Self {
             id: summary.id,
             zone: ClipZone::from(summary.zone),
@@ -108,7 +116,7 @@ impl From<fc::ClipSummary> for ClipSummary {
             device: summary.device,
             image_width: summary.image_width,
             image_height: summary.image_height,
-            thumbnail_path: summary.thumbnail_path,
+            thumbnail_path,
         }
     }
 }
@@ -150,14 +158,18 @@ pub struct HistoryOverview {
     pub total_history_count: u32,
 }
 
-impl From<fc::HistoryOverview> for HistoryOverview {
-    fn from(overview: fc::HistoryOverview) -> Self {
+impl HistoryOverview {
+    pub(crate) fn from_core(overview: fc::HistoryOverview, cache_dir: &Path) -> Self {
         Self {
-            pinned: overview.pinned.into_iter().map(ClipSummary::from).collect(),
+            pinned: overview
+                .pinned
+                .into_iter()
+                .map(|summary| ClipSummary::from_core(summary, cache_dir))
+                .collect(),
             visible_history: overview
                 .visible_history
                 .into_iter()
-                .map(ClipSummary::from)
+                .map(|summary| ClipSummary::from_core(summary, cache_dir))
                 .collect(),
             fold_groups: overview
                 .fold_groups
@@ -283,10 +295,14 @@ pub struct SearchResults {
     pub snippets: Vec<SnippetSummary>,
 }
 
-impl From<fc::SearchResults> for SearchResults {
-    fn from(results: fc::SearchResults) -> Self {
+impl SearchResults {
+    pub(crate) fn from_core(results: fc::SearchResults, cache_dir: &Path) -> Self {
         Self {
-            clips: results.clips.into_iter().map(ClipSummary::from).collect(),
+            clips: results
+                .clips
+                .into_iter()
+                .map(|summary| ClipSummary::from_core(summary, cache_dir))
+                .collect(),
             snippets: results
                 .snippets
                 .into_iter()
