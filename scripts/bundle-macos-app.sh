@@ -15,7 +15,7 @@
 set -euo pipefail
 
 usage() {
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR==1{next} /^#/{sub(/^# ?/, ""); print; next} {exit}' "$0"
 }
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)

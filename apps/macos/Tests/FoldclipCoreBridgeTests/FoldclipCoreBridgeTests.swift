@@ -24,9 +24,7 @@ struct FoldclipCoreBridgeTests {
     @Test("Exposes non-empty core version and config schema")
     func coreVersionAndConfigSchema() {
         #expect(!coreVersion().isEmpty)
-        #expect(coreVersion() == FoldclipBridgeInfo.coreVersionString)
         #expect(coreConfigSchema() >= 1)
-        #expect(coreConfigSchema() == FoldclipBridgeInfo.configSchemaVersion)
     }
 
     @Test("Explicit sync folder path wins")
@@ -39,7 +37,7 @@ struct FoldclipCoreBridgeTests {
     func openEngineWriteAndReadHistoryClip() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("foldclip-swiftpm-test-\(UUID().uuidString)", isDirectory: true)
-        let syncDir = tempRoot.appendingPathComponent("sync", isDirectory: true)
+        let syncFolder = tempRoot.appendingPathComponent("sync", isDirectory: true)
         let cacheDir = tempRoot.appendingPathComponent("cache", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer {
@@ -48,7 +46,7 @@ struct FoldclipCoreBridgeTests {
 
         let listener = RecordingEventListener()
         let engine = try CoreEngine.open(
-            syncFolder: syncDir.path,
+            syncFolder: syncFolder.path,
             cacheDir: cacheDir.path,
             listener: listener
         )

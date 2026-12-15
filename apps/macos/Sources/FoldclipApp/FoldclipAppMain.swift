@@ -17,12 +17,12 @@ final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 button.title = "Foldclip"
             }
-            button.toolTip = "Foldclip \(FoldclipBridgeInfo.coreVersionString)"
+            button.toolTip = "Foldclip \(coreVersion())"
         }
 
         let menu = NSMenu()
         let versionItem = NSMenuItem(
-            title: "Foldclip \(FoldclipBridgeInfo.coreVersionString)",
+            title: "Foldclip \(coreVersion())",
             action: nil,
             keyEquivalent: ""
         )
