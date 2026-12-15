@@ -26,11 +26,12 @@ Foldclip is a cross-platform native clipboard and snippet manager (**macOS** + *
 
 ## Build & CI Workflow (Low Local Disk)
 
-1. **CI-First Rust Workflow**: All Rust compilation, tests, `clippy`, and benchmarks run on GitHub Actions (`.github/workflows/ci.yml`). Do **not** run `cargo build`, `cargo test`, or `cargo clippy` locally, and do **not** keep `core/target/` on the local machine. Running `rustfmt --edition 2021 <files>` locally before committing is allowed and recommended because it does not compile or create `core/target/`.
+1. **CI-First Rust Workflow**: All Rust compilation, tests, `clippy`, and benchmarks run on GitHub Actions (`.github/workflows/ci.yml`). Do **not** run `cargo build`, `cargo test`, or `cargo clippy` locally, and do **not** keep `core/target/` on the local machine. Running `rustfmt --edition 2021 <files>` locally before committing is allowed and recommended because it does not compile or create `core/target/`. A throwaway pre-push typecheck is allowed: `tmp=$(mktemp -d); (cd core && CARGO_TARGET_DIR="$tmp" cargo check --locked --workspace --all-targets); rm -rf "$tmp"` (delete the temp target dir afterwards).
 2. **Lockfile Sync**: After adding or updating Rust dependencies in `Cargo.toml`, run `gh workflow run update-lockfile.yml --ref <branch>` to regenerate `core/Cargo.lock` on GitHub Actions. Because `GITHUB_TOKEN` pushes do not trigger `on: push` CI runs, run `gh workflow run ci.yml --ref <branch>` after pulling if you need immediate CI verification.
 3. **Android Cloud Build**: Full Android builds (`cargo-ndk` compiling `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`) run on GitHub Actions and upload APK artifacts. Do not install Android Studio, NDK, Gradle, or emulators locally; test on device via `gh run download` + `adb install -r`.
 4. **macOS FFI Artifacts**: `foldclip-ffi` binaries and Swift bindings for macOS are built on GitHub Actions. Local development consumes only the lightweight prebuilt artifacts or downloads the CI-built `.app`.
 5. **Git Branch & Push Convention**: Feature branches may be pushed directly (`git push`) to trigger CI and checked via `gh run watch` / `gh run view --log-failed`. Merging into `main` and closing GitHub Issues still require explicit user confirmation.
+6. **CI Failure Excerpts**: Run `scripts/ci-failure.sh [run-id]` to wait for the current branch's latest CI run and print concise failure excerpts instead of raw logs.
 
 ## Key Docs
 

@@ -30,8 +30,8 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-  rust-core:
-    name: Rust Core (clippy, test)
+  rust-clippy:
+    name: Rust Clippy
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -53,10 +53,47 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+  rust-doc:
+    name: Rust Doc
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "core -> target"
+
       - name: Check Rustdoc links
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --locked --workspace --no-deps
 
+  rust-test:
+    name: Rust Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "core -> target"
+
       - name: Run unit and integration tests
         run: cargo test --locked --workspace
+
