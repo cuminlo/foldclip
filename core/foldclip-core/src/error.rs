@@ -1,4 +1,8 @@
+use std::path::PathBuf;
+
 use thiserror::Error;
+
+use crate::model::ClipKind;
 
 /// Errors returned by `foldclip-core`.
 #[derive(Debug, Error)]
@@ -18,4 +22,39 @@ pub enum FoldclipError {
     /// Configuration values violate required invariants.
     #[error("invalid config: {0}")]
     InvalidConfig(String),
+
+    /// Payload exceeds the configured byte limit for its clip kind.
+    #[error("payload exceeds size limit for {kind:?}: {byte_size} bytes > {max_bytes} bytes")]
+    PayloadTooLarge {
+        kind: ClipKind,
+        byte_size: u64,
+        max_bytes: u64,
+    },
+
+    /// Image payload failed magic header or dimension validation.
+    #[error("invalid image payload: {0}")]
+    InvalidImage(String),
+
+    /// UTC timestamp in milliseconds is outside the supported range.
+    #[error("invalid UTC timestamp in milliseconds: {0}")]
+    InvalidTimestamp(i64),
+
+    /// Failed to serialize `Sidecar` metadata into TOML.
+    #[error("failed to serialize sidecar metadata: {0}")]
+    SidecarSerialize(#[source] toml::ser::Error),
+
+    /// Failed to parse `Sidecar` metadata from TOML.
+    #[error("failed to parse sidecar metadata: {0}")]
+    SidecarParse(#[source] toml::de::Error),
+
+    /// Written clip failed post-write BLAKE3 verification.
+    #[error(
+        "written clip failed hash verification at {}: expected {expected_hash}, got {actual_hash}",
+        path.display()
+    )]
+    WriteVerificationFailed {
+        path: PathBuf,
+        expected_hash: String,
+        actual_hash: String,
+    },
 }
