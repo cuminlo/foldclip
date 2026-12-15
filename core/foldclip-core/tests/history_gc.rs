@@ -1,0 +1,462 @@
+//! Integration tests for `History Clip` garbage collection, orphan `Sidecar` cleanup, and empty
+//! date directory reclamation.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use foldclip_core::{
+    create_snippet, create_snippet_group, pin_clip, write_text_history_clip, ClipOrigin,
+    ClipWriteOutcome, CoreEvent, CoreEventListener, CreateSnippetGroupRequest,
+    CreateSnippetRequest, FileWatcher, GcReport, LocalCache, SidecarOption, SyncConfig, SyncFolder,
+    WriteClipOptions, WrittenClip, GC_ADDED_HISTORY_THRESHOLD,
+};
+use tempfile::TempDir;
+
+const BASE_TS_MS: i64 = 1_797_299_580_000;
+const MS_PER_DAY: i64 = 86_400_000;
+const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn setup_env() -> (TempDir, SyncFolder, TempDir, LocalCache, SyncConfig) {
+    let sync_temp = TempDir::new().expect("create sync temp dir");
+    let cache_temp = TempDir::new().expect("create cache temp dir");
+    let folder = SyncFolder::init(sync_temp.path()).expect("init sync folder");
+    let cache = LocalCache::open(&folder, cache_temp.path()).expect("open local cache");
+    (sync_temp, folder, cache_temp, cache, SyncConfig::default())
+}
+
+fn write_clip(
+    folder: &SyncFolder,
+    config: &SyncConfig,
+    text: &str,
+    created_at_ms: i64,
+    with_sidecar: bool,
+) -> WrittenClip {
+    let sidecar = if with_sidecar {
+        SidecarOption::Enabled(ClipOrigin {
+            source_app: Some("com.example.app".to_owned()),
+            source_app_name: Some("Example".to_owned()),
+            device: Some("Test Mac".to_owned()),
+        })
+    } else {
+        SidecarOption::Disabled
+    };
+    let options = WriteClipOptions {
+        created_at_ms: Some(created_at_ms),
+        sidecar,
+    };
+    match write_text_history_clip(folder, config, text, &options).expect("write history clip") {
+        ClipWriteOutcome::Written(clip) => clip,
+        ClipWriteOutcome::SkippedPinned { .. } => panic!("unexpected pinned dedup hit"),
+    }
+}
+
+fn set_limits(config: &mut SyncConfig, max_items: u32, max_age_days: u32) {
+    config.history.max_items = max_items;
+    config.history.max_age_days = max_age_days;
+}
+
+fn snapshot_dir(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn visit(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        if !dir.is_dir() {
+            return;
+        }
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            let file_type = entry.file_type().expect("entry type");
+            if file_type.is_dir() {
+                visit(root, &path, out);
+            } else if file_type.is_file() {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("relative path")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(relative, fs::read(&path).expect("read snapshot file"));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    visit(dir, dir, &mut out);
+    out
+}
+
+#[test]
+fn gc_enforces_max_items_and_removes_sidecar_cache_row_thumbnail_and_empty_date_dir() {
+    let (_sync_temp, folder, cache_temp, mut cache, mut config) = setup_env();
+    set_limits(&mut config, 2, 0);
+
+    let old_ts = BASE_TS_MS - 2 * MS_PER_DAY;
+    let old = write_clip(&folder, &config, "oldest clip", old_ts, true);
+    let middle = write_clip(&folder, &config, "middle clip", BASE_TS_MS, false);
+    let newest = write_clip(&folder, &config, "newest clip", BASE_TS_MS + 1000, false);
+
+    let sidecar_rel = old
+        .sidecar_relative_path
+        .clone()
+        .expect("oldest clip has sidecar");
+    let old_date_dir = folder
+        .history_dir()
+        .join(old.relative_path.split('/').nth(1).expect("date segment"));
+    assert!(folder.root().join(&old.relative_path).is_file());
+    assert!(folder.root().join(&sidecar_rel).is_file());
+    assert!(old_date_dir.is_dir());
+
+    cache
+        .reconcile(&folder, &config)
+        .expect("reconcile before gc");
+
+    let thumbnail_dir = cache_temp.path().join("thumbnails");
+    fs::create_dir_all(&thumbnail_dir).expect("create thumbnail dir");
+    let old_stem = Path::new(&old.relative_path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .expect("old file stem");
+    let old_hash_thumbnail = thumbnail_dir.join(format!("{}.webp", old.hash));
+    let old_stem_thumbnail = thumbnail_dir.join(format!("{old_stem}.webp"));
+    let unrelated_thumbnail = thumbnail_dir.join("unrelated.webp");
+    fs::write(&old_hash_thumbnail, b"thumb").expect("write hash thumbnail");
+    fs::write(&old_stem_thumbnail, b"thumb").expect("write stem thumbnail");
+    fs::write(&unrelated_thumbnail, b"keep").expect("write unrelated thumbnail");
+
+    let report = cache
+        .run_gc_at(&folder, &config, BASE_TS_MS + 5000)
+        .expect("run gc");
+
+    assert_eq!(
+        report,
+        GcReport {
+            clips_removed: 1,
+            sidecars_removed: 1,
+            thumbnails_removed: 2,
+            empty_date_dirs_removed: 1,
+        }
+    );
+    assert!(!folder.root().join(&old.relative_path).exists());
+    assert!(!folder.root().join(&sidecar_rel).exists());
+    assert!(!old_date_dir.exists());
+    assert!(!old_hash_thumbnail.exists());
+    assert!(!old_stem_thumbnail.exists());
+    assert!(unrelated_thumbnail.is_file());
+    assert!(folder.root().join(&middle.relative_path).is_file());
+    assert!(folder.root().join(&newest.relative_path).is_file());
+
+    let stats = cache.stats().expect("stats after gc");
+    assert_eq!(stats.history_count, 2);
+
+    let reconcile = cache
+        .reconcile(&folder, &config)
+        .expect("reconcile after gc");
+    assert_eq!(reconcile.clips_added, 0);
+    assert_eq!(reconcile.clips_removed, 0);
+    assert_eq!(reconcile.clips_updated, 0);
+    assert_eq!(reconcile.clips_unchanged, 2);
+}
+
+#[test]
+fn gc_removes_clips_older_than_max_age_days() {
+    let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
+    set_limits(&mut config, 0, 5);
+
+    let now_ms = BASE_TS_MS + 10 * MS_PER_DAY;
+    let expired = write_clip(
+        &folder,
+        &config,
+        "expired clip",
+        now_ms - 6 * MS_PER_DAY,
+        false,
+    );
+    let boundary = write_clip(
+        &folder,
+        &config,
+        "boundary clip",
+        now_ms - 5 * MS_PER_DAY,
+        false,
+    );
+    let recent = write_clip(&folder, &config, "recent clip", now_ms - MS_PER_DAY, false);
+    cache
+        .reconcile(&folder, &config)
+        .expect("reconcile before gc");
+
+    let report = cache.run_gc_at(&folder, &config, now_ms).expect("run gc");
+
+    assert_eq!(report.clips_removed, 1);
+    assert!(!folder.root().join(&expired.relative_path).exists());
+    assert!(folder.root().join(&boundary.relative_path).is_file());
+    assert!(folder.root().join(&recent.relative_path).is_file());
+    assert_eq!(cache.stats().expect("stats after gc").history_count, 2);
+}
+
+#[test]
+fn gc_zero_limits_are_unlimited() {
+    let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
+    set_limits(&mut config, 0, 0);
+
+    let ancient = write_clip(
+        &folder,
+        &config,
+        "ancient clip",
+        BASE_TS_MS - 3650 * MS_PER_DAY,
+        false,
+    );
+    let recent = write_clip(&folder, &config, "recent clip", BASE_TS_MS, false);
+    cache
+        .reconcile(&folder, &config)
+        .expect("reconcile before gc");
+
+    let report = cache
+        .run_gc_at(&folder, &config, BASE_TS_MS + 3650 * MS_PER_DAY)
+        .expect("run gc");
+
+    assert_eq!(report, GcReport::default());
+    assert!(folder.root().join(&ancient.relative_path).is_file());
+    assert!(folder.root().join(&recent.relative_path).is_file());
+    assert_eq!(cache.stats().expect("stats after gc").history_count, 2);
+}
+
+#[test]
+fn gc_removes_orphan_history_sidecars_and_empty_date_dirs_only() {
+    let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
+    set_limits(&mut config, 0, 0);
+
+    let history = folder.history_dir();
+    let empty_date = history.join("2020-01-01");
+    let populated_date = history.join("2020-02-02");
+    let non_date_dir = history.join("notes");
+    let malformed_date = history.join("2020-1-01");
+    fs::create_dir_all(&empty_date).expect("create empty date dir");
+    fs::create_dir_all(&populated_date).expect("create populated date dir");
+    fs::create_dir_all(&non_date_dir).expect("create non-date dir");
+    fs::create_dir_all(&malformed_date).expect("create malformed date dir");
+    fs::write(populated_date.join("live.txt"), b"live clip").expect("write live clip");
+    let paired_sidecar = populated_date.join("live.meta.toml");
+    fs::write(&paired_sidecar, b"schema = 1\n").expect("write paired sidecar");
+    let orphan = populated_date.join("ghost.meta.toml");
+    fs::write(&orphan, b"schema = 1\n").expect("write orphan sidecar");
+
+    let report = cache
+        .run_gc_at(&folder, &config, BASE_TS_MS)
+        .expect("run gc");
+
+    assert_eq!(report.clips_removed, 0);
+    assert_eq!(report.sidecars_removed, 1);
+    assert_eq!(report.empty_date_dirs_removed, 1);
+    assert!(report.thumbnails_removed == 0);
+    assert!(!empty_date.exists());
+    assert!(populated_date.is_dir());
+    assert!(populated_date.join("live.txt").is_file());
+    assert!(paired_sidecar.is_file());
+    assert!(!orphan.exists());
+    assert!(non_date_dir.is_dir());
+    assert!(malformed_date.is_dir());
+}
+
+#[test]
+fn gc_never_touches_pinned_or_snippets() {
+    let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
+    let now_ms = BASE_TS_MS + 10 * MS_PER_DAY;
+    set_limits(&mut config, 1, 1);
+
+    let pinned_source = write_clip(
+        &folder,
+        &config,
+        "pinned clip",
+        now_ms - 30 * MS_PER_DAY,
+        false,
+    );
+    let pinned =
+        pin_clip(&folder, &config, Path::new(&pinned_source.relative_path)).expect("pin clip");
+
+    let group = create_snippet_group(
+        &folder,
+        &CreateSnippetGroupRequest {
+            name: "Pinned-safe snippets".to_owned(),
+            order: Some(1),
+            enabled: true,
+        },
+    )
+    .expect("create snippet group");
+    let snippet = create_snippet(
+        &folder,
+        &CreateSnippetRequest::new(&group.id, "Keep me", "body"),
+    )
+    .expect("create snippet");
+    fs::write(
+        folder.pinned_dir().join("orphan.meta.toml"),
+        b"schema = 1\n",
+    )
+    .expect("write pinned orphan sidecar");
+    fs::create_dir_all(folder.pinned_dir().join("2020-01-01"))
+        .expect("create pinned date-like dir");
+
+    let old_history = write_clip(
+        &folder,
+        &config,
+        "old history",
+        now_ms - 10 * MS_PER_DAY,
+        true,
+    );
+    let fresh_history = write_clip(&folder, &config, "fresh history", now_ms - 1000, false);
+    cache
+        .reconcile(&folder, &config)
+        .expect("reconcile before gc");
+
+    let pinned_before = snapshot_dir(&folder.pinned_dir());
+    let snippets_before = snapshot_dir(&folder.snippets_dir());
+
+    let report = cache.run_gc_at(&folder, &config, now_ms).expect("run gc");
+
+    assert_eq!(report.clips_removed, 1);
+    assert!(!folder.root().join(&old_history.relative_path).exists());
+    assert!(folder.root().join(&fresh_history.relative_path).is_file());
+    assert_eq!(
+        snapshot_dir(&folder.pinned_dir()),
+        pinned_before,
+        "pinned/ must be untouched by gc"
+    );
+    assert_eq!(
+        snapshot_dir(&folder.snippets_dir()),
+        snippets_before,
+        "snippets/ must be untouched by gc"
+    );
+    assert!(folder.root().join(&pinned.to_relative_path).is_file());
+    assert!(folder.root().join(&snippet.summary.relative_path).is_file());
+    let stats = cache.stats().expect("stats after gc");
+    assert_eq!(stats.history_count, 1);
+    assert_eq!(stats.pinned_count, 1);
+    assert_eq!(stats.snippet_count, 1);
+}
+
+struct RecordingListener {
+    tx: mpsc::Sender<CoreEvent>,
+}
+
+impl CoreEventListener for RecordingListener {
+    fn on_event(&self, event: CoreEvent) {
+        let _ = self.tx.send(event);
+    }
+}
+
+struct WatcherEnv {
+    _sync_temp: TempDir,
+    _cache_temp: TempDir,
+    folder: SyncFolder,
+    watcher: FileWatcher,
+    events: Receiver<CoreEvent>,
+}
+
+impl WatcherEnv {
+    fn start(config: &SyncConfig) -> Self {
+        let sync_temp = TempDir::new().expect("create sync temp dir");
+        let cache_temp = TempDir::new().expect("create cache temp dir");
+        let folder = SyncFolder::init(sync_temp.path()).expect("init sync folder");
+        config.save_to_folder(folder.root()).expect("save config");
+        let cache = LocalCache::open(&folder, cache_temp.path()).expect("open local cache");
+        let (tx, rx) = mpsc::channel();
+        let listener = Arc::new(RecordingListener { tx });
+        let watcher =
+            FileWatcher::start(folder.clone(), cache, listener).expect("start file watcher");
+        Self {
+            _sync_temp: sync_temp,
+            _cache_temp: cache_temp,
+            folder,
+            watcher,
+            events: rx,
+        }
+    }
+
+    fn next_matching(&self, mut predicate: impl FnMut(&CoreEvent) -> bool) -> CoreEvent {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for matching event");
+            let event = self.events.recv_timeout(remaining).expect("expected event");
+            if predicate(&event) {
+                return event;
+            }
+        }
+    }
+}
+
+fn history_file_count(folder: &SyncFolder) -> usize {
+    snapshot_dir(&folder.history_dir()).len()
+}
+
+#[test]
+fn watcher_manual_gc_removes_over_limit_clips_and_emits_history_event() {
+    let mut config = SyncConfig::default();
+    set_limits(&mut config, 2, 0);
+    let env = WatcherEnv::start(&config);
+
+    let first = write_clip(&env.folder, &config, "clip one", BASE_TS_MS, false);
+    let second = write_clip(&env.folder, &config, "clip two", BASE_TS_MS + 1000, false);
+    let third = write_clip(&env.folder, &config, "clip three", BASE_TS_MS + 2000, false);
+
+    let report = env.watcher.run_gc().expect("manual watcher gc");
+    assert_eq!(report.clips_removed, 1);
+    assert!(!env.folder.root().join(&first.relative_path).exists());
+    assert!(env.folder.root().join(&second.relative_path).is_file());
+    assert!(env.folder.root().join(&third.relative_path).is_file());
+
+    let event = env.next_matching(|event| {
+        matches!(
+            event,
+            CoreEvent::HistoryChanged {
+                added: 0,
+                updated: 0,
+                removed: 1
+            }
+        )
+    });
+    assert_eq!(
+        event,
+        CoreEvent::HistoryChanged {
+            added: 0,
+            updated: 0,
+            removed: 1
+        }
+    );
+}
+
+#[test]
+fn watcher_gc_runs_after_cumulative_threshold_of_added_history_clips() {
+    let mut config = SyncConfig::default();
+    let max_items = GC_ADDED_HISTORY_THRESHOLD - 1;
+    set_limits(
+        &mut config,
+        u32::try_from(max_items).expect("threshold fits u32"),
+        0,
+    );
+    let env = WatcherEnv::start(&config);
+
+    for index in 0..GC_ADDED_HISTORY_THRESHOLD as i64 {
+        let _ = write_clip(
+            &env.folder,
+            &config,
+            &format!("threshold clip {index}"),
+            BASE_TS_MS + index,
+            false,
+        );
+    }
+
+    env.next_matching(|event| {
+        matches!(
+            event,
+            CoreEvent::HistoryChanged {
+                added: _,
+                updated: _,
+                removed
+            } if *removed > 0
+        )
+    });
+
+    assert_eq!(
+        history_file_count(&env.folder),
+        max_items,
+        "gc should retain max_items after threshold trigger"
+    );
+}

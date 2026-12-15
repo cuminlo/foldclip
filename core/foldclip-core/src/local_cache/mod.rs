@@ -1,12 +1,15 @@
 //! Device-local SQLite + FTS5 `Local Cache`, single-transaction incremental `Reconcile`,
 //! `Fold Group` pagination, and hybrid CJK/Latin search.
 
+mod gc;
 mod query;
 mod reconcile;
 mod row_map;
 mod schema;
 mod snapshot;
 mod store;
+
+pub use gc::GcReport;
 
 use std::path::PathBuf;
 

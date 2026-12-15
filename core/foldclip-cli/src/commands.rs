@@ -15,10 +15,10 @@ use foldclip_core::{
     format_utc_date_and_time, list_snippet_groups, pin_clip, read_snippet, scan_snippets,
     unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
     write_text_history_clip, ClipKind, ClipSummary, ClipWriteOutcome, ClipZone, ConfigLoadResult,
-    CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig, HistoryOverview, LocalCache,
-    MovedClip, OrderUpdate, ReconcileReport, SearchOptions, SearchScope, SnippetSummary,
-    SyncConfig, SyncFolder, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
-    INDEX_DB_FILE_NAME, UNCATEGORIZED_GROUP_ID,
+    CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig, GcReport, HistoryOverview,
+    LocalCache, MovedClip, OrderUpdate, ReconcileReport, SearchOptions, SearchScope,
+    SnippetSummary, SyncConfig, SyncFolder, UpdateSnippetGroupRequest, UpdateSnippetRequest,
+    WriteClipOptions, INDEX_DB_FILE_NAME, UNCATEGORIZED_GROUP_ID,
 };
 
 use crate::args::Command;
@@ -88,6 +88,7 @@ pub(crate) fn execute(
             snippets_group_delete(sync_folder, cache_dir, &group)
         }
         Command::Reconcile { full } => reconcile(sync_folder, cache_dir, full),
+        Command::Gc => gc(sync_folder, cache_dir),
         Command::Stats => stats(sync_folder, cache_dir),
     }
 }
@@ -781,6 +782,27 @@ fn reconcile(sync_folder: &Path, cache_dir: Option<&Path>, full: bool) -> Result
             warning.kind, warning.relative_path, warning.message
         );
     }
+    Ok(())
+}
+
+/// `gc`: reconciles then runs `History Clip` garbage collection and prints the report.
+fn gc(sync_folder: &Path, cache_dir: Option<&Path>) -> Result<(), String> {
+    let folder = open_folder(sync_folder)?;
+    let config = load_config(&folder)?;
+    let dir = crate::paths::resolve_cache_dir(cache_dir, folder.root())?;
+    let mut cache = LocalCache::open(&folder, &dir).map_err(|err| err.to_string())?;
+    reconcile_cache(&mut cache, &folder, &config.config)?;
+    let report: GcReport = cache
+        .run_gc(&folder, &config.config)
+        .map_err(|err| err.to_string())?;
+    println!("GC ({})", folder.root().display());
+    println!("  Clips removed: {}", report.clips_removed);
+    println!("  Sidecars removed: {}", report.sidecars_removed);
+    println!("  Thumbnails removed: {}", report.thumbnails_removed);
+    println!(
+        "  Empty date dirs removed: {}",
+        report.empty_date_dirs_removed
+    );
     Ok(())
 }
 

@@ -34,7 +34,7 @@ pub use error::FoldclipError;
 pub use event::{CoreEvent, CoreEventListener};
 pub use image_meta::{inspect_image, inspect_image_file, ImageFormat, ImageMetadata};
 pub use local_cache::{
-    HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning, ReconcileWarningKind,
+    GcReport, HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning, ReconcileWarningKind,
     SearchOptions, SearchResults, SearchScope, CURRENT_CACHE_SCHEMA, INDEX_DB_FILE_NAME,
     LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES,
 };
@@ -59,4 +59,4 @@ pub use sync_folder::{
     atomic_write, default_sync_folder_path, is_syncthing_conflict, resolve_sync_folder_path,
     should_ignore_path, SyncFolder, DEFAULT_SYNC_FOLDER_GITIGNORE, SYNC_FOLDER_ENV_VAR,
 };
-pub use watcher::{FileWatcher, WATCH_DEBOUNCE};
+pub use watcher::{FileWatcher, GC_ADDED_HISTORY_THRESHOLD, GC_INITIAL_DELAY, WATCH_DEBOUNCE};

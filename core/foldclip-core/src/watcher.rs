@@ -15,7 +15,8 @@ use crate::clip::to_posix_relative_path;
 use crate::config::{ConfigWarning, SyncConfig};
 use crate::error::FoldclipError;
 use crate::event::{CoreEvent, CoreEventListener};
-use crate::local_cache::{LocalCache, ReconcileReport, ReconcileWarningKind};
+use crate::local_cache::{GcReport, LocalCache, ReconcileReport, ReconcileWarningKind};
+
 use crate::self_write_guard::SelfWriteGuard;
 use crate::sync_folder::{
     is_syncthing_conflict, should_ignore_path, SyncFolder, CONFIG_FILE_NAME, HISTORY_DIR_NAME,
@@ -24,6 +25,12 @@ use crate::sync_folder::{
 
 /// Sliding-window debounce interval used to batch bursts of filesystem events.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Delay after the first Reconcile before the startup garbage collection pass runs.
+pub const GC_INITIAL_DELAY: Duration = Duration::from_secs(15);
+
+/// Cumulative number of newly added History Clips that triggers one garbage collection pass.
+pub const GC_ADDED_HISTORY_THRESHOLD: usize = 20;
 
 enum WorkerMessage {
     Event(Result<Event, notify::Error>),
@@ -39,6 +46,7 @@ pub struct FileWatcher {
     folder: SyncFolder,
     cache: Arc<Mutex<LocalCache>>,
     guard: SelfWriteGuard,
+    listener: Arc<dyn CoreEventListener>,
     stop_tx: Option<Sender<WorkerMessage>>,
     join_handle: Option<JoinHandle<()>>,
 }
@@ -52,10 +60,11 @@ impl FileWatcher {
     /// # Errors
     ///
     /// Returns [`FoldclipError::Io`] if the platform watcher cannot be created, registered for
-    /// recursive watching, or if the background thread cannot be spawned.
+    /// recursive watching, or if the background thread cannot be spawned. Returns configuration
+    /// or `Local Cache` errors if the initial `Reconcile` fails.
     pub fn start(
         folder: SyncFolder,
-        cache: LocalCache,
+        mut cache: LocalCache,
         listener: Arc<dyn CoreEventListener>,
     ) -> Result<Self, FoldclipError> {
         let initial_config = SyncConfig::load_from_folder(folder.root())?;
@@ -76,6 +85,7 @@ impl FileWatcher {
         watcher
             .watch(&watch_root, RecursiveMode::Recursive)
             .map_err(notify_error)?;
+        let initial_report = cache.reconcile(&folder, &initial_config.config)?;
 
         let folder_for_worker = folder.clone();
         let cache = Arc::new(Mutex::new(cache));
@@ -90,17 +100,22 @@ impl FileWatcher {
             listener: listener_for_worker,
             roots,
             config: initial_config.config,
+            first_reconcile_done: true,
+            gc_deadline: Some(Instant::now() + GC_INITIAL_DELAY),
+            history_added_since_gc: 0,
         };
         let join_handle = std::thread::Builder::new()
             .name("foldclip-file-watcher".to_owned())
             .spawn(move || context.run(rx, watcher))?;
 
+        emit_zone_changes(listener.as_ref(), &initial_report);
         emit_config_warnings(listener.as_ref(), &initial_warnings);
 
         Ok(Self {
             folder,
             cache,
             guard,
+            listener,
             stop_tx: Some(tx),
             join_handle: Some(join_handle),
         })
@@ -130,6 +145,30 @@ impl FileWatcher {
     pub fn record_self_write(&self, relative_path: &str) -> Result<String, FoldclipError> {
         self.guard.record_file(&self.folder, relative_path)
     }
+
+    /// Manually triggers `History Clip` garbage collection against the watcher's `Sync Folder`
+    /// using its current effective configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::Io`] or [`FoldclipError::LocalCache`] if the configuration
+    /// cannot be loaded or garbage collection fails, or [`FoldclipError::InvalidConfig`] when
+    /// the configuration is invalid.
+    pub fn run_gc(&self) -> Result<GcReport, FoldclipError> {
+        let loaded = SyncConfig::load_from_folder(self.folder.root())?;
+        let report = {
+            let mut cache_guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            cache_guard.run_gc(&self.folder, &loaded.config)?
+        };
+        if report.clips_removed > 0 {
+            self.listener.on_event(CoreEvent::HistoryChanged {
+                added: 0,
+                updated: 0,
+                removed: report.clips_removed,
+            });
+        }
+        Ok(report)
+    }
 }
 
 impl Drop for FileWatcher {
@@ -150,6 +189,9 @@ struct WorkerContext {
     listener: Arc<dyn CoreEventListener>,
     roots: Vec<PathBuf>,
     config: SyncConfig,
+    first_reconcile_done: bool,
+    gc_deadline: Option<Instant>,
+    history_added_since_gc: usize,
 }
 
 impl WorkerContext {
@@ -159,21 +201,38 @@ impl WorkerContext {
         let mut deadline: Option<Instant> = None;
 
         loop {
-            let message = match deadline {
+            let now = Instant::now();
+            if deadline.is_some_and(|flush_at| flush_at <= now) {
+                let batch = std::mem::take(&mut pending);
+                deadline = None;
+                if let Some(report) = self.flush_batch(&batch) {
+                    self.after_reconcile(&report);
+                }
+                continue;
+            }
+            if self.gc_deadline.is_some_and(|gc_at| gc_at <= now) {
+                self.gc_deadline = None;
+                self.history_added_since_gc = 0;
+                self.run_gc_and_emit();
+                continue;
+            }
+
+            let next_deadline = match (deadline, self.gc_deadline) {
+                (Some(flush_at), Some(gc_at)) => Some(flush_at.min(gc_at)),
+                (Some(flush_at), None) => Some(flush_at),
+                (None, Some(gc_at)) => Some(gc_at),
+                (None, None) => None,
+            };
+            let message = match next_deadline {
                 None => match rx.recv() {
                     Ok(message) => message,
                     Err(_) => break,
                 },
-                Some(flush_at) => {
-                    let timeout = flush_at.saturating_duration_since(Instant::now());
+                Some(at) => {
+                    let timeout = at.saturating_duration_since(Instant::now());
                     match rx.recv_timeout(timeout) {
                         Ok(message) => message,
-                        Err(RecvTimeoutError::Timeout) => {
-                            self.flush_batch(&pending);
-                            pending.clear();
-                            deadline = None;
-                            continue;
-                        }
+                        Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -204,7 +263,39 @@ impl WorkerContext {
         }
     }
 
-    fn flush_batch(&mut self, pending: &BTreeSet<PathBuf>) {
+    fn after_reconcile(&mut self, report: &ReconcileReport) {
+        if !self.first_reconcile_done {
+            self.first_reconcile_done = true;
+            if self.gc_deadline.is_none() {
+                self.gc_deadline = Some(Instant::now() + GC_INITIAL_DELAY);
+            }
+        }
+        self.history_added_since_gc = self
+            .history_added_since_gc
+            .saturating_add(report.history_added);
+        if self.history_added_since_gc >= GC_ADDED_HISTORY_THRESHOLD {
+            self.history_added_since_gc %= GC_ADDED_HISTORY_THRESHOLD;
+            self.run_gc_and_emit();
+        }
+    }
+
+    fn run_gc_and_emit(&mut self) {
+        let gc_result = {
+            let mut cache_guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            cache_guard.run_gc(&self.folder, &self.config)
+        };
+        if let Ok(report) = gc_result {
+            if report.clips_removed > 0 {
+                self.listener.on_event(CoreEvent::HistoryChanged {
+                    added: 0,
+                    updated: 0,
+                    removed: report.clips_removed,
+                });
+            }
+        }
+    }
+
+    fn flush_batch(&mut self, pending: &BTreeSet<PathBuf>) -> Option<ReconcileReport> {
         let mut storage_changed = false;
         let mut config_changed = false;
         let mut conflicts: BTreeMap<String, String> = BTreeMap::new();
@@ -236,24 +327,26 @@ impl WorkerContext {
         }
 
         if !storage_changed {
-            return;
+            return None;
         }
 
         let reconcile_result = {
             let mut cache_guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             cache_guard.reconcile(&self.folder, &self.config)
         };
+        let mut reconcile_report = None;
         if let Ok(report) = reconcile_result {
             emit_zone_changes(self.listener.as_ref(), &report);
-            for warning in report.warnings {
+            for warning in &report.warnings {
                 if warning.kind == ReconcileWarningKind::ConflictSnippet
                     && pending_touches(&pending_rel_paths, &warning.relative_path)
                 {
                     conflicts
-                        .entry(warning.relative_path)
-                        .or_insert(warning.message);
+                        .entry(warning.relative_path.clone())
+                        .or_insert_with(|| warning.message.clone());
                 }
             }
+            reconcile_report = Some(report);
         }
 
         for (relative_path, message) in conflicts {
@@ -262,6 +355,7 @@ impl WorkerContext {
                 message,
             });
         }
+        reconcile_report
     }
 }
 

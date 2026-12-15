@@ -23,7 +23,8 @@
 | `image_meta.rs` / `model.rs` | 图片格式魔数与尺寸校验、领域数据模型 | `inspect_image`, `ClipSummary`, `Snippet` |
 | `local_cache/` | 本机 SQLite 缓存：schema、磁盘 stat 快照、增量 Reconcile、FTS5 查询 | `LocalCache::open`, `LocalCache::reconcile` |
 | `local_cache/reconcile.rs` | 将磁盘快照与 `tracked_files` 对比，在单个事务内增量更新缓存并产出报告 | `LocalCache::reconcile`, `ReconcileReport` |
-| `watcher.rs` | `notify` 文件监听、300 ms 防抖、批处理 Reconcile、事件分发 | `FileWatcher::start`, `record_self_write` |
+| `local_cache/gc.rs` | 清理严格限定在 `history/` 内的历史 Clip、孤立 Sidecar 与空日期目录（含本地缓存行与缩略图） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
+| `watcher.rs` | `notify` 文件监听、300 ms 防抖、批处理 Reconcile、事件分发与 GC 调度 | `FileWatcher::start`, `FileWatcher::run_gc`, `record_self_write` |
 | `self_write_guard.rs` | 引擎自写路径的 BLAKE3 哈希 + TTL 抑制缓存 | `SelfWriteGuard`, `SELF_WRITE_TTL` |
 | `event.rs` / `error.rs` | 状态变更事件与监听器接口、统一错误枚举 | `CoreEvent`, `CoreEventListener`, `FoldclipError` |
 
@@ -31,8 +32,9 @@
 
 1. **主动写入**：调用 `clip` / `snippet` / `config` 的写入 API → `atomic_write` 落盘 → 更新 `LocalCache` → 通过 `FileWatcher::record_self_write` 登记自写，避免监听回环。
 2. **外部变更**：`FileWatcher` 捕获文件系统事件 → 300 ms 滑动窗口合并 → 单次 `LocalCache::reconcile` → 通过 `CoreEventListener` 发出 `CoreEvent`。
-3. **读取与搜索**：列表查询只读 `LocalCache` 的轻量摘要；完整文本、图片与 Snippet 正文按需惰性加载。
-4. **客户端边界**：原生 UI 只通过 FFI/Core API 与事件流交互，不直接扫描或解析 Sync Folder。
+3. **自动清理**：首次 Reconcile 完成后延迟 15 秒、累计新增 20 条 History Clip 时或手动调用 `FileWatcher::run_gc` / CLI `gc` 触发 `LocalCache::run_gc`，只清理 `history/`。
+4. **读取与搜索**：列表查询只读 `LocalCache` 的轻量摘要；完整文本、图片与 Snippet 正文按需惰性加载。
+5. **客户端边界**：原生 UI 只通过 FFI/Core API 与事件流交互，不直接扫描或解析 Sync Folder。
 
 ## 改代码前先确认
 
