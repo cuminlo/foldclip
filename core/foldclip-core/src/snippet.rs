@@ -595,7 +595,10 @@ pub fn create_snippet_group(
         id: rel_to_sync_folder,
         name: trimmed_name.to_owned(),
         dir_name: dir_segment,
-        order: request.order.or(default_order).unwrap_or(DEFAULT_SORT_ORDER),
+        order: request
+            .order
+            .or(default_order)
+            .unwrap_or(DEFAULT_SORT_ORDER),
         enabled: request.enabled,
         snippet_count: 0,
     })
@@ -1062,9 +1065,7 @@ fn scan_directory(
     let should_emit_group = if is_root {
         snippet_count > 0
     } else {
-        snippet_count > 0
-            || folder_meta.is_some()
-            || (is_top_level_subdir && child_dirs.is_empty())
+        snippet_count > 0 || folder_meta.is_some() || (is_top_level_subdir && child_dirs.is_empty())
     };
 
     if should_emit_group {
@@ -1079,13 +1080,7 @@ fn scan_directory(
     }
 
     for child_dir in child_dirs {
-        scan_directory(
-            snippets_root,
-            &child_dir,
-            effective_enabled,
-            mode,
-            catalog,
-        )?;
+        scan_directory(snippets_root, &child_dir, effective_enabled, mode, catalog)?;
     }
 
     Ok(())
@@ -1276,16 +1271,19 @@ fn read_bounded_utf8_file(
         });
     }
     let mut content = String::new();
-    let bytes_read = file.take(max_bytes + 1).read_to_string(&mut content).map_err(|err| {
-        if err.kind() == io::ErrorKind::InvalidData {
-            FoldclipError::InvalidUtf8 {
-                path: path.to_path_buf(),
-                source: err,
+    let bytes_read = file
+        .take(max_bytes + 1)
+        .read_to_string(&mut content)
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::InvalidData {
+                FoldclipError::InvalidUtf8 {
+                    path: path.to_path_buf(),
+                    source: err,
+                }
+            } else {
+                FoldclipError::Io(err)
             }
-        } else {
-            FoldclipError::Io(err)
-        }
-    })?;
+        })?;
     if (bytes_read as u64) > max_bytes {
         return Err(FoldclipError::PayloadTooLarge {
             kind,
