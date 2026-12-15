@@ -145,6 +145,7 @@ jobs:
 
   macos-build:
     name: macOS Build & Test
+    # Pin to macos-15 (arm64) so rolling `macos-latest` pool capacity issues do not stall CI; deployment target remains 14.0.
     runs-on: macos-15
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
