@@ -15,6 +15,7 @@ use crate::clip::{
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::image_meta::{inspect_image_file, ImageFormat};
+use crate::local_cache::{LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES};
 use crate::model::{ClipKind, ClipZone};
 use crate::sidecar::{is_sidecar_path, read_sidecar, sidecar_path_for};
 use crate::sync_folder::{
@@ -26,11 +27,12 @@ use crate::sync_folder::{
 /// enough context for summary previews.
 const MAX_PREVIEW_BYTES: usize = 512;
 
-/// Byte threshold above which text payloads are truncated before FTS5 indexing.
-pub(crate) const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
-
-/// Maximum UTF-8 bytes indexed in `Local Cache` when a text payload exceeds 2 MiB.
-pub(crate) const MAX_LARGE_TEXT_INDEX_BYTES: usize = 64 * 1024;
+/// Controls how `inspect_text_file` collects FTS5 index text during streaming read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextIndexCollection {
+    Skip,
+    CollectBounded,
+}
 
 /// Parsed `Clip` metadata together with bounded UTF-8 text ready for FTS5 indexing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +142,14 @@ pub fn inspect_clip_file(
     config: &SyncConfig,
     relative_path: &Path,
 ) -> Result<ParsedClip, FoldclipError> {
-    inspect_clip_file_inner(folder, config, relative_path, None, false).map(|data| data.parsed)
+    inspect_clip_file_inner(
+        folder,
+        config,
+        relative_path,
+        None,
+        TextIndexCollection::Skip,
+    )
+    .map(|data| data.parsed)
 }
 
 pub(crate) fn inspect_clip_for_index(
@@ -149,7 +158,13 @@ pub(crate) fn inspect_clip_for_index(
     relative_path: &Path,
     warnings: Option<&mut Vec<ClipScanWarning>>,
 ) -> Result<IndexedClipData, FoldclipError> {
-    inspect_clip_file_inner(folder, config, relative_path, warnings, true)
+    inspect_clip_file_inner(
+        folder,
+        config,
+        relative_path,
+        warnings,
+        TextIndexCollection::CollectBounded,
+    )
 }
 
 /// Scans a single storage zone (`history/` or `pinned/`) in read-only mode.
@@ -287,8 +302,13 @@ fn scan_dir_recursive(
             continue;
         }
 
-        match inspect_clip_file_inner(folder, config, &rel_path, Some(&mut result.warnings), false)
-        {
+        match inspect_clip_file_inner(
+            folder,
+            config,
+            &rel_path,
+            Some(&mut result.warnings),
+            TextIndexCollection::Skip,
+        ) {
             Ok(data) => result.clips.push(data.parsed),
             Err(err) => {
                 if let Some(warning) = error_to_scan_warning(&rel_path, &err) {
@@ -322,7 +342,7 @@ fn inspect_clip_file_inner(
     config: &SyncConfig,
     relative_path: &Path,
     warnings: Option<&mut Vec<ClipScanWarning>>,
-    collect_index_text: bool,
+    index_collection: TextIndexCollection,
 ) -> Result<IndexedClipData, FoldclipError> {
     let (zone, normalized_rel) = validate_clip_zone_relative_path(relative_path)?;
     let posix_rel = to_posix_relative_path(&normalized_rel);
@@ -373,14 +393,17 @@ fn inspect_clip_file_inner(
 
     let (hash, preview_text, indexed_text, image_width, image_height) = match kind {
         ClipKind::Text => {
-            let index_limit = if !collect_index_text {
-                Some(0)
-            } else if byte_size > LARGE_TEXT_INDEX_THRESHOLD_BYTES {
-                Some(MAX_LARGE_TEXT_INDEX_BYTES)
-            } else {
-                None
+            let index_mode = match index_collection {
+                TextIndexCollection::Skip => TextIndexMode::Skip,
+                TextIndexCollection::CollectBounded => {
+                    if byte_size > LARGE_TEXT_INDEX_THRESHOLD_BYTES {
+                        TextIndexMode::Bounded(MAX_LARGE_TEXT_INDEX_BYTES)
+                    } else {
+                        TextIndexMode::Full
+                    }
+                }
             };
-            let (hash, preview, indexed) = inspect_text_file(&abs_path, index_limit)?;
+            let (hash, preview, indexed) = inspect_text_file(&abs_path, index_mode)?;
             (hash, preview, indexed, None, None)
         }
         ClipKind::Image => {
@@ -494,9 +517,16 @@ fn inspect_clip_file_inner(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextIndexMode {
+    Skip,
+    Bounded(usize),
+    Full,
+}
+
 fn inspect_text_file(
     path: &Path,
-    index_limit: Option<usize>,
+    index_mode: TextIndexMode,
 ) -> Result<(String, String, String), FoldclipError> {
     let mut file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
@@ -504,13 +534,21 @@ fn inspect_text_file(
     let mut pending_utf8 = Vec::with_capacity(4);
     let mut preview = String::new();
     let mut indexed = String::new();
+    let mut preview_capped = false;
+    let mut indexed_capped = matches!(index_mode, TextIndexMode::Skip);
 
     let mut push_valid = |valid: &str| {
-        append_bounded_utf8(&mut preview, valid, MAX_PREVIEW_BYTES);
-        match index_limit {
-            Some(0) => {}
-            Some(limit) => append_bounded_utf8(&mut indexed, valid, limit),
-            None => indexed.push_str(valid),
+        if !preview_capped {
+            preview_capped = append_bounded_utf8(&mut preview, valid, MAX_PREVIEW_BYTES);
+        }
+        if !indexed_capped {
+            match index_mode {
+                TextIndexMode::Skip => {}
+                TextIndexMode::Bounded(limit) => {
+                    indexed_capped = append_bounded_utf8(&mut indexed, valid, limit);
+                }
+                TextIndexMode::Full => indexed.push_str(valid),
+            }
         }
     };
 
@@ -574,20 +612,29 @@ fn inspect_text_file(
     Ok((hasher.finalize().to_hex().to_string(), preview, indexed))
 }
 
-pub(crate) fn append_bounded_utf8(target: &mut String, text: &str, max_bytes: usize) {
+/// Appends up to `max_bytes` total bytes onto `target` on a UTF-8 char boundary.
+///
+/// Returns `true` once `target` has reached its byte budget (including when the next char cannot
+/// fit without exceeding `max_bytes`), so callers stop appending subsequent chunks instead of
+/// skipping over a multi-byte char and concatenating later ASCII bytes.
+pub(crate) fn append_bounded_utf8(target: &mut String, text: &str, max_bytes: usize) -> bool {
     let remaining = max_bytes.saturating_sub(target.len());
-    if remaining == 0 || text.is_empty() {
-        return;
+    if remaining == 0 {
+        return true;
+    }
+    if text.is_empty() {
+        return false;
     }
     if text.len() <= remaining {
         target.push_str(text);
-        return;
+        return target.len() >= max_bytes;
     }
     let mut end = remaining;
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     target.push_str(&text[..end]);
+    true
 }
 
 fn system_time_to_utc_millis(time: SystemTime) -> Option<i64> {

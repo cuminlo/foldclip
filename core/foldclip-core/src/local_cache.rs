@@ -1,4 +1,5 @@
-//! 本机 SQLite + FTS5 **Local Cache**、单事务增量 **Reconcile**、**Fold Group** 分页及中英文混合搜索。
+//! Device-local SQLite + FTS5 `Local Cache`, single-transaction incremental `Reconcile`,
+//! `Fold Group` pagination, and hybrid CJK/Latin search.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -6,15 +7,14 @@ use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use rusqlite::{params, types::Value as SqlValue, Connection, Transaction};
+use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension, Transaction};
 
 use crate::clip::{
     is_supported_image_extension, is_supported_text_extension, to_posix_relative_path,
+    BYTES_PER_MIB,
 };
 use crate::clip_scan::{
     append_bounded_utf8, inspect_clip_for_index, validate_clip_zone_relative_path, ClipWarningKind,
-    IndexedClipData, LARGE_TEXT_INDEX_THRESHOLD_BYTES as SCAN_THRESHOLD_BYTES,
-    MAX_LARGE_TEXT_INDEX_BYTES as SCAN_MAX_INDEX_BYTES,
 };
 use crate::config::{DisplayConfig, SyncConfig};
 use crate::error::FoldclipError;
@@ -23,32 +23,28 @@ use crate::model::{
 };
 use crate::sidecar::{is_sidecar_path, sidecar_path_for};
 use crate::snippet::{
-    is_supported_snippet_extension, scan_snippets, SnippetWarningKind, FOLDER_META_FILE_NAME,
+    is_folder_meta_conflict, is_supported_snippet_extension, scan_snippets, SnippetWarningKind,
+    FOLDER_META_FILE_NAME,
 };
 use crate::sync_folder::{
     is_syncthing_conflict, should_ignore_path, SyncFolder, HISTORY_DIR_NAME, PINNED_DIR_NAME,
     SNIPPETS_DIR_NAME,
 };
 
-/// SQLite index database filename stored inside the `Local Cache` directory.
+/// SQLite index file name stored inside the `Local Cache` directory.
 pub const INDEX_DB_FILE_NAME: &str = "index.db";
 
 /// Current `Local Cache` SQLite schema version (`PRAGMA user_version`).
 pub const CURRENT_CACHE_SCHEMA: i32 = 1;
 
 /// Text size threshold (2 MiB) above which FTS5 indexing truncates to [`MAX_LARGE_TEXT_INDEX_BYTES`].
-pub const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = SCAN_THRESHOLD_BYTES;
+pub const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Maximum UTF-8 bytes indexed in `Local Cache` for payloads exceeding 2 MiB (64 KiB).
-pub const MAX_LARGE_TEXT_INDEX_BYTES: usize = SCAN_MAX_INDEX_BYTES;
+pub const MAX_LARGE_TEXT_INDEX_BYTES: usize = 64 * 1024;
 
 const DEFAULT_SEARCH_LIMIT: usize = 50;
 const MINIMUM_TRIGRAM_TERM_CHARS: usize = 3;
-
-const ENTRY_KIND_CLIP: &str = "clip";
-const ENTRY_KIND_SIDECAR: &str = "sidecar";
-const ENTRY_KIND_SNIPPET: &str = "snippet";
-const ENTRY_KIND_FOLDER_META: &str = "folder_meta";
 
 /// Classification for non-fatal warnings emitted during `Reconcile`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -182,15 +178,48 @@ pub struct LocalCache {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Clip,
+    Sidecar,
+    Snippet,
+    GroupMeta,
+}
+
+impl EntryKind {
+    fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Clip => "clip",
+            Self::Sidecar => "sidecar",
+            Self::Snippet => "snippet",
+            Self::GroupMeta => "group_meta",
+        }
+    }
+
+    fn from_db_str(raw: &str) -> rusqlite::Result<Self> {
+        match raw {
+            "clip" => Ok(Self::Clip),
+            "sidecar" => Ok(Self::Sidecar),
+            "snippet" => Ok(Self::Snippet),
+            "group_meta" => Ok(Self::GroupMeta),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Text,
+                format!("unknown tracked entry kind '{other}'").into(),
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileStat {
     byte_size: u64,
     mtime_sec: i64,
     mtime_nanos: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TrackedEntry {
-    entry_kind: String,
+    entry_kind: EntryKind,
     stat: FileStat,
 }
 
@@ -199,13 +228,37 @@ struct DiskSnapshot {
     clips: HashMap<String, FileStat>,
     sidecars: HashMap<String, FileStat>,
     snippets: HashMap<String, FileStat>,
-    folder_metas: HashMap<String, FileStat>,
+    group_metas: HashMap<String, FileStat>,
 }
 
 #[derive(Debug, Clone)]
 struct SnippetIndexEntry {
     summary: SnippetSummary,
     indexed_body: String,
+}
+
+#[derive(Debug, Default)]
+struct ParsedQuery<'a> {
+    long_terms: Vec<&'a str>,
+    short_terms: Vec<&'a str>,
+}
+
+impl<'a> ParsedQuery<'a> {
+    fn parse(query: &'a str) -> Self {
+        let mut parsed = Self::default();
+        for term in query.split_whitespace() {
+            if term.chars().count() >= MINIMUM_TRIGRAM_TERM_CHARS {
+                parsed.long_terms.push(term);
+            } else {
+                parsed.short_terms.push(term);
+            }
+        }
+        parsed
+    }
+
+    fn is_empty(&self) -> bool {
+        self.long_terms.is_empty() && self.short_terms.is_empty()
+    }
 }
 
 impl LocalCache {
@@ -215,8 +268,9 @@ impl LocalCache {
     /// # Errors
     ///
     /// Returns [`FoldclipError::InvalidPath`] if `cache_dir` is empty, points to a non-directory
-    /// file, or is equal to / nested inside `sync_folder`; [`FoldclipError::Io`] on directory
-    /// creation failure; or [`FoldclipError::LocalCache`] on SQLite initialization failure.
+    /// file (including symlinks to non-directories or broken symlinks), or is equal to / nested
+    /// inside `sync_folder`; [`FoldclipError::Io`] on directory creation failure; or
+    /// [`FoldclipError::LocalCache`] on SQLite initialization failure.
     pub fn open(
         sync_folder: &SyncFolder,
         cache_dir: impl AsRef<Path>,
@@ -227,11 +281,24 @@ impl LocalCache {
                 "local cache directory path cannot be empty".to_owned(),
             ));
         }
-        if cache_path.exists() && !cache_path.is_dir() {
-            return Err(FoldclipError::InvalidPath(format!(
-                "local cache path is not a directory: {}",
-                cache_path.display()
-            )));
+        match fs::symlink_metadata(cache_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    if !cache_path.is_dir() {
+                        return Err(FoldclipError::InvalidPath(format!(
+                            "local cache path is not a directory: {}",
+                            cache_path.display()
+                        )));
+                    }
+                } else if !meta.is_dir() {
+                    return Err(FoldclipError::InvalidPath(format!(
+                        "local cache path is not a directory: {}",
+                        cache_path.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(FoldclipError::Io(err)),
         }
 
         let normalized_sync = normalize_path_for_containment(sync_folder.root())?;
@@ -295,8 +362,9 @@ impl LocalCache {
     /// SQLite transaction.
     ///
     /// Performs a fast `stat`-only traversal first (filtering strictly on paths relative to
-    /// `folder.root()`), skips unchanged files, streams new/modified files (truncating > 2 MiB text
-    /// FTS payloads to 64 KiB), and removes deleted entries.
+    /// `folder.root()`), skips unchanged files, streams new/modified clips one at a time inside
+    /// the transaction (truncating > 2 MiB text FTS payloads to 64 KiB) to stay within the memory
+    /// budget, and removes deleted entries.
     ///
     /// # Errors
     ///
@@ -312,11 +380,18 @@ impl LocalCache {
 
         let mut report = ReconcileReport::default();
 
-        // Determine clip diff by comparing each clip file stat and its paired sidecar stat.
-        let mut clips_to_upsert: Vec<IndexedClipData> = Vec::new();
+        // Phase 1: Classify clips purely from stat + paired sidecar stat (no file reads).
+        struct PendingClip {
+            rel_path: String,
+            disk_stat: FileStat,
+            sidecar_rel: Option<String>,
+            sidecar_stat: Option<FileStat>,
+            is_existing: bool,
+        }
+
+        let mut pending_clips: Vec<PendingClip> = Vec::new();
         let mut clips_to_remove: Vec<String> = Vec::new();
-        let mut new_clip_count = 0usize;
-        let mut updated_clip_count = 0usize;
+        let mut next_tracked: HashMap<String, TrackedEntry> = HashMap::new();
 
         for (rel_path, disk_stat) in &snapshot.clips {
             let sidecar_rel = sidecar_path_for(Path::new(rel_path))
@@ -325,48 +400,140 @@ impl LocalCache {
             let tracked_clip = tracked.get(rel_path);
             let sidecar_disk = sidecar_rel
                 .as_deref()
-                .and_then(|rel| snapshot.sidecars.get(rel));
+                .and_then(|rel| snapshot.sidecars.get(rel))
+                .copied();
             let sidecar_tracked = sidecar_rel.as_deref().and_then(|rel| tracked.get(rel));
 
             let clip_unchanged = tracked_clip.is_some_and(|entry| {
-                entry.entry_kind == ENTRY_KIND_CLIP && entry.stat == *disk_stat
+                entry.entry_kind == EntryKind::Clip && entry.stat == *disk_stat
             });
             let sidecar_unchanged = match (sidecar_disk, sidecar_tracked) {
                 (None, None) => true,
-                (Some(d), Some(t)) => t.entry_kind == ENTRY_KIND_SIDECAR && t.stat == *d,
+                (Some(d), Some(t)) => t.entry_kind == EntryKind::Sidecar && t.stat == d,
                 _ => false,
             };
 
             if clip_unchanged && sidecar_unchanged {
                 report.clips_unchanged += 1;
-                continue;
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::Clip,
+                        stat: *disk_stat,
+                    },
+                );
+                if let (Some(sc_rel), Some(sc_stat)) = (sidecar_rel, sidecar_disk) {
+                    next_tracked.insert(
+                        sc_rel,
+                        TrackedEntry {
+                            entry_kind: EntryKind::Sidecar,
+                            stat: sc_stat,
+                        },
+                    );
+                }
+            } else {
+                pending_clips.push(PendingClip {
+                    rel_path: rel_path.clone(),
+                    disk_stat: *disk_stat,
+                    sidecar_rel,
+                    sidecar_stat: sidecar_disk,
+                    is_existing: tracked_clip.is_some(),
+                });
             }
+        }
 
-            let is_existing = tracked_clip.is_some();
+        for (rel_path, entry) in &tracked {
+            if entry.entry_kind == EntryKind::Clip && !snapshot.clips.contains_key(rel_path) {
+                clips_to_remove.push(rel_path.clone());
+            }
+        }
+
+        // Phase 2: Check whether any snippet or group metadata file (including conflict copies) changed.
+        let snippets_dirty =
+            has_entry_kind_changes(&tracked, &snapshot.snippets, EntryKind::Snippet)
+                || has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
+
+        let group_meta_changed =
+            has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
+
+        if !snippets_dirty {
+            report.snippets_unchanged = snapshot.snippets.len();
+            for (rel_path, stat) in &snapshot.snippets {
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::Snippet,
+                        stat: *stat,
+                    },
+                );
+            }
+            for (rel_path, stat) in &snapshot.group_metas {
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::GroupMeta,
+                        stat: *stat,
+                    },
+                );
+            }
+        }
+
+        if pending_clips.is_empty() && clips_to_remove.is_empty() && !snippets_dirty {
+            return Ok(report);
+        }
+
+        // Phase 3: Execute all reads and mutations inside one SQLite transaction, streaming one
+        // clip at a time so at most a single clip payload resides in memory concurrently.
+        let tx = self.conn.transaction().map_err(sqlite_err)?;
+
+        for rel in &clips_to_remove {
+            delete_clip_row(&tx, rel)?;
+            report.clips_removed += 1;
+        }
+
+        for item in pending_clips {
             let mut clip_warnings = Vec::new();
             match inspect_clip_for_index(
                 folder,
                 config,
-                Path::new(rel_path),
+                Path::new(&item.rel_path),
                 Some(&mut clip_warnings),
             ) {
                 Ok(indexed) => {
-                    clips_to_upsert.push(indexed);
-                    if is_existing {
-                        updated_clip_count += 1;
+                    upsert_clip_row(&tx, &indexed)?;
+                    if item.is_existing {
+                        report.clips_updated += 1;
                     } else {
-                        new_clip_count += 1;
+                        report.clips_added += 1;
+                    }
+                    next_tracked.insert(
+                        item.rel_path,
+                        TrackedEntry {
+                            entry_kind: EntryKind::Clip,
+                            stat: item.disk_stat,
+                        },
+                    );
+                    if let (Some(sc_rel), Some(sc_stat)) = (item.sidecar_rel, item.sidecar_stat) {
+                        next_tracked.insert(
+                            sc_rel,
+                            TrackedEntry {
+                                entry_kind: EntryKind::Sidecar,
+                                stat: sc_stat,
+                            },
+                        );
                     }
                 }
                 Err(err) => {
-                    if let Some(warning) = clip_error_to_warning(rel_path, &err) {
+                    if let Some(warning) = clip_error_to_warning(&item.rel_path, &err) {
                         report.warnings.push(warning);
                     }
-                    if is_existing {
-                        clips_to_remove.push(rel_path.clone());
+                    if item.is_existing {
+                        delete_clip_row(&tx, &item.rel_path)?;
+                        report.clips_removed += 1;
                     }
                 }
             }
+
             for warning in clip_warnings {
                 report.warnings.push(ReconcileWarning {
                     relative_path: warning.relative_path,
@@ -375,19 +542,6 @@ impl LocalCache {
                 });
             }
         }
-
-        for (rel_path, entry) in &tracked {
-            if entry.entry_kind == ENTRY_KIND_CLIP && !snapshot.clips.contains_key(rel_path) {
-                clips_to_remove.push(rel_path.clone());
-            }
-        }
-
-        // Determine if any snippet file or _folder.toml changed.
-        let snippets_dirty = has_snippet_changes(&tracked, &snapshot);
-        let mut parsed_snippet_groups: Option<Vec<SnippetGroup>> = None;
-        let mut parsed_snippets: Option<Vec<SnippetIndexEntry>> = None;
-        let mut removed_snippet_paths: Vec<String> = Vec::new();
-        let mut upserted_snippets: Vec<SnippetIndexEntry> = Vec::new();
 
         if snippets_dirty {
             let catalog = scan_snippets(folder)?;
@@ -401,14 +555,25 @@ impl LocalCache {
 
             let mut old_snippet_paths: HashSet<String> = tracked
                 .iter()
-                .filter(|(_, entry)| entry.entry_kind == ENTRY_KIND_SNIPPET)
+                .filter(|(_, entry)| entry.entry_kind == EntryKind::Snippet)
                 .map(|(path, _)| path.clone())
                 .collect();
 
             let mut entries = Vec::with_capacity(catalog.snippets.len());
+            let mut upserted_snippets = Vec::new();
             for snippet in catalog.snippets {
                 let rel = snippet.summary.relative_path.clone();
                 let existed = old_snippet_paths.remove(&rel);
+                if let Some(stat) = snapshot.snippets.get(&rel) {
+                    next_tracked.insert(
+                        rel.clone(),
+                        TrackedEntry {
+                            entry_kind: EntryKind::Snippet,
+                            stat: *stat,
+                        },
+                    );
+                }
+
                 let indexed_body = truncate_for_index(&snippet.body);
                 let entry = SnippetIndexEntry {
                     summary: snippet.summary,
@@ -423,7 +588,7 @@ impl LocalCache {
                         .get(&rel)
                         .zip(snapshot.snippets.get(&rel))
                         .is_some_and(|(t, d)| t.stat == *d);
-                    let meta_changed = has_ancestor_folder_meta_changed(&rel, &tracked, &snapshot);
+                    let meta_changed = has_ancestor_group_meta_changed(&rel, &tracked, &snapshot);
                     if file_unchanged && !meta_changed {
                         report.snippets_unchanged += 1;
                     } else {
@@ -434,53 +599,29 @@ impl LocalCache {
                 entries.push(entry);
             }
 
-            removed_snippet_paths = old_snippet_paths.into_iter().collect();
+            for (rel_path, stat) in &snapshot.group_metas {
+                next_tracked.insert(
+                    rel_path.clone(),
+                    TrackedEntry {
+                        entry_kind: EntryKind::GroupMeta,
+                        stat: *stat,
+                    },
+                );
+            }
+
+            let mut removed_snippet_paths: Vec<String> = old_snippet_paths.into_iter().collect();
             removed_snippet_paths.sort();
             report.snippets_removed = removed_snippet_paths.len();
-            parsed_snippet_groups = Some(catalog.groups);
-            parsed_snippets = Some(entries);
-        } else {
-            report.snippets_unchanged = snapshot.snippets.len();
-        }
 
-        let sidecar_changed = has_kind_changes(&tracked, &snapshot.sidecars, ENTRY_KIND_SIDECAR);
-        let folder_meta_changed =
-            has_kind_changes(&tracked, &snapshot.folder_metas, ENTRY_KIND_FOLDER_META);
-
-        let needs_write = !clips_to_upsert.is_empty()
-            || !clips_to_remove.is_empty()
-            || snippets_dirty
-            || sidecar_changed
-            || folder_meta_changed;
-
-        report.clips_added = new_clip_count;
-        report.clips_updated = updated_clip_count;
-        report.clips_removed = clips_to_remove.len();
-
-        if !needs_write {
-            return Ok(report);
-        }
-
-        let tx = self.conn.transaction().map_err(sqlite_err)?;
-
-        if !clips_to_remove.is_empty() || !clips_to_upsert.is_empty() {
-            apply_clip_changes(&tx, &clips_to_remove, &clips_to_upsert)?;
-        }
-
-        if let Some(groups) = &parsed_snippet_groups {
-            apply_snippet_group_changes(&tx, groups)?;
-            if let Some(all_snippets) = &parsed_snippets {
-                // If _folder.toml changed anywhere, group_name / enabled may have changed for
-                // existing snippets whose own .md file didn't change; sync metadata + FTS safely.
-                if folder_meta_changed {
-                    replace_all_snippets(&tx, all_snippets)?;
-                } else {
-                    apply_snippet_changes(&tx, &removed_snippet_paths, &upserted_snippets)?;
-                }
+            apply_snippet_group_changes(&tx, &catalog.groups)?;
+            if group_meta_changed {
+                replace_all_snippets(&tx, &entries)?;
+            } else {
+                apply_snippet_changes(&tx, &removed_snippet_paths, &upserted_snippets)?;
             }
         }
 
-        sync_tracked_files(&tx, &tracked, &snapshot)?;
+        sync_tracked_files(&tx, &tracked, &next_tracked)?;
         tx.commit().map_err(sqlite_err)?;
 
         Ok(report)
@@ -578,17 +719,20 @@ impl LocalCache {
         self.query_zone_clips(ClipZone::History, Some(group_size), offset)
     }
 
-    /// Lazily loads the full UTF-8 text payload of a `Clip` directly from `Sync Folder` on demand.
+    /// Lazily loads the full UTF-8 text payload of a `Clip` directly from `Sync Folder` on demand,
+    /// enforcing `config.history.max_text_size_mb` to respect the memory budget.
     ///
     /// # Errors
     ///
     /// Returns [`FoldclipError::InvalidPath`] if `relative_path` is not a valid `history/` or
-    /// `pinned/` path, [`FoldclipError::NotFound`] if the file does not exist,
+    /// `pinned/` text path, [`FoldclipError::NotFound`] if the file does not exist,
+    /// [`FoldclipError::PayloadTooLarge`] if the file exceeds `max_text_size_mb`,
     /// [`FoldclipError::InvalidUtf8`] if the file contains invalid UTF-8, or [`FoldclipError::Io`]
     /// on filesystem read errors.
     pub fn load_clip_text(
         &self,
         folder: &SyncFolder,
+        config: &SyncConfig,
         relative_path: &str,
     ) -> Result<String, FoldclipError> {
         let (_zone, normalized_rel) = validate_clip_zone_relative_path(Path::new(relative_path))?;
@@ -618,7 +762,17 @@ impl LocalCache {
             )));
         }
 
-        let capacity = usize::try_from(metadata.len()).unwrap_or(0);
+        let byte_size = metadata.len();
+        let max_bytes = u64::from(config.history.max_text_size_mb).saturating_mul(BYTES_PER_MIB);
+        if byte_size > max_bytes {
+            return Err(FoldclipError::PayloadTooLarge {
+                kind: ClipKind::Text,
+                byte_size,
+                max_bytes,
+            });
+        }
+
+        let capacity = usize::try_from(byte_size).unwrap_or(0);
         let mut file = File::open(&abs_path)?;
         let mut bytes = Vec::with_capacity(capacity);
         file.read_to_end(&mut bytes)?;
@@ -640,19 +794,9 @@ impl LocalCache {
         query: &str,
         options: SearchOptions,
     ) -> Result<SearchResults, FoldclipError> {
-        let terms: Vec<&str> = query.split_whitespace().collect();
-        if terms.is_empty() || options.limit == 0 {
+        let parsed = ParsedQuery::parse(query);
+        if parsed.is_empty() || options.limit == 0 {
             return Ok(SearchResults::default());
-        }
-
-        let mut long_terms = Vec::new();
-        let mut short_terms = Vec::new();
-        for term in terms {
-            if term.chars().count() >= MINIMUM_TRIGRAM_TERM_CHARS {
-                long_terms.push(term);
-            } else {
-                short_terms.push(term);
-            }
         }
 
         let mut results = SearchResults::default();
@@ -660,13 +804,13 @@ impl LocalCache {
             options.scope,
             SearchScope::ClipsOnly | SearchScope::ClipsAndSnippets
         ) {
-            results.clips = self.search_clips(&long_terms, &short_terms, options.limit)?;
+            results.clips = self.search_clips(&parsed, options.limit)?;
         }
         if matches!(
             options.scope,
             SearchScope::SnippetsOnly | SearchScope::ClipsAndSnippets
         ) {
-            results.snippets = self.search_snippets(&long_terms, &short_terms, options.limit)?;
+            results.snippets = self.search_snippets(&parsed, options.limit)?;
         }
 
         Ok(results)
@@ -766,13 +910,14 @@ impl LocalCache {
             );
 
             CREATE INDEX idx_clips_zone_created
-                ON clips(zone, created_at_ms DESC, relative_path DESC);
+                ON clips(zone, created_at_ms DESC, relative_path ASC);
 
             CREATE VIRTUAL TABLE clips_fts USING fts5(
-                relative_path UNINDEXED,
                 indexed_text,
                 source_app_name,
                 device,
+                content='clips',
+                content_rowid='rowid',
                 tokenize = 'trigram'
             );
 
@@ -801,10 +946,11 @@ impl LocalCache {
                 ON snippets(enabled, sort_order ASC, relative_path ASC);
 
             CREATE VIRTUAL TABLE snippets_fts USING fts5(
-                relative_path UNINDEXED,
                 title,
                 indexed_body,
                 group_name,
+                content='snippets',
+                content_rowid='rowid',
                 tokenize = 'trigram'
             );
             ",
@@ -826,8 +972,16 @@ impl LocalCache {
         let rows = stmt
             .query_map([], |row| {
                 let rel_path: String = row.get(0)?;
-                let entry_kind: String = row.get(1)?;
+                let entry_kind_raw: String = row.get(1)?;
+                let entry_kind = EntryKind::from_db_str(&entry_kind_raw)?;
                 let byte_size_i64: i64 = row.get(2)?;
+                let byte_size = u64::try_from(byte_size_i64).map_err(|_| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Integer,
+                        format!("negative tracked byte_size: {byte_size_i64}").into(),
+                    )
+                })?;
                 let mtime_sec: i64 = row.get(3)?;
                 let mtime_nanos: i64 = row.get(4)?;
                 Ok((
@@ -835,7 +989,7 @@ impl LocalCache {
                     TrackedEntry {
                         entry_kind,
                         stat: FileStat {
-                            byte_size: u64::try_from(byte_size_i64).unwrap_or(0),
+                            byte_size,
                             mtime_sec,
                             mtime_nanos,
                         },
@@ -874,7 +1028,7 @@ impl LocalCache {
                        image_width, image_height
                 FROM clips
                 WHERE zone = ?1
-                ORDER BY created_at_ms DESC, relative_path DESC
+                ORDER BY created_at_ms DESC, relative_path ASC
                 LIMIT ?2 OFFSET ?3
                 ",
             )
@@ -893,8 +1047,7 @@ impl LocalCache {
 
     fn search_clips(
         &self,
-        long_terms: &[&str],
-        short_terms: &[&str],
+        query: &ParsedQuery<'_>,
         limit: usize,
     ) -> Result<Vec<ClipSummary>, FoldclipError> {
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -907,38 +1060,36 @@ impl LocalCache {
         );
 
         let mut bind_values: Vec<SqlValue> = Vec::new();
-        let has_fts = !long_terms.is_empty();
+        let has_fts = !query.long_terms.is_empty();
         if has_fts {
-            let fts_query = build_fts_match_query(long_terms);
-            bind_values.push(SqlValue::Text(fts_query));
+            bind_values.push(SqlValue::Text(build_fts_match_query(&query.long_terms)));
             sql.push_str(
-                "JOIN clips_fts ON clips_fts.relative_path = c.relative_path \
+                "JOIN clips_fts ON clips_fts.rowid = c.rowid \
                  WHERE clips_fts MATCH ? ",
             );
         } else {
             sql.push_str("WHERE 1 = 1 ");
         }
 
-        for term in short_terms {
-            let pattern = build_like_pattern(term);
-            sql.push_str(
-                "AND (c.indexed_text LIKE ? ESCAPE '\\' \
-                 OR COALESCE(c.source_app_name, '') LIKE ? ESCAPE '\\' \
-                 OR COALESCE(c.device, '') LIKE ? ESCAPE '\\') ",
-            );
-            bind_values.push(SqlValue::Text(pattern.clone()));
-            bind_values.push(SqlValue::Text(pattern.clone()));
-            bind_values.push(SqlValue::Text(pattern));
-        }
+        append_like_any_column_filter(
+            &mut sql,
+            &mut bind_values,
+            &query.short_terms,
+            &[
+                "c.indexed_text",
+                "COALESCE(c.source_app_name, '')",
+                "COALESCE(c.device, '')",
+            ],
+        );
 
         if has_fts {
             sql.push_str(
-                "ORDER BY bm25(clips_fts) ASC, c.created_at_ms DESC, c.relative_path DESC LIMIT ?",
+                "ORDER BY bm25(clips_fts) ASC, c.created_at_ms DESC, c.relative_path ASC LIMIT ?",
             );
         } else {
             sql.push_str(
                 "ORDER BY CASE WHEN c.zone = 'pinned' THEN 0 ELSE 1 END ASC, \
-                 c.created_at_ms DESC, c.relative_path DESC LIMIT ?",
+                 c.created_at_ms DESC, c.relative_path ASC LIMIT ?",
             );
         }
         bind_values.push(SqlValue::Integer(limit_i64));
@@ -957,8 +1108,7 @@ impl LocalCache {
 
     fn search_snippets(
         &self,
-        long_terms: &[&str],
-        short_terms: &[&str],
+        query: &ParsedQuery<'_>,
         limit: usize,
     ) -> Result<Vec<SnippetSummary>, FoldclipError> {
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -970,39 +1120,33 @@ impl LocalCache {
         );
 
         let mut bind_values: Vec<SqlValue> = Vec::new();
-        let has_fts = !long_terms.is_empty();
+        let has_fts = !query.long_terms.is_empty();
         if has_fts {
-            let fts_query = build_fts_match_query(long_terms);
-            bind_values.push(SqlValue::Text(fts_query));
+            bind_values.push(SqlValue::Text(build_fts_match_query(&query.long_terms)));
             sql.push_str(
-                "JOIN snippets_fts ON snippets_fts.relative_path = s.relative_path \
+                "JOIN snippets_fts ON snippets_fts.rowid = s.rowid \
                  WHERE snippets_fts MATCH ? AND s.enabled = 1 ",
             );
         } else {
             sql.push_str("WHERE s.enabled = 1 ");
         }
 
-        for term in short_terms {
-            let pattern = build_like_pattern(term);
-            sql.push_str(
-                "AND (s.title LIKE ? ESCAPE '\\' \
-                 OR s.indexed_body LIKE ? ESCAPE '\\' \
-                 OR s.group_name LIKE ? ESCAPE '\\') ",
-            );
-            bind_values.push(SqlValue::Text(pattern.clone()));
-            bind_values.push(SqlValue::Text(pattern.clone()));
-            bind_values.push(SqlValue::Text(pattern));
-        }
+        append_like_any_column_filter(
+            &mut sql,
+            &mut bind_values,
+            &query.short_terms,
+            &["s.title", "s.indexed_body", "s.group_name"],
+        );
 
         if has_fts {
-            // Boost title column (weight 10.0) and group_name (2.0) over body (1.0).
+            // Boost title (10.0) and group_name (2.0) over body (1.0).
             sql.push_str(
-                "ORDER BY bm25(snippets_fts, 0.0, 10.0, 1.0, 2.0) ASC, \
+                "ORDER BY bm25(snippets_fts, 10.0, 1.0, 2.0) ASC, \
                  s.sort_order ASC, s.relative_path ASC LIMIT ?",
             );
         } else {
             sql.push_str("ORDER BY CASE WHEN (");
-            for (idx, term) in short_terms.iter().enumerate() {
+            for (idx, term) in query.short_terms.iter().enumerate() {
                 if idx > 0 {
                     sql.push_str(" OR ");
                 }
@@ -1068,20 +1212,24 @@ fn normalize_path_for_containment(path: &Path) -> Result<PathBuf, FoldclipError>
         base.push(comp_path);
     }
 
-    // Also resolve any remaining lexical `.` or `..` if the path didn't exist at all.
-    let mut normalized = PathBuf::new();
-    for component in base.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
-                normalized.push(component.as_os_str());
+    // Resolve any remaining lexical `.` / `..` in case no ancestor existed on disk.
+    if !existing.exists() {
+        let mut normalized = PathBuf::new();
+        for component in base.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    normalized.pop();
+                }
+                Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                    normalized.push(component.as_os_str());
+                }
             }
         }
+        return Ok(normalized);
     }
-    Ok(normalized)
+
+    Ok(base)
 }
 
 fn scan_disk_snapshot(folder: &SyncFolder) -> Result<DiskSnapshot, FoldclipError> {
@@ -1172,10 +1320,13 @@ fn scan_snippet_stats(
             continue;
         }
 
-        if !is_snippets_root && file_name == FOLDER_META_FILE_NAME {
+        if !is_snippets_root
+            && (file_name == FOLDER_META_FILE_NAME
+                || file_name.to_str().is_some_and(is_folder_meta_conflict))
+        {
             let meta = entry.metadata()?;
             snapshot
-                .folder_metas
+                .group_metas
                 .insert(to_posix_relative_path(&rel_path), metadata_to_stat(&meta));
             continue;
         }
@@ -1217,10 +1368,10 @@ fn metadata_to_stat(meta: &fs::Metadata) -> FileStat {
     }
 }
 
-fn has_kind_changes(
+fn has_entry_kind_changes(
     tracked: &HashMap<String, TrackedEntry>,
     disk: &HashMap<String, FileStat>,
-    kind: &str,
+    kind: EntryKind,
 ) -> bool {
     let tracked_count = tracked
         .values()
@@ -1236,12 +1387,7 @@ fn has_kind_changes(
     })
 }
 
-fn has_snippet_changes(tracked: &HashMap<String, TrackedEntry>, snapshot: &DiskSnapshot) -> bool {
-    has_kind_changes(tracked, &snapshot.snippets, ENTRY_KIND_SNIPPET)
-        || has_kind_changes(tracked, &snapshot.folder_metas, ENTRY_KIND_FOLDER_META)
-}
-
-fn has_ancestor_folder_meta_changed(
+fn has_ancestor_group_meta_changed(
     snippet_rel_path: &str,
     tracked: &HashMap<String, TrackedEntry>,
     snapshot: &DiskSnapshot,
@@ -1250,11 +1396,15 @@ fn has_ancestor_folder_meta_changed(
         return false;
     };
     let mut current = dir_part;
-    while current != SNIPPETS_DIR_NAME && current.starts_with("snippets/") {
+    while current != SNIPPETS_DIR_NAME
+        && current
+            .strip_prefix(SNIPPETS_DIR_NAME)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
         let meta_rel = format!("{current}/{FOLDER_META_FILE_NAME}");
-        let same = match (snapshot.folder_metas.get(&meta_rel), tracked.get(&meta_rel)) {
+        let same = match (snapshot.group_metas.get(&meta_rel), tracked.get(&meta_rel)) {
             (None, None) => true,
-            (Some(d), Some(t)) => t.entry_kind == ENTRY_KIND_FOLDER_META && t.stat == *d,
+            (Some(d), Some(t)) => t.entry_kind == EntryKind::GroupMeta && t.stat == *d,
             _ => false,
         };
         if !same {
@@ -1269,112 +1419,91 @@ fn has_ancestor_folder_meta_changed(
 }
 
 fn truncate_for_index(text: &str) -> String {
-    if text.len() as u64 <= LARGE_TEXT_INDEX_THRESHOLD_BYTES {
+    if u64::try_from(text.len()).is_ok_and(|len| len <= LARGE_TEXT_INDEX_THRESHOLD_BYTES) {
         return text.to_owned();
     }
     let mut out = String::with_capacity(MAX_LARGE_TEXT_INDEX_BYTES);
-    append_bounded_utf8(&mut out, text, MAX_LARGE_TEXT_INDEX_BYTES);
+    let _ = append_bounded_utf8(&mut out, text, MAX_LARGE_TEXT_INDEX_BYTES);
     out
 }
 
-fn apply_clip_changes(
+fn delete_clip_row(tx: &Transaction<'_>, rel_path: &str) -> Result<(), FoldclipError> {
+    let existing: Option<(i64, String, Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT rowid, indexed_text, source_app_name, device FROM clips WHERE relative_path = ?1",
+            params![rel_path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(sqlite_err)?;
+
+    if let Some((rowid, old_text, old_app, old_device)) = existing {
+        tx.execute(
+            "INSERT INTO clips_fts(clips_fts, rowid, indexed_text, source_app_name, device) \
+             VALUES ('delete', ?1, ?2, ?3, ?4)",
+            params![rowid, old_text, old_app, old_device],
+        )
+        .map_err(sqlite_err)?;
+        tx.execute("DELETE FROM clips WHERE rowid = ?1", params![rowid])
+            .map_err(sqlite_err)?;
+    }
+
+    Ok(())
+}
+
+fn upsert_clip_row(
     tx: &Transaction<'_>,
-    clips_to_remove: &[String],
-    clips_to_upsert: &[IndexedClipData],
+    item: &crate::clip_scan::IndexedClipData,
 ) -> Result<(), FoldclipError> {
-    if !clips_to_remove.is_empty() {
-        let mut del_clip = tx
-            .prepare("DELETE FROM clips WHERE relative_path = ?1")
-            .map_err(sqlite_err)?;
-        let mut del_fts = tx
-            .prepare("DELETE FROM clips_fts WHERE relative_path = ?1")
-            .map_err(sqlite_err)?;
-        for rel in clips_to_remove {
-            del_clip.execute(params![rel]).map_err(sqlite_err)?;
-            del_fts.execute(params![rel]).map_err(sqlite_err)?;
-        }
-    }
+    let parsed = &item.parsed;
+    delete_clip_row(tx, &parsed.relative_path)?;
 
-    if !clips_to_upsert.is_empty() {
-        let mut upsert_clip = tx
-            .prepare(
-                "
-                INSERT INTO clips (
-                    id, zone, kind, hash, created_at_ms, preview_text, byte_size,
-                    relative_path, sidecar_relative_path, source_app, source_app_name,
-                    device, image_width, image_height, indexed_text
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                ON CONFLICT(relative_path) DO UPDATE SET
-                    id = excluded.id,
-                    zone = excluded.zone,
-                    kind = excluded.kind,
-                    hash = excluded.hash,
-                    created_at_ms = excluded.created_at_ms,
-                    preview_text = excluded.preview_text,
-                    byte_size = excluded.byte_size,
-                    sidecar_relative_path = excluded.sidecar_relative_path,
-                    source_app = excluded.source_app,
-                    source_app_name = excluded.source_app_name,
-                    device = excluded.device,
-                    image_width = excluded.image_width,
-                    image_height = excluded.image_height,
-                    indexed_text = excluded.indexed_text
-                ",
-            )
-            .map_err(sqlite_err)?;
-        let mut del_fts = tx
-            .prepare("DELETE FROM clips_fts WHERE relative_path = ?1")
-            .map_err(sqlite_err)?;
-        let mut ins_fts = tx
-            .prepare(
-                "
-                INSERT INTO clips_fts (relative_path, indexed_text, source_app_name, device)
-                VALUES (?1, ?2, ?3, ?4)
-                ",
-            )
-            .map_err(sqlite_err)?;
+    let zone_str = zone_to_db(parsed.zone);
+    let kind_str = kind_to_db(parsed.kind);
+    let byte_size_i64 = i64::try_from(parsed.byte_size).unwrap_or(i64::MAX);
+    let width_i64 = parsed.image_width.map(i64::from);
+    let height_i64 = parsed.image_height.map(i64::from);
 
-        for item in clips_to_upsert {
-            let parsed = &item.parsed;
-            let zone_str = zone_to_db(parsed.zone);
-            let kind_str = kind_to_db(parsed.kind);
-            let byte_size_i64 = i64::try_from(parsed.byte_size).unwrap_or(i64::MAX);
-            let width_i64 = parsed.image_width.map(i64::from);
-            let height_i64 = parsed.image_height.map(i64::from);
+    tx.execute(
+        "
+        INSERT INTO clips (
+            id, zone, kind, hash, created_at_ms, preview_text, byte_size,
+            relative_path, sidecar_relative_path, source_app, source_app_name,
+            device, image_width, image_height, indexed_text
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+        ",
+        params![
+            parsed.relative_path,
+            zone_str,
+            kind_str,
+            parsed.hash,
+            parsed.created_at_ms,
+            parsed.preview_text,
+            byte_size_i64,
+            parsed.relative_path,
+            parsed.sidecar_relative_path,
+            parsed.source_app,
+            parsed.source_app_name,
+            parsed.device,
+            width_i64,
+            height_i64,
+            item.indexed_text,
+        ],
+    )
+    .map_err(sqlite_err)?;
 
-            upsert_clip
-                .execute(params![
-                    parsed.relative_path,
-                    zone_str,
-                    kind_str,
-                    parsed.hash,
-                    parsed.created_at_ms,
-                    parsed.preview_text,
-                    byte_size_i64,
-                    parsed.relative_path,
-                    parsed.sidecar_relative_path,
-                    parsed.source_app,
-                    parsed.source_app_name,
-                    parsed.device,
-                    width_i64,
-                    height_i64,
-                    item.indexed_text,
-                ])
-                .map_err(sqlite_err)?;
-
-            del_fts
-                .execute(params![parsed.relative_path])
-                .map_err(sqlite_err)?;
-            ins_fts
-                .execute(params![
-                    parsed.relative_path,
-                    item.indexed_text,
-                    parsed.source_app_name.as_deref().unwrap_or(""),
-                    parsed.device.as_deref().unwrap_or(""),
-                ])
-                .map_err(sqlite_err)?;
-        }
-    }
+    let rowid = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO clips_fts (rowid, indexed_text, source_app_name, device) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            rowid,
+            item.indexed_text,
+            parsed.source_app_name,
+            parsed.device,
+        ],
+    )
+    .map_err(sqlite_err)?;
 
     Ok(())
 }
@@ -1413,75 +1542,20 @@ fn replace_all_snippets(
     snippets: &[SnippetIndexEntry],
 ) -> Result<(), FoldclipError> {
     tx.execute("DELETE FROM snippets", []).map_err(sqlite_err)?;
-    tx.execute("DELETE FROM snippets_fts", [])
-        .map_err(sqlite_err)?;
-    insert_snippet_rows(tx, snippets)
-}
-
-fn apply_snippet_changes(
-    tx: &Transaction<'_>,
-    removed_paths: &[String],
-    upserted: &[SnippetIndexEntry],
-) -> Result<(), FoldclipError> {
-    if !removed_paths.is_empty() {
-        let mut del_snippet = tx
-            .prepare("DELETE FROM snippets WHERE relative_path = ?1")
-            .map_err(sqlite_err)?;
-        let mut del_fts = tx
-            .prepare("DELETE FROM snippets_fts WHERE relative_path = ?1")
-            .map_err(sqlite_err)?;
-        for rel in removed_paths {
-            del_snippet.execute(params![rel]).map_err(sqlite_err)?;
-            del_fts.execute(params![rel]).map_err(sqlite_err)?;
-        }
-    }
-
-    if !upserted.is_empty() {
-        insert_snippet_rows(tx, upserted)?;
-    }
-
-    Ok(())
-}
-
-fn insert_snippet_rows(
-    tx: &Transaction<'_>,
-    snippets: &[SnippetIndexEntry],
-) -> Result<(), FoldclipError> {
-    let mut upsert_snippet = tx
+    let mut ins_snippet = tx
         .prepare(
             "
             INSERT INTO snippets (
                 id, group_id, group_name, title, sort_order, enabled,
                 relative_path, has_conflict, indexed_body
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-            ON CONFLICT(relative_path) DO UPDATE SET
-                id = excluded.id,
-                group_id = excluded.group_id,
-                group_name = excluded.group_name,
-                title = excluded.title,
-                sort_order = excluded.sort_order,
-                enabled = excluded.enabled,
-                has_conflict = excluded.has_conflict,
-                indexed_body = excluded.indexed_body
-            ",
-        )
-        .map_err(sqlite_err)?;
-    let mut del_fts = tx
-        .prepare("DELETE FROM snippets_fts WHERE relative_path = ?1")
-        .map_err(sqlite_err)?;
-    let mut ins_fts = tx
-        .prepare(
-            "
-            INSERT INTO snippets_fts (relative_path, title, indexed_body, group_name)
-            VALUES (?1, ?2, ?3, ?4)
             ",
         )
         .map_err(sqlite_err)?;
 
     for item in snippets {
         let s = &item.summary;
-
-        upsert_snippet
+        ins_snippet
             .execute(params![
                 s.id,
                 s.group_id,
@@ -1494,19 +1568,87 @@ fn insert_snippet_rows(
                 item.indexed_body,
             ])
             .map_err(sqlite_err)?;
+    }
+    drop(ins_snippet);
 
-        del_fts
-            .execute(params![s.relative_path])
-            .map_err(sqlite_err)?;
-        ins_fts
-            .execute(params![
-                s.relative_path,
-                s.title,
-                item.indexed_body,
-                s.group_name,
-            ])
+    tx.execute(
+        "INSERT INTO snippets_fts(snippets_fts) VALUES('rebuild')",
+        [],
+    )
+    .map_err(sqlite_err)?;
+    Ok(())
+}
+
+fn apply_snippet_changes(
+    tx: &Transaction<'_>,
+    removed_paths: &[String],
+    upserted: &[SnippetIndexEntry],
+) -> Result<(), FoldclipError> {
+    for rel in removed_paths {
+        delete_snippet_row(tx, rel)?;
+    }
+    for item in upserted {
+        upsert_snippet_row(tx, item)?;
+    }
+    Ok(())
+}
+
+fn delete_snippet_row(tx: &Transaction<'_>, rel_path: &str) -> Result<(), FoldclipError> {
+    let existing: Option<(i64, String, String, String)> = tx
+        .query_row(
+            "SELECT rowid, title, indexed_body, group_name FROM snippets WHERE relative_path = ?1",
+            params![rel_path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(sqlite_err)?;
+
+    if let Some((rowid, title, indexed_body, group_name)) = existing {
+        tx.execute(
+            "INSERT INTO snippets_fts(snippets_fts, rowid, title, indexed_body, group_name) \
+             VALUES ('delete', ?1, ?2, ?3, ?4)",
+            params![rowid, title, indexed_body, group_name],
+        )
+        .map_err(sqlite_err)?;
+        tx.execute("DELETE FROM snippets WHERE rowid = ?1", params![rowid])
             .map_err(sqlite_err)?;
     }
+
+    Ok(())
+}
+
+fn upsert_snippet_row(tx: &Transaction<'_>, item: &SnippetIndexEntry) -> Result<(), FoldclipError> {
+    let s = &item.summary;
+    delete_snippet_row(tx, &s.relative_path)?;
+
+    tx.execute(
+        "
+        INSERT INTO snippets (
+            id, group_id, group_name, title, sort_order, enabled,
+            relative_path, has_conflict, indexed_body
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        ",
+        params![
+            s.id,
+            s.group_id,
+            s.group_name,
+            s.title,
+            s.order,
+            i64::from(s.enabled),
+            s.relative_path,
+            i64::from(s.has_conflict),
+            item.indexed_body,
+        ],
+    )
+    .map_err(sqlite_err)?;
+
+    let rowid = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO snippets_fts (rowid, title, indexed_body, group_name) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![rowid, s.title, item.indexed_body, s.group_name],
+    )
+    .map_err(sqlite_err)?;
 
     Ok(())
 }
@@ -1514,27 +1656,13 @@ fn insert_snippet_rows(
 fn sync_tracked_files(
     tx: &Transaction<'_>,
     old_tracked: &HashMap<String, TrackedEntry>,
-    snapshot: &DiskSnapshot,
+    next_tracked: &HashMap<String, TrackedEntry>,
 ) -> Result<(), FoldclipError> {
-    let mut current: HashMap<&str, (&str, &FileStat)> = HashMap::new();
-    for (path, stat) in &snapshot.clips {
-        current.insert(path.as_str(), (ENTRY_KIND_CLIP, stat));
-    }
-    for (path, stat) in &snapshot.sidecars {
-        current.insert(path.as_str(), (ENTRY_KIND_SIDECAR, stat));
-    }
-    for (path, stat) in &snapshot.snippets {
-        current.insert(path.as_str(), (ENTRY_KIND_SNIPPET, stat));
-    }
-    for (path, stat) in &snapshot.folder_metas {
-        current.insert(path.as_str(), (ENTRY_KIND_FOLDER_META, stat));
-    }
-
     let mut del_stmt = tx
         .prepare("DELETE FROM tracked_files WHERE relative_path = ?1")
         .map_err(sqlite_err)?;
     for path in old_tracked.keys() {
-        if !current.contains_key(path.as_str()) {
+        if !next_tracked.contains_key(path) {
             del_stmt.execute(params![path]).map_err(sqlite_err)?;
         }
     }
@@ -1553,21 +1681,18 @@ fn sync_tracked_files(
         )
         .map_err(sqlite_err)?;
 
-    for (path, (kind, stat)) in current {
-        let unchanged = old_tracked
-            .get(path)
-            .is_some_and(|old| old.entry_kind == kind && old.stat == *stat);
-        if unchanged {
+    for (path, entry) in next_tracked {
+        if old_tracked.get(path) == Some(entry) {
             continue;
         }
-        let byte_size_i64 = i64::try_from(stat.byte_size).unwrap_or(i64::MAX);
+        let byte_size_i64 = i64::try_from(entry.stat.byte_size).unwrap_or(i64::MAX);
         upsert_stmt
             .execute(params![
                 path,
-                kind,
+                entry.entry_kind.as_db_str(),
                 byte_size_i64,
-                stat.mtime_sec,
-                stat.mtime_nanos
+                entry.stat.mtime_sec,
+                entry.stat.mtime_nanos
             ])
             .map_err(sqlite_err)?;
     }
@@ -1608,6 +1733,28 @@ fn build_like_pattern(term: &str) -> String {
     }
     pattern.push('%');
     pattern
+}
+
+fn append_like_any_column_filter(
+    sql: &mut String,
+    bind_values: &mut Vec<SqlValue>,
+    short_terms: &[&str],
+    columns: &[&str],
+) {
+    use std::fmt::Write as _;
+
+    for term in short_terms {
+        let pattern = build_like_pattern(term);
+        sql.push_str("AND (");
+        for (idx, col) in columns.iter().enumerate() {
+            if idx > 0 {
+                sql.push_str(" OR ");
+            }
+            let _ = write!(sql, "{col} LIKE ? ESCAPE '\\'");
+            bind_values.push(SqlValue::Text(pattern.clone()));
+        }
+        sql.push_str(") ");
+    }
 }
 
 fn zone_to_db(zone: ClipZone) -> &'static str {
@@ -1652,8 +1799,37 @@ fn map_clip_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipSummary> {
     let zone_raw: String = row.get(1)?;
     let kind_raw: String = row.get(2)?;
     let byte_size_i64: i64 = row.get(6)?;
+    let byte_size = u64::try_from(byte_size_i64).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            6,
+            rusqlite::types::Type::Integer,
+            format!("negative clip byte_size: {byte_size_i64}").into(),
+        )
+    })?;
     let width_i64: Option<i64> = row.get(11)?;
     let height_i64: Option<i64> = row.get(12)?;
+    let image_width = width_i64
+        .map(|v| {
+            u32::try_from(v).map_err(|_| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    11,
+                    rusqlite::types::Type::Integer,
+                    format!("invalid image_width: {v}").into(),
+                )
+            })
+        })
+        .transpose()?;
+    let image_height = height_i64
+        .map(|v| {
+            u32::try_from(v).map_err(|_| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    12,
+                    rusqlite::types::Type::Integer,
+                    format!("invalid image_height: {v}").into(),
+                )
+            })
+        })
+        .transpose()?;
 
     Ok(ClipSummary {
         id: row.get(0)?,
@@ -1662,13 +1838,13 @@ fn map_clip_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipSummary> {
         hash: row.get(3)?,
         created_at_ms: row.get(4)?,
         preview_text: row.get(5)?,
-        byte_size: u64::try_from(byte_size_i64).unwrap_or(0),
+        byte_size,
         relative_path: row.get(7)?,
         source_app: row.get(8)?,
         source_app_name: row.get(9)?,
         device: row.get(10)?,
-        image_width: width_i64.and_then(|v| u32::try_from(v).ok()),
-        image_height: height_i64.and_then(|v| u32::try_from(v).ok()),
+        image_width,
+        image_height,
     })
 }
 
@@ -1787,8 +1963,6 @@ mod tests {
         assert!(matches!(err_new, FoldclipError::InvalidPath(_)));
         assert!(!nested_new.exists());
 
-        let escaped = folder.root().join("sub/../../foldclip_cache");
-        // Verify `..` escaping outside sync folder succeeds while `..` staying inside fails.
         let inside_via_parent = folder.root().join("history/../cache_inside");
         let err_parent =
             LocalCache::open(&folder, &inside_via_parent).expect_err("reject normalized inside");
@@ -1797,7 +1971,6 @@ mod tests {
         let outside_cache = TempDir::new().expect("create outside cache dir");
         let _ok = LocalCache::open(&folder, outside_cache.path()).expect("allow outside cache");
         assert!(!folder.root().join(INDEX_DB_FILE_NAME).exists());
-        let _ = escaped;
     }
 
     #[test]
@@ -1943,16 +2116,97 @@ mod tests {
         assert!(search_res.snippets.is_empty());
 
         let loaded = cache
-            .load_clip_text(&folder, &clip1_rel)
+            .load_clip_text(&folder, &config, &clip1_rel)
             .expect("load updated clip1");
         assert_eq!(loaded, "first clip content updated with extra text");
+    }
+
+    #[test]
+    fn failed_files_are_not_tracked_as_indexed_and_conflict_folder_meta_triggers_warning() {
+        let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+
+        let valid_rel = write_history_text(
+            &folder,
+            &config,
+            "valid clip",
+            BASE_TS_MS,
+            SidecarOption::Disabled,
+        );
+        let invalid_rel = "history/bad_utf8.txt";
+        fs::write(folder.root().join(invalid_rel), [0xff, 0xfe, 0xfd]).expect("write bad utf8");
+
+        let report1 = cache
+            .reconcile(&folder, &config)
+            .expect("reconcile with invalid clip");
+        assert_eq!(report1.clips_added, 1);
+        assert_eq!(report1.warnings.len(), 1);
+        assert_eq!(report1.warnings[0].kind, ReconcileWarningKind::InvalidUtf8);
+
+        // Subsequent reconcile without fixing bad_utf8 must still report the warning and must NOT
+        // count the failed file as clips_unchanged.
+        let report2 = cache
+            .reconcile(&folder, &config)
+            .expect("second reconcile with invalid clip");
+        assert_eq!(report2.clips_unchanged, 1);
+        assert_eq!(report2.warnings.len(), 1);
+        assert_eq!(report2.warnings[0].relative_path, invalid_rel);
+
+        // Removing the unindexed broken file must not inflate clips_removed.
+        fs::remove_file(folder.root().join(invalid_rel)).expect("remove bad utf8");
+        let report3 = cache
+            .reconcile(&folder, &config)
+            .expect("reconcile after removing invalid clip");
+        assert_eq!(report3.clips_removed, 0);
+        assert_eq!(report3.clips_unchanged, 1);
+        assert!(report3.warnings.is_empty());
+
+        // Corrupting an existing indexed clip removes it from index and increments clips_removed.
+        fs::write(folder.root().join(&valid_rel), [0xff, 0xfe]).expect("corrupt valid clip");
+        let report4 = cache
+            .reconcile(&folder, &config)
+            .expect("reconcile after corrupting existing clip");
+        assert_eq!(report4.clips_removed, 1);
+        assert_eq!(report4.warnings.len(), 1);
+
+        // Creating a _folder.sync-conflict-*.toml must trigger snippets_dirty and ConflictSnippet.
+        let group = create_snippet_group(
+            &folder,
+            &CreateSnippetGroupRequest {
+                name: "ConflictGroup".to_owned(),
+                order: Some(1),
+                enabled: true,
+            },
+        )
+        .expect("create group");
+        create_snippet(
+            &folder,
+            &CreateSnippetRequest::new(&group.id, "Cmd", "echo ok"),
+        )
+        .expect("create snippet");
+        cache
+            .reconcile(&folder, &config)
+            .expect("baseline snippet reconcile");
+
+        let conflict_meta = folder
+            .root()
+            .join(&group.id)
+            .join("_folder.sync-conflict-20261215-120000-ABCDEFG.toml");
+        fs::write(&conflict_meta, "schema = 1\nname = \"Conflict\"\n")
+            .expect("write conflict meta");
+
+        let report5 = cache
+            .reconcile(&folder, &config)
+            .expect("reconcile conflict folder meta");
+        assert!(report5
+            .warnings
+            .iter()
+            .any(|w| w.kind == ReconcileWarningKind::ConflictSnippet));
     }
 
     #[test]
     fn reconcile_1000_unchanged_clips_is_fast_and_skips_all() {
         let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
 
-        // Create 1000 distinct standard-named history files directly in a UTC date folder.
         let day_dir = folder.history_dir().join("2026-12-15");
         fs::create_dir_all(&day_dir).expect("create day dir");
         for idx in 0..1000usize {
@@ -1980,7 +2234,6 @@ mod tests {
         assert_eq!(noop.clips_updated, 0);
         assert_eq!(noop.clips_removed, 0);
         assert_eq!(noop.clips_unchanged, 1000);
-        // Generous ceiling to avoid CI runner flakiness while catching regressions.
         assert!(
             elapsed < Duration::from_secs(2),
             "1000-file no-op reconcile took unexpectedly long: {elapsed:?}"
@@ -2028,7 +2281,6 @@ mod tests {
         )
         .expect("create snippet");
 
-        // Place dot-files and OS junk inside the Sync Folder; they must still be ignored.
         fs::write(folder.history_dir().join(".DS_Store"), b"junk").expect("write .DS_Store");
         fs::write(
             folder.history_dir().join(".foldclip-tmp-1234"),
@@ -2065,11 +2317,14 @@ mod tests {
 
         let head = "HEAD_NEEDLE_ALPHA ";
         let tail = " TAIL_NEEDLE_OMEGA";
-        // Fill past 64 KiB using 3-byte CJK chars to exercise char-boundary truncation, then pad > 2 MiB.
+        // Place a multi-byte char straddling 65536 bytes followed immediately by an ASCII marker
+        // to ensure truncation freezes cleanly instead of skipping the char and appending ASCII.
         let mut payload = String::from(head);
-        while payload.len() < MAX_LARGE_TEXT_INDEX_BYTES + 200 {
-            payload.push('汉');
+        while payload.len() < MAX_LARGE_TEXT_INDEX_BYTES - 2 {
+            payload.push('a');
         }
+        payload.push('汉');
+        payload.push_str("BOUNDARY_AFTER_CJK");
         while payload.len() <= (LARGE_TEXT_INDEX_THRESHOLD_BYTES as usize) + 1024 {
             payload.push_str(" filler_ascii_padding_0123456789 ");
         }
@@ -2101,6 +2356,14 @@ mod tests {
             .expect("search head");
         assert_eq!(head_hit.clips.len(), 1);
 
+        let boundary_hit = cache
+            .search("BOUNDARY_AFTER_CJK", SearchOptions::new())
+            .expect("search boundary");
+        assert!(
+            boundary_hit.clips.is_empty(),
+            "ASCII right after a truncated multi-byte boundary must not be concatenated into FTS"
+        );
+
         let tail_hit = cache
             .search("TAIL_NEEDLE_OMEGA", SearchOptions::new())
             .expect("search tail");
@@ -2110,10 +2373,23 @@ mod tests {
         );
 
         let full = cache
-            .load_clip_text(&folder, &rel)
+            .load_clip_text(&folder, &config, &rel)
             .expect("lazy load full text");
         assert_eq!(full.len(), payload.len());
         assert!(full.ends_with(tail));
+
+        let mut strict_config = config.clone();
+        strict_config.history.max_text_size_mb = 1;
+        let err_too_large = cache
+            .load_clip_text(&folder, &strict_config, &rel)
+            .expect_err("reject oversized lazy load");
+        assert!(matches!(
+            err_too_large,
+            FoldclipError::PayloadTooLarge {
+                kind: ClipKind::Text,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -2265,14 +2541,12 @@ mod tests {
 
         cache.reconcile(&folder, &config).expect("reconcile");
 
-        // 1 CJK char -> LIKE fallback
         let res_1cjk = cache
             .search("密", SearchOptions::new())
             .expect("1 CJK char");
         assert_eq!(res_1cjk.clips.len(), 1);
         assert_eq!(res_1cjk.clips[0].zone, ClipZone::Pinned);
 
-        // 2 CJK chars -> LIKE fallback across both clips and snippets
         let res_2cjk = cache
             .search(
                 "日志",
@@ -2283,7 +2557,6 @@ mod tests {
         assert_eq!(res_2cjk.snippets.len(), 1);
         assert_eq!(res_2cjk.snippets[0].title, "查看日志");
 
-        // 1–2 ASCII chars -> LIKE fallback
         let res_2en = cache
             .search(
                 "go",
@@ -2298,7 +2571,6 @@ mod tests {
             .expect("2 ASCII hit");
         assert_eq!(res_2en_hit.snippets.len(), 1);
 
-        // 3+ chars -> FTS5 trigram
         let res_3en = cache
             .search("kubectl", SearchOptions::new())
             .expect("3+ ASCII");
@@ -2309,33 +2581,28 @@ mod tests {
             .expect("3+ CJK");
         assert_eq!(res_3cjk.clips.len(), 1);
 
-        // Mixed long + short terms + LIKE metacharacters (`100%`, `pass_check`)
         let res_mixed = cache
             .search("FTS5 搜 100% pass_check", SearchOptions::new())
             .expect("mixed terms");
         assert_eq!(res_mixed.clips.len(), 1);
 
-        // Source app / device searchable
         let res_origin = cache
             .search("iTerm2", SearchOptions::new())
             .expect("search source_app_name");
         assert_eq!(res_origin.clips.len(), 1);
 
-        // Title match ranks before body-only match
         let res_title_rank = cache
             .search("查看", SearchOptions::with_scope(SearchScope::SnippetsOnly))
             .expect("title priority");
         assert_eq!(res_title_rank.snippets.len(), 2);
         assert_eq!(res_title_rank.snippets[0].title, "查看日志");
 
-        // Empty / whitespace query returns empty
         let empty = cache
             .search("   ", SearchOptions::new())
             .expect("empty query");
         assert!(empty.clips.is_empty());
         assert!(empty.snippets.is_empty());
 
-        // Stats and shrink_memory succeed
         let stats = cache.stats().expect("stats");
         assert_eq!(stats.history_count, 2);
         assert_eq!(stats.pinned_count, 1);

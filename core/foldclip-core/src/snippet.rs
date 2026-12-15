@@ -1135,7 +1135,7 @@ fn has_supported_snippet_extension(path: &Path) -> bool {
         .is_some_and(is_supported_snippet_extension)
 }
 
-fn is_folder_meta_conflict(filename: &str) -> bool {
+pub(crate) fn is_folder_meta_conflict(filename: &str) -> bool {
     filename.starts_with("_folder.sync-conflict-") && filename.ends_with(".toml")
 }
 
