@@ -548,8 +548,7 @@ mod tests {
 
     use super::*;
     use crate::clip::{
-        blake3_hex, write_text_history_clip, ClipOrigin, ClipWriteOutcome, SidecarOption,
-        WriteClipOptions,
+        blake3_hex, write_text_history_clip, ClipWriteOutcome, SidecarOption, WriteClipOptions,
     };
     use crate::model::SidecarMetadata;
     use crate::sidecar::write_sidecar;
