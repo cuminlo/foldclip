@@ -1,3 +1,5 @@
+//! Shared domain models for `Clip`, `Sidecar`, `Snippet`, `Snippet Group`, and `Fold Group`.
+
 use serde::{Deserialize, Serialize};
 
 /// Content type of a stored `Clip`.

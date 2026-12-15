@@ -1,3 +1,5 @@
+//! `Sync Folder` initialization, atomic writes, and relative-path ignore/conflict helpers.
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -42,6 +44,10 @@ impl SyncFolder {
     ///
     /// Creates `.gitignore` atomically with recommended ignore rules only when it does not yet exist.
     /// Does not create `config.toml` automatically, following the lazy config creation rule.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::InvalidPath`] or [`FoldclipError::Io`] if initialization fails.
     pub fn init(root: impl AsRef<Path>) -> Result<Self, FoldclipError> {
         let root_path = root.as_ref();
         if root_path.as_os_str().is_empty() {
@@ -84,6 +90,10 @@ impl SyncFolder {
     }
 
     /// Opens an existing `Sync Folder` directory without creating missing files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::InvalidPath`] if `root` is empty or not an existing directory.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, FoldclipError> {
         let root_path = root.as_ref();
         if root_path.as_os_str().is_empty() {
@@ -132,6 +142,10 @@ impl SyncFolder {
 ///
 /// The temporary file is created in the same directory as `target` so `rename` stays atomic
 /// on the underlying filesystem and is ignored by watchers via the `.foldclip-tmp-` prefix.
+///
+/// # Errors
+///
+/// Returns [`FoldclipError::InvalidPath`] or [`FoldclipError::Io`] if `target` is invalid or writing fails.
 pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), FoldclipError> {
     let parent = target.parent().ok_or_else(|| {
         FoldclipError::InvalidPath(format!(

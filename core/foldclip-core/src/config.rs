@@ -1,3 +1,5 @@
+//! Cross-device shared configuration (`config.toml`) loader, validator, and writer.
+
 use std::fs;
 use std::path::Path;
 
@@ -102,6 +104,10 @@ impl SyncConfig {
     /// When `config.toml` does not exist, returns defaults with zero warnings and `existed = false`
     /// without writing anything to disk. Malformed fields fall back individually to defaults and
     /// produce entries in `warnings`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::Io`] if an existing `config.toml` cannot be read.
     pub fn load_from_folder(root: &Path) -> Result<ConfigLoadResult, FoldclipError> {
         let path = root.join(CONFIG_FILE_NAME);
         if !path.exists() {
@@ -224,6 +230,11 @@ impl SyncConfig {
     }
 
     /// Validates invariants and atomically writes `config.toml` under `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::InvalidConfig`], [`FoldclipError::ConfigSerialize`], or
+    /// [`FoldclipError::Io`] on validation or write failure.
     pub fn save_to_folder(&self, root: &Path) -> Result<(), FoldclipError> {
         self.validate()?;
         let rendered = toml::to_string_pretty(self)?;
@@ -232,6 +243,10 @@ impl SyncConfig {
     }
 
     /// Validates configuration invariants before persisting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::InvalidConfig`] if any configuration limit is zero.
     pub fn validate(&self) -> Result<(), FoldclipError> {
         if self.schema == 0 {
             return Err(FoldclipError::InvalidConfig(

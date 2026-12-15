@@ -1,3 +1,5 @@
+//! Error types returned by `foldclip-core`.
+
 use std::path::PathBuf;
 
 use thiserror::Error;

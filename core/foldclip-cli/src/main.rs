@@ -1,3 +1,5 @@
+//! Command-line verification harness for `foldclip-core`.
+
 use std::env;
 use std::path::PathBuf;
 use std::process;
