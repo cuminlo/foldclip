@@ -46,6 +46,8 @@ PATH RESOLUTION:
     Sync Folder:  --sync-folder > positional [sync-folder] > FOLDCLIP_SYNC_FOLDER > $HOME/.config/foldclip
     Local Cache:  --cache-dir > FOLDCLIP_CACHE_DIR > <user cache dir>/foldclip-cli/<sync-folder-hash>";
 
+/// Fully parsed command line: the command, its positional `[sync-folder]`, and global overrides.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParsedArgs {
     pub(crate) command: Command,
     pub(crate) sync_folder_positional: Option<PathBuf>,
