@@ -166,5 +166,4 @@ mod tests {
             Some("abc123".to_owned())
         );
     }
-
 }

@@ -351,6 +351,13 @@ fn watcher_filters_ignored_and_out_of_zone_paths() {
     )
     .expect("write temp file");
     atomic_write(&env.folder.root().join("Thumbs.db"), b"thumbs").expect("write Thumbs.db");
+    atomic_write(
+        &env.folder
+            .root()
+            .join("history/sample.sync-conflict-20261215-120000-ABCDE.md"),
+        b"conflict in history",
+    )
+    .expect("write history conflict copy");
     atomic_write(&env.folder.root().join("notes.md"), b"outside zones")
         .expect("write out-of-zone file");
 
