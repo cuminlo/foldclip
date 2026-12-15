@@ -18,6 +18,8 @@ pub use scan::{list_snippet_groups, list_snippets, read_snippet, scan_snippets};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::{Snippet, SnippetGroup};
+
 /// Optional metadata filename inside a `Snippet Group` directory.
 pub const FOLDER_META_FILE_NAME: &str = "_folder.toml";
 
