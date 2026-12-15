@@ -124,7 +124,8 @@ impl SelfWriteGuard {
 }
 
 fn normalize_key(relative_path: &str) -> String {
-    to_posix_relative_path(Path::new(relative_path))
+    let normalized = relative_path.replace('\\', "/");
+    to_posix_relative_path(Path::new(&normalized))
 }
 
 fn prune_expired_locked(entries: &mut HashMap<String, GuardEntry>, now: Instant) {
