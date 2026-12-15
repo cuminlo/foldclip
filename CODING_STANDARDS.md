@@ -1,48 +1,48 @@
-# Coding Standards
+# 编码规范
 
-Review-time standards for Foldclip. Tooling (`cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`) enforces formatting and baseline lints; this document defines repository overrides and judgement-call standards that automated tools cannot check.
+Foldclip 的审查期标准。工具链（`cargo fmt`、`cargo clippy -- -D warnings`、`cargo test`）负责执行格式化与基础 lint；本文档定义自动化工具无法检查的仓库级覆盖约定与需要人工判断的标准。
 
-## Repository Overrides (Rust Best Practices)
+## 仓库级覆盖约定（Rust 最佳实践）
 
-When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the following as intentional repository conventions rather than violations:
+对照 `.agents/skills/rust-best-practices/SKILL.md` 审查时，应将以下内容视为有意的仓库约定，而非违规：
 
-- **Single crate error enum**: `FoldclipError` in `foldclip-core` is intentionally a single workspace-wide error type for straightforward UniFFI mapping.
-- **Root re-exports beside `pub mod`**: `foldclip-core` exposes submodules as `pub mod` and re-exports primary types and functions at the crate root for ergonomics.
-- **Internal `v0.x` evolution**: Workspace crates (`foldclip-core`, `foldclip-ffi`, `foldclip-cli`) are internal to this repository; `#[non_exhaustive]` is optional on public enums and structs until an external Semver contract exists.
-- **Co-located unit tests vs. integration tests**: Keep lightweight unit tests that exercise private or `pub(crate)` internals co-located in `#[cfg(test)] mod tests` inside each module. Place public-API end-to-end tests, multi-module flows, and large test fixtures in the crate's `tests/` directory rather than inflating source modules.
+- **单一 crate 错误枚举**：`foldclip-core` 中的 `FoldclipError` 有意设计为全工作区统一的错误类型，以便直接映射到 UniFFI。
+- **在 `pub mod` 之外保留根级重导出**：`foldclip-core` 以 `pub mod` 暴露子模块，并在 crate 根重导出主要类型与函数以提升易用性。
+- **内部 `v0.x` 演进**：工作区各 crate（`foldclip-core`、`foldclip-ffi`、`foldclip-cli`）均属本仓库内部使用；在建立对外 Semver 契约之前，公共枚举与结构体上的 `#[non_exhaustive]` 为可选项。
+- **就近放置的单元测试与集成测试**：覆盖私有或 `pub(crate)` 内部实现的轻量单元测试保留在各模块内的 `#[cfg(test)] mod tests` 中。公共 API 端到端测试、多模块流程与大型测试夹具放入 crate 的 `tests/` 目录，避免膨胀源模块。
 
-## Judgement-Call Standards
+## 需人工判断的标准
 
-### Memory & Streaming I/O (< 200 MB Budget)
+### 内存与流式 I/O（< 200 MB 预算）
 
-- **Stream large payloads**: Hash verification, deduplication scans, and **Reconcile** reads must stream files through fixed-size buffers (`File::open` + chunked reads) instead of loading entire clip files with `fs::read`.
-- **Stream batch mutations**: Do not buffer full file payloads into a `Vec` before opening a SQLite transaction; parse and persist one item at a time inside the transaction so peak memory stays O(1) payloads.
-- **Bound on-demand payload reads**: Lazy loaders (such as full-text or image reads) must enforce `SyncConfig` size caps before allocating buffers.
-- **Cheap pre-filtering first**: Check filename metadata, extension whitelists, and `metadata.len()` before opening files for BLAKE3 hashing.
+- **大载荷必须流式处理**：哈希校验、去重扫描与 **Reconcile**（对账）读取必须通过固定大小缓冲区流式读取文件（`File::open` + 分块读取），不得用 `fs::read` 将整个 Clip 文件载入内存。
+- **批量变更必须流式处理**：不得在开启 SQLite 事务前把完整文件载荷缓冲进 `Vec`；应在事务内逐条解析并持久化，使峰值内存保持在 O(1) 个载荷。
+- **限制按需载荷读取**：惰性加载器（如全文或图片读取）必须在分配缓冲区之前执行 `SyncConfig` 的大小上限。
+- **先做低成本预过滤**：在打开文件计算 BLAKE3 哈希之前，先检查文件名元数据、扩展名白名单和 `metadata.len()`。
 
-### Sync Folder Safety & Path Hygiene
+### Sync Folder 安全与路径卫生
 
-- **Relative paths for ignore checks**: Pass paths relative to the **Sync Folder** root—never absolute paths—to `should_ignore_path`, so dot-prefixed ancestor directories (such as `~/.config/foldclip`) are never misclassified.
-- **POSIX relative path normalization**: Persist and return all `Sync Folder`-relative paths with forward slashes (`/`) regardless of host OS.
-- **Boundary validation on constructed paths**: Reject empty values, path separators, and `..` segments when accepting caller-supplied extensions, directory names, or hash prefixes used to build disk paths.
-- **Hands off manual user files**: Deduplication, cleanup, and **Sidecar** pairing must target only standard-named, extension-whitelisted files; leave manually placed or unrecognized files untouched.
-- **Match magic bytes to file extensions**: Validate that detected container formats (`ImageFormat`) match the file's whitelisted extension; reject forged or mismatched extensions.
+- **忽略检查使用相对路径**：传给 `should_ignore_path` 的路径必须相对于 **Sync Folder** 根目录——绝不能使用绝对路径——以免以点号开头的祖先目录（如 `~/.config/foldclip`）被误判。
+- **POSIX 相对路径规范化**：无论宿主操作系统为何，所有相对于 `Sync Folder` 的路径都必须以正斜杠（`/`）持久化并返回。
+- **构造路径时做边界校验**：接收调用方提供的扩展名、目录名或用于构造磁盘路径的哈希前缀时，拒绝空值、路径分隔符与 `..` 段。
+- **不触碰用户手动放置的文件**：去重、清理与 **Sidecar** 配对只能针对标准命名且扩展名在白名单内的文件；手动放置或无法识别的文件保持原样。
+- **魔数与文件扩展名匹配**：验证检测到的容器格式（`ImageFormat`）与文件的白名单扩展名一致；拒绝伪造或不匹配的扩展名。
 
-### Transactional Disk Mutations & Local Cache
+### 事务性磁盘变更与 Local Cache
 
-- **Write-new-then-delete-old**: Always complete atomic write and post-write verification of a new **History Clip** before removing superseded duplicates or old **Sidecar** files.
-- **Clean up partial failures**: If post-write hash verification or **Sidecar** persistence fails on a newly created path, remove the newly created file before returning the error.
-- **Respect disabled options on overwrite**: When writing or overwriting a **Clip** with **Sidecar** disabled (or empty/whitespace-only origin metadata), remove any stale `.meta.toml` paired with that target path.
-- **Protect zone root directories during cleanup and rollback**: Recursive parent cleanup after deletes or failed moves must stop before removing `history/`, `pinned/`, or `snippets/` root directories.
-- **Track only indexed entries**: Only record successfully indexed files in `tracked_files` (or equivalent **Local Cache** state); never mark failed or corrupt files as up-to-date.
+- **先写新再删旧**：在移除被取代的重复文件或旧 **Sidecar** 文件之前，必须先完成新 **History Clip** 的原子写入与写后校验。
+- **清理部分失败产物**：若新创建路径的写后哈希校验或 **Sidecar** 持久化失败，须在返回错误前删除该新文件。
+- **覆盖时遵循已禁用的选项**：在 **Sidecar** 已禁用（或来源元数据为空/仅含空白字符）的情况下写入或覆盖 **Clip** 时，移除与该目标路径配对的任何陈旧 `.meta.toml`。
+- **清理与回滚时保护分区根目录**：删除或移动失败后的递归父目录清理必须在移除 `history/`、`pinned/` 或 `snippets/` 根目录之前停止。
+- **仅记录已索引条目**：只有成功建立索引的文件才能记录到 `tracked_files`（或等价的 **Local Cache** 状态）；绝不可将失败或损坏的文件标记为最新。
 
-### Domain Consistency
+### 领域一致性
 
-- **Ubiquitous language**: Use the exact terms defined in [`GLOSSARY.md`](GLOSSARY.md) (`Sync Folder`, `Clip`, `History Clip`, `Pinned Clip`, `Sidecar`, `Local Cache`, `Reconcile`, `Snippet`, `Snippet Group`) in symbols, error messages, and docs. Even when an on-disk protocol filename uses another word (such as `_folder.toml`), Rust public types, error variants, and error messages must still use `SnippetGroup` rather than the forbidden term `Folder`.
-- **Core-only domain logic**: Keep storage protocol parsing, deduplication, and search logic inside `foldclip-core`, leaving native clients (`apps/macos/`, `apps/android/`) purely presentational.
+- **统一语言**：在符号、错误消息与文档中使用 [`GLOSSARY.md`](GLOSSARY.md) 定义的精确术语（`Sync Folder`、`Clip`、`History Clip`、`Pinned Clip`、`Sidecar`、`Local Cache`、`Reconcile`、`Snippet`、`Snippet Group`）。即使磁盘协议文件名使用其他措辞（如 `_folder.toml`），Rust 公共类型、错误变体与错误消息仍必须使用 `SnippetGroup`，不得使用被禁止的术语 `Folder`。
+- **领域逻辑仅限核心**：存储协议解析、去重与搜索逻辑必须留在 `foldclip-core` 内，原生客户端（`apps/macos/`、`apps/android/`）只负责展示。
 
-### Module Sizing & Test Layering
+### 模块规模与测试分层
 
-- **Split implementation files by responsibility**: When a single implementation file (excluding `#[cfg(test)]` test code) aggregates multiple orthogonal responsibilities (such as SQLite schema setup, disk stat snapshots, transactional reconciliation, and search queries), becomes difficult to navigate or review, or carries enough complexity that its responsibilities are no longer clear, split it into a directory module (`<module>/mod.rs` plus single-purpose private submodule files). There is no fixed line-count target: judge each implementation file by cohesion, clarity, and complexity, not by total directory size.
-- **Preserve public API and visibility boundaries**: Keep all `pub mod` paths, `pub` signatures, and crate-root `pub use` re-exports unchanged when splitting a module. Declare internal submodules as private `mod` (re-exporting public items from `mod.rs` and sharing internal helpers via `pub(super)` / `pub(crate)`), and never widen private or `pub(crate)` items to `pub` solely to accommodate tests.
-- **Separate unit and integration tests**: Keep `#[cfg(test)] mod tests` concise and focused on private or `pub(crate)` implementation details. Put end-to-end public-API tests, cross-module workflows, and shared binary fixtures in `tests/` (with shared helpers only for items used across multiple integration test binaries so `dead_code` lints stay clean).
+- **按职责拆分实现文件**：当单个实现文件（不含 `#[cfg(test)]` 测试代码）聚合了多项正交职责（例如 SQLite 表结构初始化、磁盘 stat 快照、事务性对账与搜索查询）、变得难以浏览或审查，或复杂到职责已不再清晰时，应将其拆分为目录模块（`<module>/mod.rs` 加各单一职责的私有子模块文件）。没有固定的行数目标：应依据内聚性、清晰度与复杂度评判每个实现文件，而非依据目录总规模。
+- **保持公共 API 与可见性边界**：拆分模块时，所有 `pub mod` 路径、`pub` 签名与 crate 根的 `pub use` 重导出保持不变。将内部子模块声明为私有 `mod`（由 `mod.rs` 重导出公共项，并通过 `pub(super)` / `pub(crate)` 共享内部辅助函数），绝不为了让测试访问而把私有项或 `pub(crate)` 项放宽为 `pub`。
+- **分离单元测试与集成测试**：保持 `#[cfg(test)] mod tests` 简洁，聚焦私有或 `pub(crate)` 实现细节。端到端公共 API 测试、跨模块工作流与共享二进制夹具放到 `tests/`（仅当某项被多个集成测试二进制共用时才提供共享辅助代码，以保持 `dead_code` lint 干净）。
