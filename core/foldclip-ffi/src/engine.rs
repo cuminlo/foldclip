@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foldclip_core::{
     create_snippet, create_snippet_group, delete_clip, delete_snippet, delete_snippet_group,
-    emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, pin_clip,
-    read_snippet, unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
-    write_text_history_clip, FileWatcher, LocalCache, ReconcileReport, SearchOptions,
-    SyncConfig as CoreSyncConfig, SyncFolder,
+    emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, load_clip_image,
+    load_clip_text, pin_clip, read_snippet, unpin_clip, update_snippet, update_snippet_group,
+    write_image_history_clip, write_text_history_clip, FileWatcher, LocalCache, ReconcileReport,
+    SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
 };
 
 use crate::error::CoreError;
@@ -36,6 +36,17 @@ pub struct CoreEngine {
     watcher: FileWatcher,
 }
 
+fn absolute_open_path(label: &str, path: &str) -> Result<PathBuf, CoreError> {
+    if path.is_empty() {
+        return Err(CoreError::InvalidPath {
+            message: format!("{label} path cannot be empty"),
+        });
+    }
+    std::path::absolute(path).map_err(|err| CoreError::InvalidPath {
+        message: format!("{label} path is invalid: {err}"),
+    })
+}
+
 #[uniffi::export]
 impl CoreEngine {
     /// Opens (creating if needed) the `Sync Folder`, opens the `Local Cache` under `cache_dir`
@@ -53,6 +64,8 @@ impl CoreEngine {
         cache_dir: String,
         listener: Arc<dyn CoreEventListener>,
     ) -> Result<Arc<Self>, CoreError> {
+        let sync_folder = absolute_open_path("sync folder", &sync_folder)?;
+        let cache_dir = absolute_open_path("local cache directory", &cache_dir)?;
         let folder = SyncFolder::init(&sync_folder)?;
         let cache = LocalCache::open(&folder, &cache_dir)?;
         let listener = ListenerBridge::new(listener);
@@ -60,7 +73,7 @@ impl CoreEngine {
         let cache = watcher.cache();
         Ok(Arc::new(Self {
             folder,
-            cache_dir: PathBuf::from(cache_dir),
+            cache_dir,
             listener,
             cache,
             watcher,
@@ -138,8 +151,7 @@ impl CoreEngine {
     /// [`CoreError::InvalidUtf8`] if it is not text.
     pub fn load_clip_text(&self, relative_path: String) -> Result<String, CoreError> {
         let config = self.load_config()?;
-        let cache = self.lock_cache();
-        Ok(cache.load_clip_text(&self.folder, &config, &relative_path)?)
+        Ok(load_clip_text(&self.folder, &config, &relative_path)?)
     }
 
     /// Loads the full original image bytes (PNG / JPEG / WebP / GIF) of a clip for preview.
@@ -152,8 +164,7 @@ impl CoreEngine {
     /// image header validation.
     pub fn load_clip_image(&self, relative_path: String) -> Result<Vec<u8>, CoreError> {
         let config = self.load_config()?;
-        let cache = self.lock_cache();
-        Ok(cache.load_clip_image(&self.folder, &config, &relative_path)?)
+        Ok(load_clip_image(&self.folder, &config, &relative_path)?)
     }
 
     /// Returns the indexed counts and total payload bytes of the `Sync Folder`.

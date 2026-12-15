@@ -14,8 +14,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use foldclip_core::{
-    atomic_write, blake3_hex, history_relative_path, LocalCache, SearchOptions, SearchScope,
-    SyncConfig, SyncFolder,
+    atomic_write, blake3_hex, history_relative_path, load_clip_text, LocalCache, SearchOptions,
+    SearchScope, SyncConfig, SyncFolder,
 };
 use tempfile::TempDir;
 
@@ -138,9 +138,7 @@ fn reconcile_and_query_budgets() {
     let clips = results.expect("search ran").clips;
     assert_eq!(clips.len(), CLIP_COUNT);
     for clip in &clips {
-        let text = cache
-            .load_clip_text(&folder, &config, &clip.relative_path)
-            .expect("load clip text");
+        let text = load_clip_text(&folder, &config, &clip.relative_path).expect("load clip text");
         assert_eq!(text.len(), CLIP_BYTES);
     }
     let stats = cache.stats().expect("stats");

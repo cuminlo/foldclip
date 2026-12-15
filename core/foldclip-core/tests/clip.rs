@@ -1,11 +1,13 @@
 //! Integration tests for `foldclip_core::clip` path naming, deduplication, and pinning.
 
 mod common;
+#[path = "common/posix.rs"]
+mod posix;
 
 use std::fs;
 use std::path::Path;
 
-use common::{sample_png_bytes, to_posix_path};
+use common::sample_png_bytes;
 use foldclip_core::sidecar::{read_sidecar, write_sidecar};
 use foldclip_core::{
     atomic_write, blake3_hex, delete_clip, history_relative_path, parse_history_relative_path,
@@ -14,6 +16,7 @@ use foldclip_core::{
     ClipZone, FoldclipError, SidecarMetadata, SidecarOption, SyncConfig, SyncFolder,
     WriteClipOptions, HASH_PREFIX_LEN,
 };
+use posix::to_posix_path;
 use tempfile::TempDir;
 
 #[test]

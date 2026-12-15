@@ -3,6 +3,7 @@
 
 mod delete;
 mod naming;
+mod payload;
 mod pin;
 mod write;
 
@@ -15,6 +16,7 @@ pub use naming::{
     is_supported_image_extension, is_supported_text_extension, parse_history_relative_path,
     parse_pinned_filename, parse_pinned_relative_path, pinned_relative_path,
 };
+pub use payload::{load_clip_image, load_clip_text};
 pub use pin::{pin_clip, unpin_clip};
 pub use write::{write_image_history_clip, write_text_history_clip};
 

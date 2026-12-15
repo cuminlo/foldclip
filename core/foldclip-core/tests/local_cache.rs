@@ -10,12 +10,12 @@ use common::sample_png_bytes;
 use foldclip_core::sidecar::{sidecar_path_for, write_sidecar};
 use foldclip_core::{
     atomic_write, blake3_hex, create_snippet, create_snippet_group, delete_clip, delete_snippet,
-    delete_snippet_group, pin_clip, update_snippet, update_snippet_group, write_image_history_clip,
-    write_text_history_clip, ClipKind, ClipOrigin, ClipWriteOutcome, ClipZone,
-    CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig, FoldGroup, FoldclipError,
-    LocalCache, OrderUpdate, ReconcileWarningKind, SearchOptions, SearchScope, SidecarMetadata,
-    SidecarOption, SyncConfig, SyncFolder, UpdateSnippetGroupRequest, UpdateSnippetRequest,
-    WriteClipOptions, INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES,
+    delete_snippet_group, load_clip_image, load_clip_text, pin_clip, update_snippet,
+    update_snippet_group, write_image_history_clip, write_text_history_clip, ClipKind, ClipOrigin,
+    ClipWriteOutcome, ClipZone, CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig,
+    FoldGroup, FoldclipError, LocalCache, OrderUpdate, ReconcileWarningKind, SearchOptions,
+    SearchScope, SidecarMetadata, SidecarOption, SyncConfig, SyncFolder, UpdateSnippetGroupRequest,
+    UpdateSnippetRequest, WriteClipOptions, INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES,
     MAX_LARGE_TEXT_INDEX_BYTES,
 };
 use tempfile::TempDir;
@@ -220,9 +220,7 @@ fn incremental_reconcile_handles_add_update_sidecar_and_delete() {
         .expect("search disabled snippet");
     assert!(search_res.snippets.is_empty());
 
-    let loaded = cache
-        .load_clip_text(&folder, &config, &clip1_rel)
-        .expect("load updated clip1");
+    let loaded = load_clip_text(&folder, &config, &clip1_rel).expect("load updated clip1");
     assert_eq!(loaded, "first clip content updated with extra text");
 }
 
@@ -476,17 +474,14 @@ fn large_text_over_2mb_indexes_only_first_64kb_and_lazy_loads_full_text() {
         "text past 64 KiB in > 2 MiB clip must not be indexed"
     );
 
-    let full = cache
-        .load_clip_text(&folder, &config, &rel)
-        .expect("lazy load full text");
+    let full = load_clip_text(&folder, &config, &rel).expect("lazy load full text");
     assert_eq!(full.len(), payload.len());
     assert!(full.ends_with(tail));
 
     let mut strict_config = config.clone();
     strict_config.history.max_text_size_mb = 1;
-    let err_too_large = cache
-        .load_clip_text(&folder, &strict_config, &rel)
-        .expect_err("reject oversized lazy load");
+    let err_too_large =
+        load_clip_text(&folder, &strict_config, &rel).expect_err("reject oversized lazy load");
     assert!(matches!(
         err_too_large,
         FoldclipError::PayloadTooLarge {
@@ -746,7 +741,7 @@ fn reconcile_tracks_empty_group_creation_and_deletion() {
 
 #[test]
 fn load_clip_image_returns_bytes_and_validates_kind_extension_and_size() {
-    let (_sync_temp, folder, _cache_temp, cache, config) = setup_env();
+    let (_sync_temp, folder, _cache_temp, _cache, config) = setup_env();
     let png = sample_png_bytes(64, 48);
     let outcome = write_image_history_clip(
         &folder,
@@ -763,9 +758,7 @@ fn load_clip_image_returns_bytes_and_validates_kind_extension_and_size() {
     };
 
     assert_eq!(
-        cache
-            .load_clip_image(&folder, &config, &image.relative_path)
-            .expect("load image"),
+        load_clip_image(&folder, &config, &image.relative_path).expect("load image"),
         png
     );
 
@@ -774,8 +767,7 @@ fn load_clip_image_returns_bytes_and_validates_kind_extension_and_size() {
     let mut oversized = png.clone();
     oversized.resize(1024 * 1024 + 1, 0);
     fs::write(folder.root().join(&image.relative_path), &oversized).expect("write oversized png");
-    let err = cache
-        .load_clip_image(&folder, &strict_config, &image.relative_path)
+    let err = load_clip_image(&folder, &strict_config, &image.relative_path)
         .expect_err("reject oversized image");
     assert!(matches!(
         err,
@@ -790,7 +782,7 @@ fn load_clip_image_returns_bytes_and_validates_kind_extension_and_size() {
     let mismatch = "history/2026-12-15/mismatch.jpg";
     fs::write(folder.root().join(mismatch), &png).expect("write mismatched image");
     assert!(matches!(
-        cache.load_clip_image(&folder, &config, mismatch),
+        load_clip_image(&folder, &config, mismatch),
         Err(FoldclipError::InvalidImage(_))
     ));
 
@@ -802,11 +794,11 @@ fn load_clip_image_returns_bytes_and_validates_kind_extension_and_size() {
         SidecarOption::Disabled,
     );
     assert!(matches!(
-        cache.load_clip_image(&folder, &config, &text_rel),
+        load_clip_image(&folder, &config, &text_rel),
         Err(FoldclipError::InvalidPath(_))
     ));
     assert!(matches!(
-        cache.load_clip_image(&folder, &config, "history/2026-12-15/missing.png"),
+        load_clip_image(&folder, &config, "history/2026-12-15/missing.png"),
         Err(FoldclipError::NotFound(_))
     ));
 }

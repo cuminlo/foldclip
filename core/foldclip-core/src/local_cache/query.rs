@@ -1,7 +1,3 @@
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
-
 use rusqlite::{params, types::Value as SqlValue};
 
 use super::row_map::{map_clip_summary, map_snippet_summary, zone_to_db};
@@ -10,16 +6,9 @@ use super::{
     HistoryOverview, LocalCache, SearchOptions, SearchResults, SearchScope,
     MINIMUM_TRIGRAM_TERM_CHARS,
 };
-use crate::clip::{
-    is_supported_image_extension, is_supported_text_extension, to_posix_relative_path,
-    BYTES_PER_MIB,
-};
-use crate::clip_scan::{matches_image_extension, validate_clip_zone_relative_path};
-use crate::config::{DisplayConfig, SyncConfig};
+use crate::config::DisplayConfig;
 use crate::error::FoldclipError;
-use crate::image_meta::inspect_image;
-use crate::model::{ClipKind, ClipSummary, ClipZone, FoldGroup, SnippetSummary, SyncFolderStats};
-use crate::sync_folder::SyncFolder;
+use crate::model::{ClipSummary, ClipZone, FoldGroup, SnippetSummary, SyncFolderStats};
 
 #[derive(Debug, Default)]
 struct ParsedQuery<'a> {
@@ -136,62 +125,6 @@ impl LocalCache {
         };
 
         self.query_zone_clips(ClipZone::History, Some(group_size), offset)
-    }
-
-    /// Lazily loads the full UTF-8 text payload of a `Clip` directly from `Sync Folder` on demand,
-    /// enforcing `config.history.max_text_size_mb` to respect the memory budget.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FoldclipError::InvalidPath`] if `relative_path` is not a valid `history/` or
-    /// `pinned/` text path, [`FoldclipError::NotFound`] if the file does not exist,
-    /// [`FoldclipError::PayloadTooLarge`] if the file exceeds `max_text_size_mb`,
-    /// [`FoldclipError::InvalidUtf8`] if the file contains invalid UTF-8, or [`FoldclipError::Io`]
-    /// on filesystem read errors.
-    pub fn load_clip_text(
-        &self,
-        folder: &SyncFolder,
-        config: &SyncConfig,
-        relative_path: &str,
-    ) -> Result<String, FoldclipError> {
-        let (_normalized_rel, posix_rel, bytes) =
-            read_clip_file(folder, config, relative_path, ClipKind::Text)?;
-        String::from_utf8(bytes).map_err(|err| FoldclipError::InvalidUtf8 {
-            path: PathBuf::from(&posix_rel),
-            source: std::io::Error::new(ErrorKind::InvalidData, err.utf8_error()),
-        })
-    }
-
-    /// Lazily loads the full image payload of a `Clip` directly from `Sync Folder` on demand,
-    /// enforcing `config.history.max_image_size_mb` to respect the memory budget.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FoldclipError::InvalidPath`] if `relative_path` is not a valid `history/` or
-    /// `pinned/` image path, [`FoldclipError::NotFound`] if the file does not exist,
-    /// [`FoldclipError::PayloadTooLarge`] if the file exceeds `max_image_size_mb`,
-    /// [`FoldclipError::InvalidImage`] if the bytes fail image header validation or do not match
-    /// the file extension, or [`FoldclipError::Io`] on filesystem read errors.
-    pub fn load_clip_image(
-        &self,
-        folder: &SyncFolder,
-        config: &SyncConfig,
-        relative_path: &str,
-    ) -> Result<Vec<u8>, FoldclipError> {
-        let (normalized_rel, _posix_rel, bytes) =
-            read_clip_file(folder, config, relative_path, ClipKind::Image)?;
-        let ext = normalized_rel
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or_default();
-        let metadata = inspect_image(&bytes)?;
-        if !matches_image_extension(ext, metadata.format) {
-            return Err(FoldclipError::InvalidImage(format!(
-                "file extension '.{ext}' does not match detected {:?} image header",
-                metadata.format
-            )));
-        }
-        Ok(bytes)
     }
 
     /// Searches indexed `Clip` and/or enabled `Snippet` summaries using hybrid FTS5 `trigram`
@@ -437,77 +370,6 @@ impl LocalCache {
         }
         Ok(snippets)
     }
-}
-
-fn read_clip_file(
-    folder: &SyncFolder,
-    config: &SyncConfig,
-    relative_path: &str,
-    kind: ClipKind,
-) -> Result<(PathBuf, String, Vec<u8>), FoldclipError> {
-    let (_zone, normalized_rel) = validate_clip_zone_relative_path(Path::new(relative_path))?;
-    let posix_rel = to_posix_relative_path(&normalized_rel);
-    let abs_path = folder.root().join(&normalized_rel);
-
-    let metadata = match fs::symlink_metadata(&abs_path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Err(FoldclipError::NotFound(format!("clip file {posix_rel}")));
-        }
-        Err(err) => return Err(FoldclipError::Io(err)),
-    };
-    if !metadata.is_file() {
-        return Err(FoldclipError::InvalidPath(format!(
-            "clip path is not a regular file: {posix_rel}"
-        )));
-    }
-
-    let ext = normalized_rel
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default();
-    let supported = match kind {
-        ClipKind::Text => is_supported_text_extension(ext),
-        ClipKind::Image => is_supported_image_extension(ext),
-    };
-    if !supported {
-        let label = match kind {
-            ClipKind::Text => "text",
-            ClipKind::Image => "image",
-        };
-        return Err(FoldclipError::InvalidPath(format!(
-            "clip is not a supported {label} file: {posix_rel}"
-        )));
-    }
-
-    let max_mb = match kind {
-        ClipKind::Text => config.history.max_text_size_mb,
-        ClipKind::Image => config.history.max_image_size_mb,
-    };
-    let max_bytes = u64::from(max_mb).saturating_mul(BYTES_PER_MIB);
-    let byte_size = metadata.len();
-    if byte_size > max_bytes {
-        return Err(FoldclipError::PayloadTooLarge {
-            kind,
-            byte_size,
-            max_bytes,
-        });
-    }
-
-    let capacity = usize::try_from(byte_size).unwrap_or(0);
-    let file = File::open(&abs_path)?;
-    let mut bytes = Vec::with_capacity(capacity);
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Err(FoldclipError::PayloadTooLarge {
-            kind,
-            byte_size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            max_bytes,
-        });
-    }
-
-    Ok((normalized_rel, posix_rel, bytes))
 }
 
 fn build_fts_match_query(terms: &[&str]) -> String {

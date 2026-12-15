@@ -1,18 +1,21 @@
 //! Integration tests for `foldclip_core::clip_scan` compatibility parsing and zone scanning.
 
 mod common;
+#[path = "common/posix.rs"]
+mod posix;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use common::{sample_png_bytes, to_posix_path};
+use common::sample_png_bytes;
 use foldclip_core::sidecar::write_sidecar;
 use foldclip_core::{
     atomic_write, blake3_hex, inspect_clip_file, scan_clips, scan_zone_clips,
     write_text_history_clip, ClipKind, ClipWarningKind, ClipWriteOutcome, ClipZone,
     SidecarMetadata, SidecarOption, SyncConfig, SyncFolder, TimestampSource, WriteClipOptions,
 };
+use posix::to_posix_path;
 use tempfile::TempDir;
 
 const EXPECTED_HASH_READ_BUFFER_SIZE: usize = 64 * 1024;

@@ -16,12 +16,12 @@
 | --- | --- | --- |
 | `sync_folder.rs` | Sync Folder 初始化与路径解析、原子写入、忽略规则、Syncthing 冲突识别 | `SyncFolder`, `atomic_write`, `should_ignore_path` |
 | `config.rs` | `config.toml` schema、默认值、容错加载与配置警告 | `SyncConfig::load_from_folder`, `ConfigWarning` |
-| `clip/` | History/Pinned Clip 命名与路径解析、文本/图片写入去重、置顶移动、显式删除 | `history_relative_path`, `write_text_history_clip`, `pin_clip`, `delete_clip` |
+| `clip/` | History/Pinned Clip 命名与路径解析、文本/图片写入去重、置顶移动、显式删除、按需载荷读取 | `history_relative_path`, `write_text_history_clip`, `pin_clip`, `delete_clip`, `load_clip_text`, `load_clip_image` |
 | `clip_scan.rs` | 扫描并解析 Clip 文件、时间戳兜底与扫描警告 | `scan_clips`, `inspect_clip_file` |
 | `snippet/` | Snippet / Snippet Group 路径、frontmatter 白名单、目录扫描与 CRUD | `scan_snippets`, `create_snippet`, `update_snippet` |
 | `sidecar.rs` | 可选 `.meta.toml` Sidecar 路径解析与读写 | `is_sidecar_path`, `read_sidecar`, `write_sidecar` |
 | `image_meta.rs` / `model.rs` | 图片格式魔数与尺寸校验、领域数据模型 | `inspect_image`, `ClipSummary`, `Snippet` |
-| `local_cache/` | 本机 SQLite 缓存：schema、磁盘 stat 快照、增量 Reconcile、FTS5 查询与按需载荷读取 | `LocalCache::open`, `LocalCache::reconcile`, `LocalCache::load_clip_text`, `LocalCache::load_clip_image` |
+| `local_cache/` | 本机 SQLite 缓存：schema、磁盘 stat 快照、增量 Reconcile、FTS5 查询与分页搜索 | `LocalCache::open`, `LocalCache::reconcile`, `LocalCache::search` |
 | `local_cache/reconcile.rs` | 将磁盘快照与 `tracked_files` 对比，在单个事务内增量更新缓存并产出报告 | `LocalCache::reconcile`, `ReconcileReport` |
 | `local_cache/gc.rs` | 清理严格限定在 `history/` 内的历史 Clip、孤立 Sidecar 与空日期目录（含本地缓存行与缩略图） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
 | `local_cache/thumbnails.rs` | 后台线程生成有界 WebP 缩略图（`Local Cache/thumbnails/<hash>.webp`）、缩略图清理与内存回收 | `LocalCache::enqueue_thumbnail`, `LocalCache::generate_thumbnail`, `LocalCache::trim_memory` |
@@ -44,10 +44,10 @@
 
 约束：
 
-- `CoreEngine::open` 要求客户端显式传入位于 **Sync Folder** 之外的 `cache_dir`（`LocalCache::open` 会拒绝内部路径）；`FileWatcher::start` 的首轮 Reconcile 与 `config.toml` 警告在返回前同步送达监听器（即调用 `open` 的线程）。
+- `CoreEngine::open` 要求客户端显式传入位于 **Sync Folder** 之外的 `cache_dir`（`LocalCache::open` 会拒绝内部路径），并将传入的 `sync_folder` 与 `cache_dir` 转为绝对路径；`FileWatcher::start` 的首轮 Reconcile 与 `config.toml` 警告在返回前同步送达监听器（即调用 `open` 的线程）。
 - `CoreEventListener::on_event` 也在调用 `open`、`reconcile`、写方法或 `config` 写入的线程上同步调用（事件先于对应调用返回），其余来自文件监听线程；`on_event` 返回 `Err` 或用 `uniffi::` 异常时只记录日志，不中断事件流。客户端需自行切回主线程更新 UI。
 - 查询类方法按调用短持缓存锁；Clip / Snippet 写操作先登记 `record_self_write`（Clip 含 Sidecar；Snippet 仅限已写入且存在的文件，删除与分组目录重命名交给监听器防抖 Reconcile），再在锁内 Reconcile、锁外派发事件，监听器里回调引擎方法不会死锁。`delete_clip` 删除主文件与 Sidecar 后立即同步 Reconcile，由核心清理缓存行、缩略图与空的 `history/` 日期子目录并发出移除事件。`update_config` 故意**不**登记自写，让监听器像处理外部修改一样重新加载有效配置；`reconcile` 只发出 `config.toml` 警告与 zone 事件，`ConflictDetected` 仅由监听器防抖批处理发出，避免重复调用 `reconcile` 反复上报旧冲突。
-- `ClipSummary.thumbnail_path` 在 core 中相对 `Local Cache`（`thumbnails/<hash>.webp`）；FFI 输出绝对路径，且仅当缩略图文件已生成时返回 `Some`。完整文本与原始图片分别通过 `load_clip_text` / `load_clip_image` 按需读取，后者校验图片魔数、扩展名与 `history.max_image_size_mb`。
+- `ClipSummary.thumbnail_path` 在 core 中相对 `Local Cache`（`thumbnails/<hash>.webp`）；FFI 对图片条目输出基于绝对 `cache_dir` 的目标绝对路径，不等待缩略图异步生成完成。完整文本与原始图片分别通过 `load_clip_text` / `load_clip_image` 从 `Sync Folder` 按需读取（不持有缓存锁），后者校验图片魔数、扩展名与 `history.max_image_size_mb`。
 - `config()` 返回 `ConfigSnapshot`（有效配置、`existed`、逐字段回退警告）；`update_config` 校验并写回整个 `config.toml` 后返回重新加载的快照；`close()` 幂等地停止并 join 监听线程（引擎仍可用于查询与写入）；`Drop` 也会停止监听线程。
 - 绑定生成：`scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会生成并上传两种绑定）。
 - 预算基准：`core/foldclip-core/tests/benchmarks.rs` 用单个顺序测试守卫 1000 文件无变更 Reconcile < 50 ms 与查询 RSS < 200 MB（避免并行测试污染时间与 RSS 读数），并在 CI 中打印实测数据。
@@ -57,7 +57,7 @@
 1. **主动写入**：调用 `clip` / `snippet` / `config` 的写入 API → `atomic_write` 落盘 → 更新 `LocalCache` → 通过 `FileWatcher::record_self_write` 登记自写，避免监听回环。
 2. **外部变更**：`FileWatcher` 捕获文件系统事件 → 300 ms 滑动窗口合并 → 单次 `LocalCache::reconcile` → 通过 `CoreEventListener` 发出 `CoreEvent`。
 3. **自动清理**：首次 Reconcile 完成后延迟 15 秒、累计新增 20 条 History Clip 时或手动调用 `FileWatcher::run_gc` / CLI `gc` 触发 `LocalCache::run_gc`，只清理 `history/`。
-4. **读取与搜索**：列表查询只读 `LocalCache` 的轻量摘要（图片条目附带 `thumbnail_path`）；缩略图由后台队列异步生成到 `Local Cache`，完整文本、图片与 Snippet 正文按需惰性加载。
+4. **读取与搜索**：列表查询只读 `LocalCache` 的轻量摘要（图片条目附带 `thumbnail_path`）；缩略图由后台队列异步生成到 `Local Cache`，完整文本与图片从 `Sync Folder` 按需惰性加载，Snippet 正文按需读取。
 5. **内存回收**：客户端非活跃超过 15 秒或收到 `onTrimMemory` 时调用 `LocalCache::trim_memory` 执行 `PRAGMA shrink_memory` 并释放预编译语句缓存。
 6. **客户端边界**：原生 UI 只通过 `foldclip-ffi` 的 `CoreEngine` / `CoreEventListener` 与事件流交互，不直接扫描或解析 Sync Folder；`CoreError::InvalidUtf8.path` 与 `WriteVerificationFailed.path` 均为相对 Sync Folder 的 POSIX 路径。
 

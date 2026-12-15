@@ -16,11 +16,11 @@ pub mod watcher;
 
 pub use clip::{
     blake3_hex, delete_clip, format_utc_date_and_time, hash_prefix8, history_relative_path,
-    is_supported_image_extension, is_supported_text_extension, parse_history_relative_path,
-    parse_pinned_filename, parse_pinned_relative_path, pin_clip, pinned_relative_path, unpin_clip,
-    write_image_history_clip, write_text_history_clip, ClipOrigin, ClipWriteOutcome, MovedClip,
-    ParsedHistoryFilename, ParsedPinnedFilename, SidecarOption, WriteClipOptions, WrittenClip,
-    HASH_PREFIX_LEN,
+    is_supported_image_extension, is_supported_text_extension, load_clip_image, load_clip_text,
+    parse_history_relative_path, parse_pinned_filename, parse_pinned_relative_path, pin_clip,
+    pinned_relative_path, unpin_clip, write_image_history_clip, write_text_history_clip,
+    ClipOrigin, ClipWriteOutcome, MovedClip, ParsedHistoryFilename, ParsedPinnedFilename,
+    SidecarOption, WriteClipOptions, WrittenClip, HASH_PREFIX_LEN,
 };
 pub use clip_scan::{
     inspect_clip_file, scan_clips, scan_zone_clips, ClipScanResult, ClipScanWarning,

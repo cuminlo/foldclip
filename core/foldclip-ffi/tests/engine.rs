@@ -654,6 +654,17 @@ fn config_round_trip_warns_and_close_is_idempotent() {
     );
 }
 
+fn header_only_png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(b"IHDR");
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    out
+}
+
 fn wait_for_thumbnail(engine: &CoreEngine, hash: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -669,6 +680,86 @@ fn wait_for_thumbnail(engine: &CoreEngine, hash: &str) -> String {
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+#[test]
+fn image_summary_exposes_thumbnail_path_before_generation() {
+    let harness = open_engine();
+    let outcome = harness
+        .engine
+        .write_image_clip(header_only_png(16, 16), WriteClipOptions::default())
+        .expect("write header-only image");
+    let ClipWriteOutcome::Written(written) = outcome else {
+        panic!("image must be written");
+    };
+
+    let overview = harness.engine.history_overview().expect("overview");
+    let summary = overview
+        .visible_history
+        .iter()
+        .find(|clip| clip.relative_path == written.relative_path)
+        .expect("written image in overview");
+    let thumbnail = summary
+        .thumbnail_path
+        .as_deref()
+        .expect("thumbnail path is exposed before generation");
+    let expected = Path::new(&harness.engine.cache_dir_path())
+        .join("thumbnails")
+        .join(format!("{}.webp", written.hash));
+    assert_eq!(Path::new(thumbnail), expected);
+    assert!(Path::new(thumbnail).is_absolute());
+    assert!(!Path::new(thumbnail).exists());
+    assert_eq!(
+        harness
+            .engine
+            .thumbnail_path(written.hash)
+            .expect("thumbnail path"),
+        None
+    );
+}
+
+#[test]
+fn relative_open_paths_produce_absolute_paths_and_thumbnail() {
+    let cwd = std::env::current_dir().expect("current dir");
+    let sync = tempfile::tempdir_in(&cwd).expect("sync temp dir");
+    let cache = tempfile::tempdir_in(&cwd).expect("cache temp dir");
+    let sync_rel = sync
+        .path()
+        .strip_prefix(&cwd)
+        .expect("sync dir relative to cwd")
+        .to_string_lossy()
+        .into_owned();
+    let cache_rel = cache
+        .path()
+        .strip_prefix(&cwd)
+        .expect("cache dir relative to cwd")
+        .to_string_lossy()
+        .into_owned();
+
+    let engine = CoreEngine::open(sync_rel, cache_rel, Arc::new(RecordingListener::default()))
+        .expect("open with relative paths");
+    assert_eq!(Path::new(&engine.sync_folder_path()), sync.path());
+    assert_eq!(Path::new(&engine.cache_dir_path()), cache.path());
+
+    let outcome = engine
+        .write_image_clip(SAMPLE_PNG_A.to_vec(), WriteClipOptions::default())
+        .expect("write image");
+    let ClipWriteOutcome::Written(written) = outcome else {
+        panic!("image must be written");
+    };
+    let thumbnail = wait_for_thumbnail(&engine, &written.hash);
+    let expected = cache
+        .path()
+        .join("thumbnails")
+        .join(format!("{}.webp", written.hash));
+    assert_eq!(Path::new(&thumbnail), expected);
+    assert!(Path::new(&thumbnail).is_absolute());
+    let overview = engine.history_overview().expect("overview");
+    let summary = overview
+        .visible_history
+        .iter()
+        .find(|clip| clip.relative_path == written.relative_path)
+        .expect("written image in overview");
+    assert_eq!(summary.thumbnail_path.as_deref(), Some(thumbnail.as_str()));
 }
 
 #[test]

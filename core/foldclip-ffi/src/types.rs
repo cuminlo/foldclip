@@ -90,18 +90,15 @@ pub struct ClipSummary {
     pub image_width: Option<u32>,
     /// Pixel height for images.
     pub image_height: Option<u32>,
-    /// Absolute path of the cached thumbnail, when one exists in the `Local Cache`.
+    /// Absolute path of the cached thumbnail for image clips.
     pub thumbnail_path: Option<String>,
 }
 
 impl ClipSummary {
     pub(crate) fn from_core(summary: fc::ClipSummary, cache_dir: &Path) -> Self {
-        let thumbnail_path = summary.thumbnail_path.and_then(|relative| {
-            let absolute = cache_dir.join(relative);
-            absolute
-                .is_file()
-                .then(|| absolute.to_string_lossy().into_owned())
-        });
+        let thumbnail_path = summary
+            .thumbnail_path
+            .map(|relative| cache_dir.join(relative).to_string_lossy().into_owned());
         Self {
             id: summary.id,
             zone: ClipZone::from(summary.zone),
