@@ -326,36 +326,6 @@ fn generate_thumbnail_rejects_sources_over_configured_limit() {
 }
 
 #[test]
-fn stale_thumbnail_job_is_skipped_after_source_changes() {
-    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
-    let bytes = encode_format(&TestFormat::Png, 64, 64);
-    let written = match write_image_history_clip(
-        &folder,
-        &config,
-        &bytes,
-        &WriteClipOptions {
-            created_at_ms: Some(BASE_TS_MS),
-            ..WriteClipOptions::default()
-        },
-    )
-    .expect("write image clip")
-    {
-        ClipWriteOutcome::Written(written) => written,
-        ClipWriteOutcome::SkippedPinned { .. } => panic!("unexpected pinned dedup hit"),
-    };
-    cache
-        .reconcile(&folder, &config)
-        .expect("reconcile image clip");
-
-    let source = folder.root().join(&written.relative_path);
-    let replacement = encode_format(&TestFormat::Png, 32, 32);
-    fs::write(&source, &replacement).expect("replace source before flush");
-
-    cache.flush_thumbnails().expect("flush stale job");
-    assert!(!cache.thumbnail_path(&written.hash).expect("path").exists());
-}
-
-#[test]
 fn opening_an_existing_cache_backfills_missing_thumbnails() {
     let (_sync_temp, folder, cache_temp, mut cache, config) = setup_env();
     let bytes = encode_format(&TestFormat::Png, 48, 48);

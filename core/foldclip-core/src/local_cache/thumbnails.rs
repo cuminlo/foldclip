@@ -422,6 +422,35 @@ fn generate_thumbnail_file(
     atomic_write(dest_path, &encoded)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_stamp_detects_content_size_changes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("source.png");
+        fs::write(&path, b"first").expect("write source");
+        let stamp = SourceStamp::capture(&path).expect("capture stamp");
+
+        fs::write(&path, b"second").expect("rewrite source");
+
+        assert!(!stamp.matches(&path));
+    }
+
+    #[test]
+    fn source_stamp_treats_missing_sources_as_stale() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("source.png");
+        fs::write(&path, b"first").expect("write source");
+        let stamp = SourceStamp::capture(&path).expect("capture stamp");
+
+        fs::remove_file(&path).expect("remove source");
+
+        assert!(!stamp.matches(&path));
+    }
+}
+
 fn map_image_error(err: image::ImageError) -> FoldclipError {
     match err {
         image::ImageError::IoError(io_err) => FoldclipError::Io(io_err),
