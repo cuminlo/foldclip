@@ -67,6 +67,32 @@ impl WatcherEnv {
             Err(RecvTimeoutError::Disconnected) => panic!("listener channel disconnected"),
         }
     }
+
+    fn reconcile_cache(&self) {
+        let cache = self.watcher.cache();
+        let mut cache = cache.lock().expect("lock local cache");
+        cache
+            .reconcile(&self.folder, &SyncConfig::default())
+            .expect("reconcile local cache");
+    }
+}
+
+fn assert_no_conflict_event(env: &WatcherEnv, wait: Duration) {
+    let deadline = Instant::now() + wait;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match env.events.recv_timeout(remaining) {
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => panic!("listener channel disconnected"),
+            Ok(CoreEvent::ConflictDetected { .. }) => {
+                panic!("unexpected conflict event")
+            }
+            Ok(_) => {}
+        }
+    }
 }
 
 fn write_history_clip(folder: &SyncFolder, text: &str, created_at_ms: i64) -> String {
@@ -234,6 +260,7 @@ fn watcher_self_write_guard_suppresses_engine_writes_until_external_change() {
         b"engine self write",
     )
     .expect("engine self write");
+    env.reconcile_cache();
     env.watcher
         .record_self_write(&relative_path)
         .expect("record self write hash");
@@ -291,6 +318,25 @@ fn watcher_emits_conflict_events_for_snippets_conflict_copies() {
         }
         other => panic!("unexpected event: {other:?}"),
     }
+
+    atomic_write(
+        &env.folder.root().join("snippets/01_work/other.md"),
+        b"# Other\n\nsnippet body",
+    )
+    .expect("create unrelated snippet");
+    assert_eq!(
+        env.next_event(EVENT_TIMEOUT),
+        CoreEvent::SnippetsChanged {
+            added: 1,
+            updated: 0,
+            removed: 0,
+        }
+    );
+    assert_no_conflict_event(&env, Duration::from_millis(450));
+
+    fs::remove_file(env.folder.root().join(meta_conflict_rel))
+        .expect("delete conflict folder metadata");
+    assert_no_conflict_event(&env, Duration::from_millis(650));
 }
 
 #[test]
