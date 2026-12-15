@@ -26,10 +26,10 @@ Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** + **
 
 ## 构建与 CI 流程（节省本地磁盘）
 
-1. **CI 优先的 Rust 流程**：所有 Rust 编译、测试、`clippy` 与基准测试都在 GitHub Actions 上运行（`.github/workflows/ci.yml`）。**不要**在本地运行 `cargo build`、`cargo test` 或 `cargo clippy`，也**不要**在本地保留 `core/target/`。提交前在本地运行 `rustfmt --edition 2021 <files>` 是允许且推荐的，因为它不会编译或生成 `core/target/`。允许在推送前做一次临时类型检查：`tmp=$(mktemp -d); (cd core && CARGO_TARGET_DIR="$tmp" cargo check --locked --workspace --all-targets); rm -rf "$tmp"`（之后请删除该临时 target 目录）。
+1. **CI 优先的 Rust 流程**：所有 Rust 编译、测试、`clippy` 与基准测试都在 GitHub Actions 上运行（`.github/workflows/ci.yml`）。**不要**在本地运行 `cargo build`、`cargo test` 或 `cargo clippy`，也**不要**在本地保留 `core/target/`。提交前在本地运行 `rustfmt --edition 2021 <files>` 是允许且推荐的，因为它不会编译或生成 `core/target/`。允许在推送前做一次临时类型检查：`tmp=$(mktemp -d); (cd core && CARGO_TARGET_DIR="$tmp" cargo check --locked --workspace --all-targets); rm -rf "$tmp"`（之后请删除该临时 target 目录）。预算基准（1000 文件无变更 Reconcile < 50 ms、查询 RSS < 200 MB）位于 `core/foldclip-core/tests/benchmarks.rs`，随 `rust-test` job 运行并以 `--nocapture` 打印实测数据。
 2. **Lockfile 同步**：在 `Cargo.toml` 中添加或更新 Rust 依赖后，运行 `gh workflow run update-lockfile.yml --ref <branch>` 在 GitHub Actions 上重新生成 `core/Cargo.lock`。由于 `GITHUB_TOKEN` 推送不会触发 `on: push` CI 运行，如需立即进行 CI 验证，请在拉取后运行 `gh workflow run ci.yml --ref <branch>`。
 3. **Android 云端构建**：完整的 Android 构建（`cargo-ndk` 编译 `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`）在 GitHub Actions 上运行并上传 APK 产物。不要在本地安装 Android Studio、NDK、Gradle 或模拟器；通过 `gh run download` + `adb install -r` 在真机上测试。
-4. **macOS FFI 产物**：`foldclip-ffi` 二进制文件与 macOS Swift 绑定在 GitHub Actions 上构建。本地开发仅使用轻量预构建产物，或下载 CI 构建的 `.app`。
+4. **macOS FFI 产物**：`foldclip-ffi` 二进制文件与 macOS Swift 绑定在 GitHub Actions 上构建。本地开发仅使用轻量预构建产物，或下载 CI 构建的 `.app`。Swift / Kotlin 绑定源码由 `scripts/gen-bindings.sh <swift|kotlin> [out-dir]` 从编译好的 cdylib 生成（CI 的 `ffi-bindings` job 会生成两种绑定并上传 `uniffi-bindings` 产物）；本地运行同样使用临时 `CARGO_TARGET_DIR`，不要在本地保留 `core/target/`。
 5. **Git 分支与推送约定**：功能分支可以直接推送（`git push`）以触发 CI，并通过 `scripts/ci-failure.sh` 检查结果。合并到 `main` 以及关闭 GitHub Issues 仍需用户明确确认。
 6. **CI 结果与失败摘录**：运行 `scripts/ci-failure.sh [run-id]`；无参数时按当前 `HEAD` 的 SHA 等待对应运行，并输出简洁的结果或失败摘录，而不是原始日志。不要手写 `gh run list --limit 1` 或 `gh run watch`，以免拿到上一次运行。
 

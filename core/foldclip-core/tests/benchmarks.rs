@@ -1,0 +1,171 @@
+//! Budget benchmarks for the `Local Cache`: they run as ordinary tests so CI guards the
+//! budgets, and print the measured numbers when run with `-- --nocapture`:
+//!
+//! ```shell
+//! cargo test -p foldclip-core --test benchmarks -- --nocapture
+//! ```
+//!
+//! Budgets come from `AGENTS.md`: a 1000-file no-change `Reconcile` must stay under 50 ms and
+//! the whole engine under 200 MB resident memory.
+
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use foldclip_core::{
+    atomic_write, blake3_hex, history_relative_path, LocalCache, SearchOptions, SearchScope,
+    SyncConfig, SyncFolder,
+};
+use tempfile::TempDir;
+
+/// Number of `History Clip` files in the benchmark `Sync Folder`.
+const CLIP_COUNT: usize = 1_000;
+/// Payload per clip; large enough to make preview and search work realistic, small enough to
+/// stay fully indexed by FTS5.
+const CLIP_BYTES: usize = 4 * 1024;
+/// `AGENTS.md` budget for a no-change `Reconcile` of 1000 files.
+const RECONCILE_BUDGET: Duration = Duration::from_millis(50);
+/// `AGENTS.md` hard cap for resident memory.
+const MEMORY_BUDGET_BYTES: u64 = 200 * 1024 * 1024;
+/// Base fixture timestamp (2023-11-14T22:13:20Z); fixtures step by one second.
+const BASE_MS: i64 = 1_700_000_000_000;
+
+fn benchmark_folder(clip_count: usize) -> (TempDir, TempDir, SyncFolder) {
+    let sync = TempDir::new().expect("sync temp dir");
+    let cache = TempDir::new().expect("cache temp dir");
+    let folder = SyncFolder::init(sync.path()).expect("init sync folder");
+    let filler = "lorem ipsum dolor sit amet ".repeat(CLIP_BYTES / 28 + 1);
+    for index in 0..clip_count {
+        let mut text = format!("clip {index} ");
+        text.push_str(&filler);
+        text.truncate(CLIP_BYTES);
+        let relative = history_relative_path(
+            BASE_MS + index as i64 * 1_000,
+            &blake3_hex(text.as_bytes()),
+            "txt",
+        )
+        .expect("history relative path");
+        atomic_write(&folder.root().join(relative), text.as_bytes()).expect("write fixture");
+    }
+    (sync, cache, folder)
+}
+
+/// Resident set size of this process in bytes, read through `ps` (KiB on Linux and macOS).
+fn resident_bytes() -> u64 {
+    let output = Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("run ps");
+    let kib: u64 = String::from_utf8(output.stdout)
+        .expect("ps output is UTF-8")
+        .trim()
+        .parse()
+        .expect("ps prints the RSS in KiB");
+    kib * 1024
+}
+
+fn megabytes(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+#[test]
+fn thousand_file_no_change_reconcile_meets_budget() {
+    let (_sync, _cache, folder) = benchmark_folder(CLIP_COUNT);
+    let config = SyncConfig::default();
+    let mut cache = LocalCache::open(&folder, _cache.path()).expect("open local cache");
+    let initial = cache
+        .reconcile(&folder, &config)
+        .expect("initial reconcile");
+    assert_eq!(initial.clips_added, CLIP_COUNT);
+
+    // One warm-up run, then timed runs; the median is reported so a single scheduler hiccup
+    // cannot fail the budget.
+    cache
+        .reconcile(&folder, &config)
+        .expect("warm-up reconcile");
+    let mut samples: Vec<Duration> = Vec::with_capacity(15);
+    for _ in 0..15 {
+        let start = Instant::now();
+        let report = cache
+            .reconcile(&folder, &config)
+            .expect("no-change reconcile");
+        samples.push(start.elapsed());
+        assert_eq!(report.clips_added, 0);
+        assert_eq!(report.clips_updated, 0);
+        assert_eq!(report.clips_removed, 0);
+        assert_eq!(report.clips_unchanged, CLIP_COUNT);
+    }
+    samples.sort();
+    let median = samples[samples.len() / 2];
+    println!(
+        "no-change reconcile of {CLIP_COUNT} files: median {:.2} ms (min {:.2}, max {:.2}) over {} runs; budget {:.0} ms",
+        median.as_secs_f64() * 1000.0,
+        samples[0].as_secs_f64() * 1000.0,
+        samples[samples.len() - 1].as_secs_f64() * 1000.0,
+        samples.len(),
+        RECONCILE_BUDGET.as_secs_f64() * 1000.0,
+    );
+    assert!(
+        median < RECONCILE_BUDGET,
+        "no-change reconcile of {CLIP_COUNT} files took {median:?} (median), budget {RECONCILE_BUDGET:?}"
+    );
+}
+
+#[test]
+fn thousand_clip_queries_stay_within_memory_budget() {
+    let (_sync, _cache, folder) = benchmark_folder(CLIP_COUNT);
+    let config = SyncConfig::default();
+    let mut cache = LocalCache::open(&folder, _cache.path()).expect("open local cache");
+    cache
+        .reconcile(&folder, &config)
+        .expect("initial reconcile");
+    let after_reconcile = resident_bytes();
+
+    // The heaviest client paths: the panel overview, a search that returns every clip, and
+    // loading every full payload (what a "select all → copy" would do).
+    let mut results = None;
+    for _ in 0..20 {
+        let overview = cache
+            .query_history_overview(&config.display)
+            .expect("history overview");
+        assert_eq!(overview.visible_history.len(), 10);
+        results = Some(
+            cache
+                .search(
+                    "clip",
+                    SearchOptions {
+                        scope: SearchScope::ClipsAndSnippets,
+                        limit: CLIP_COUNT,
+                    },
+                )
+                .expect("search"),
+        );
+    }
+    let clips = results.expect("search ran").clips;
+    assert_eq!(clips.len(), CLIP_COUNT);
+    for clip in &clips {
+        let text = cache
+            .load_clip_text(&folder, &config, &clip.relative_path)
+            .expect("load clip text");
+        assert_eq!(text.len(), CLIP_BYTES);
+    }
+    let stats = cache.stats().expect("stats");
+    assert_eq!(stats.history_count, CLIP_COUNT);
+    let after_queries = resident_bytes();
+    cache.trim_memory().expect("trim memory");
+    let after_trim = resident_bytes();
+
+    println!(
+        "{CLIP_COUNT}-clip dataset ({:.1} MB on disk): RSS {:.1} MB after reconcile, {:.1} MB after 20 overview + full search rounds, {:.1} MB after trim_memory; budget {:.0} MB",
+        (CLIP_COUNT * CLIP_BYTES) as f64 / (1024.0 * 1024.0),
+        megabytes(after_reconcile),
+        megabytes(after_queries),
+        megabytes(after_trim),
+        megabytes(MEMORY_BUDGET_BYTES),
+    );
+    assert!(
+        after_queries < MEMORY_BUDGET_BYTES,
+        "queries over {CLIP_COUNT} clips pushed RSS to {:.1} MB, budget {:.0} MB",
+        megabytes(after_queries),
+        megabytes(MEMORY_BUDGET_BYTES)
+    );
+}

@@ -60,4 +60,7 @@ pub use sync_folder::{
     atomic_write, default_sync_folder_path, is_syncthing_conflict, resolve_sync_folder_path,
     should_ignore_path, SyncFolder, DEFAULT_SYNC_FOLDER_GITIGNORE, SYNC_FOLDER_ENV_VAR,
 };
-pub use watcher::{FileWatcher, GC_ADDED_HISTORY_THRESHOLD, GC_INITIAL_DELAY, WATCH_DEBOUNCE};
+pub use watcher::{
+    emit_config_warnings, emit_zone_changes, FileWatcher, GC_ADDED_HISTORY_THRESHOLD,
+    GC_INITIAL_DELAY, WATCH_DEBOUNCE,
+};

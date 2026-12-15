@@ -1,0 +1,426 @@
+//! [`CoreEngine`]: the long-lived UniFFI object owned by the native clients.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use foldclip_core::{
+    create_snippet, create_snippet_group, delete_snippet, delete_snippet_group, emit_zone_changes,
+    list_snippet_groups, list_snippets, pin_clip, read_snippet, unpin_clip, update_snippet,
+    update_snippet_group, write_image_history_clip, write_text_history_clip, FileWatcher,
+    LocalCache, ReconcileReport, ReconcileWarningKind, SearchOptions, SyncConfig, SyncFolder,
+};
+
+use crate::error::CoreError;
+use crate::listener::{CoreEventListener, ListenerBridge};
+use crate::types::{
+    widen, ClipSummary, ClipWriteOutcome, CreateSnippetGroupRequest, CreateSnippetRequest,
+    GcReport, HistoryOverview, MovedClip, SearchResults, SearchScope, Snippet, SnippetGroup,
+    SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
+};
+
+/// Owns the `Sync Folder`, the `Local Cache` and the background file watcher for one client.
+///
+/// Create with [`CoreEngine::open`]; dropping the last handle stops the watcher thread. Every
+/// method reloads `config.toml` first so edits made outside the app apply without a restart.
+#[derive(uniffi::Object)]
+pub struct CoreEngine {
+    folder: SyncFolder,
+    cache_dir: PathBuf,
+    listener: ListenerBridge,
+    /// The watcher's `Local Cache`, locked only for the duration of each query.
+    cache: Arc<Mutex<LocalCache>>,
+    watcher: FileWatcher,
+}
+
+#[uniffi::export]
+impl CoreEngine {
+    /// Opens (creating if needed) the `Sync Folder`, opens the `Local Cache` under `cache_dir`
+    /// (which must live outside the `Sync Folder`), runs an initial `Reconcile` and starts
+    /// watching. Initial events and `config.toml` warnings reach `listener` before this returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidPath`] if `cache_dir` is empty or inside the `Sync Folder`,
+    /// [`CoreError::Io`] if either directory cannot be created, and [`CoreError::LocalCache`] if
+    /// `index.db` cannot be opened.
+    #[uniffi::constructor]
+    pub fn open(
+        sync_folder: String,
+        cache_dir: String,
+        listener: Arc<dyn CoreEventListener>,
+    ) -> Result<Arc<Self>, CoreError> {
+        let folder = SyncFolder::init(&sync_folder)?;
+        let cache = LocalCache::open(&folder, &cache_dir)?;
+        let listener = ListenerBridge::new(listener);
+        let watcher = FileWatcher::start(folder.clone(), cache, Arc::new(listener.clone()))?;
+        let cache = watcher.cache();
+        Ok(Arc::new(Self {
+            folder,
+            cache_dir: PathBuf::from(cache_dir),
+            listener,
+            cache,
+            watcher,
+        }))
+    }
+
+    /// Absolute path of the `Sync Folder` this engine manages.
+    #[must_use]
+    pub fn sync_folder_path(&self) -> String {
+        self.folder.root().to_string_lossy().into_owned()
+    }
+
+    /// Absolute path of the `Local Cache` directory (`index.db`, thumbnails).
+    #[must_use]
+    pub fn cache_dir_path(&self) -> String {
+        self.cache_dir.to_string_lossy().into_owned()
+    }
+
+    /// Returns pinned clips, the visible history window and the remaining fold groups.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidConfig`] if `display.fold_group_size` is `0`, or a
+    /// [`CoreError::LocalCache`] / config error if the cache or `config.toml` cannot be read.
+    pub fn history_overview(&self) -> Result<HistoryOverview, CoreError> {
+        let config = self.load_config()?;
+        let cache = self.lock_cache();
+        Ok(cache.query_history_overview(&config.display)?.into())
+    }
+
+    /// Returns the clips of one fold group (see [`HistoryOverview::fold_groups`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidConfig`] if `display.fold_group_size` is `0`, or a
+    /// [`CoreError::LocalCache`] / config error if the cache or `config.toml` cannot be read.
+    pub fn fold_group_clips(&self, group_index: u32) -> Result<Vec<ClipSummary>, CoreError> {
+        let config = self.load_config()?;
+        let cache = self.lock_cache();
+        Ok(cache
+            .query_fold_group_clips(&config.display, widen(group_index))?
+            .into_iter()
+            .map(ClipSummary::from)
+            .collect())
+    }
+
+    /// Full-text search across clips and/or snippets, at most `limit` rows per section.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::LocalCache`] if the search index cannot be queried.
+    pub fn search(
+        &self,
+        query: String,
+        scope: SearchScope,
+        limit: u32,
+    ) -> Result<SearchResults, CoreError> {
+        let cache = self.lock_cache();
+        let results = cache.search(
+            &query,
+            SearchOptions {
+                scope: scope.into(),
+                limit: widen(limit),
+            },
+        )?;
+        Ok(results.into())
+    }
+
+    /// Loads the full UTF-8 text of a clip (`preview_text` is only a prefix).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if the file no longer exists and
+    /// [`CoreError::InvalidUtf8`] if it is not text.
+    pub fn load_clip_text(&self, relative_path: String) -> Result<String, CoreError> {
+        let config = self.load_config()?;
+        let cache = self.lock_cache();
+        Ok(cache.load_clip_text(&self.folder, &config, &relative_path)?)
+    }
+
+    /// Returns the indexed counts and total payload bytes of the `Sync Folder`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::LocalCache`] if the cache cannot be queried.
+    pub fn stats(&self) -> Result<SyncFolderStats, CoreError> {
+        Ok(self.lock_cache().stats()?.into())
+    }
+
+    /// Returns the absolute path of a cached thumbnail, or `None` when none has been generated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidInput`] if `hash` is not a BLAKE3 hex digest.
+    pub fn thumbnail_path(&self, hash: String) -> Result<Option<String>, CoreError> {
+        let path = self.lock_cache().thumbnail_path(&hash)?;
+        Ok(path.exists().then(|| path.to_string_lossy().into_owned()))
+    }
+
+    /// Re-scans the `Sync Folder` into the `Local Cache` and emits the resulting events
+    /// (including snippet conflict copies) to the listener. Use after the app returns from the
+    /// background or a sync tool finishes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a config, [`CoreError::Io`], or [`CoreError::LocalCache`] error.
+    pub fn reconcile(&self) -> Result<(), CoreError> {
+        let config = self.load_config()?;
+        let report = self.reconcile_cache(&config)?;
+        emit_zone_changes(&self.listener, &report);
+        for warning in &report.warnings {
+            if warning.kind == ReconcileWarningKind::ConflictSnippet {
+                foldclip_core::CoreEventListener::on_event(
+                    &self.listener,
+                    foldclip_core::CoreEvent::ConflictDetected {
+                        relative_path: warning.relative_path.clone(),
+                        message: warning.message.clone(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `History Clip` garbage collection now and emits `HistoryChanged` for removed clips.
+    ///
+    /// # Errors
+    ///
+    /// Returns a config, [`CoreError::Io`], or [`CoreError::LocalCache`] error.
+    pub fn run_gc(&self) -> Result<GcReport, CoreError> {
+        Ok(self.watcher.run_gc()?.into())
+    }
+
+    /// Releases SQLite page cache and cached image buffers. Call when hidden for 15 s or on
+    /// `onTrimMemory`; the next query re-reads what it needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::LocalCache`] if SQLite rejects the shrink.
+    pub fn trim_memory(&self) -> Result<(), CoreError> {
+        Ok(self.lock_cache().trim_memory()?)
+    }
+
+    /// Writes a text clip (deduplicated against history and pinned clips), then re-indexes and
+    /// emits `HistoryChanged`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::PayloadTooLarge`] beyond `history.max_text_size_mb` and
+    /// [`CoreError::InvalidTimestamp`] for an out-of-range `created_at_ms`.
+    pub fn write_text_clip(
+        &self,
+        text: String,
+        options: WriteClipOptions,
+    ) -> Result<ClipWriteOutcome, CoreError> {
+        let config = self.load_config()?;
+        let outcome = write_text_history_clip(&self.folder, &config, &text, &options.into())?;
+        self.finish_write(&config, &outcome)?;
+        Ok(outcome.into())
+    }
+
+    /// Writes an image clip (PNG / JPEG / WebP / GIF), then re-indexes and emits
+    /// `HistoryChanged`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidImage`] for undecodable bytes and
+    /// [`CoreError::PayloadTooLarge`] beyond `history.max_image_size_mb`.
+    pub fn write_image_clip(
+        &self,
+        bytes: Vec<u8>,
+        options: WriteClipOptions,
+    ) -> Result<ClipWriteOutcome, CoreError> {
+        let config = self.load_config()?;
+        let outcome = write_image_history_clip(&self.folder, &config, &bytes, &options.into())?;
+        self.finish_write(&config, &outcome)?;
+        Ok(outcome.into())
+    }
+
+    /// Moves a history clip into `pinned/`; emits `HistoryChanged` and `PinnedChanged`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if `relative_path` is not an indexed history clip.
+    pub fn pin_clip(&self, relative_path: String) -> Result<MovedClip, CoreError> {
+        let config = self.load_config()?;
+        let moved = pin_clip(&self.folder, &config, Path::new(&relative_path))?;
+        self.finish_moved_clip(&config, &moved)?;
+        Ok(moved.into())
+    }
+
+    /// Moves a pinned clip back into `history/`; emits `HistoryChanged` and `PinnedChanged`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if `relative_path` is not a pinned clip.
+    pub fn unpin_clip(&self, relative_path: String) -> Result<MovedClip, CoreError> {
+        let config = self.load_config()?;
+        let moved = unpin_clip(&self.folder, &config, Path::new(&relative_path))?;
+        self.finish_moved_clip(&config, &moved)?;
+        Ok(moved.into())
+    }
+
+    /// Creates `snippets/<dir_name>/` and emits `SnippetsChanged`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::AlreadyExists`] for a duplicate name or id.
+    pub fn create_snippet_group(
+        &self,
+        request: CreateSnippetGroupRequest,
+    ) -> Result<SnippetGroup, CoreError> {
+        let group = create_snippet_group(&self.folder, &request.into())?;
+        self.finish_snippet_write()?;
+        Ok(group.into())
+    }
+
+    /// Renames, reorders, enables or disables a snippet group.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if `group_id` is unknown.
+    pub fn update_snippet_group(
+        &self,
+        group_id: String,
+        request: UpdateSnippetGroupRequest,
+    ) -> Result<SnippetGroup, CoreError> {
+        let group = update_snippet_group(&self.folder, &group_id, &request.into())?;
+        self.finish_snippet_write()?;
+        Ok(group.into())
+    }
+
+    /// Deletes a snippet group and all of its snippets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if `group_id` is unknown.
+    pub fn delete_snippet_group(&self, group_id: String) -> Result<(), CoreError> {
+        delete_snippet_group(&self.folder, &group_id)?;
+        self.finish_snippet_write()
+    }
+
+    /// Creates a snippet from a title and body, then emits `SnippetsChanged`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] for an unknown `group_id` and
+    /// [`CoreError::AlreadyExists`] for a duplicate title.
+    pub fn create_snippet(&self, request: CreateSnippetRequest) -> Result<Snippet, CoreError> {
+        let snippet = create_snippet(&self.folder, &request.into())?;
+        self.finish_snippet_write()?;
+        Ok(snippet.into())
+    }
+
+    /// Updates a snippet's title, body, order or enabled flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if `relative_path` is not a snippet.
+    pub fn update_snippet(
+        &self,
+        relative_path: String,
+        request: UpdateSnippetRequest,
+    ) -> Result<Snippet, CoreError> {
+        let snippet = update_snippet(&self.folder, &relative_path, &request.into())?;
+        self.finish_snippet_write()?;
+        Ok(snippet.into())
+    }
+
+    /// Deletes a snippet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if `relative_path` is not a snippet.
+    pub fn delete_snippet(&self, relative_path: String) -> Result<(), CoreError> {
+        delete_snippet(&self.folder, &relative_path)?;
+        self.finish_snippet_write()
+    }
+
+    /// Returns every snippet group, in display order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`CoreError::Io`] or [`CoreError::Serialization`] error if a group's
+    /// `meta.toml` cannot be read.
+    pub fn list_snippet_groups(&self) -> Result<Vec<SnippetGroup>, CoreError> {
+        Ok(list_snippet_groups(&self.folder)?
+            .into_iter()
+            .map(SnippetGroup::from)
+            .collect())
+    }
+
+    /// Returns every snippet with its body, in display order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`CoreError::Io`] or [`CoreError::Serialization`] error if a snippet cannot be
+    /// read.
+    pub fn list_snippets(&self) -> Result<Vec<Snippet>, CoreError> {
+        Ok(list_snippets(&self.folder)?
+            .into_iter()
+            .map(Snippet::from)
+            .collect())
+    }
+
+    /// Returns one snippet with its body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if `relative_path` is not a snippet.
+    pub fn read_snippet(&self, relative_path: String) -> Result<Snippet, CoreError> {
+        Ok(read_snippet(&self.folder, &relative_path)?.into())
+    }
+}
+
+impl CoreEngine {
+    fn load_config(&self) -> Result<SyncConfig, CoreError> {
+        Ok(SyncConfig::load_from_folder(self.folder.root())?.config)
+    }
+
+    fn lock_cache(&self) -> MutexGuard<'_, LocalCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reconcile_cache(&self, config: &SyncConfig) -> Result<ReconcileReport, CoreError> {
+        Ok(self.lock_cache().reconcile(&self.folder, config)?)
+    }
+
+    /// Records the engine's own writes so the watcher skips them, re-indexes the folder once and
+    /// emits the zone changes synchronously.
+    fn finish_write(
+        &self,
+        config: &SyncConfig,
+        outcome: &foldclip_core::ClipWriteOutcome,
+    ) -> Result<(), CoreError> {
+        if let foldclip_core::ClipWriteOutcome::Written(written) = outcome {
+            self.watcher.record_self_write(&written.relative_path)?;
+            if let Some(sidecar) = &written.sidecar_relative_path {
+                self.watcher.record_self_write(sidecar)?;
+            }
+        }
+        self.emit_reconcile(config)
+    }
+
+    fn finish_moved_clip(
+        &self,
+        config: &SyncConfig,
+        moved: &foldclip_core::MovedClip,
+    ) -> Result<(), CoreError> {
+        self.watcher.record_self_write(&moved.to_relative_path)?;
+        if let Some(sidecar) = &moved.to_sidecar_relative_path {
+            self.watcher.record_self_write(sidecar)?;
+        }
+        self.emit_reconcile(config)
+    }
+
+    fn finish_snippet_write(&self) -> Result<(), CoreError> {
+        let config = self.load_config()?;
+        self.emit_reconcile(&config)
+    }
+
+    fn emit_reconcile(&self, config: &SyncConfig) -> Result<(), CoreError> {
+        let report = self.reconcile_cache(config)?;
+        emit_zone_changes(&self.listener, &report);
+        Ok(())
+    }
+}

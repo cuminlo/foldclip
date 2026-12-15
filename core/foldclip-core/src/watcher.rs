@@ -382,7 +382,11 @@ fn is_standard_history_clip_path(relative_path: &str) -> bool {
         || is_supported_image_extension(&parsed.extension)
 }
 
-fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileReport) {
+/// Dispatches one [`CoreEvent`] per clip zone whose counts changed in `report`.
+///
+/// Shared by the watcher thread and long-running embedders (for example `foldclip-ffi`) so every
+/// `Reconcile` produces the same event stream.
+pub fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileReport) {
     if report.history_added + report.history_updated + report.history_removed > 0 {
         listener.on_event(CoreEvent::HistoryChanged {
             added: report.history_added,
@@ -406,7 +410,8 @@ fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileReport)
     }
 }
 
-fn emit_config_warnings(listener: &dyn CoreEventListener, warnings: &[ConfigWarning]) {
+/// Dispatches one [`CoreEvent::ConfigWarning`] per entry in `warnings`.
+pub fn emit_config_warnings(listener: &dyn CoreEventListener, warnings: &[ConfigWarning]) {
     for warning in warnings {
         listener.on_event(CoreEvent::ConfigWarning {
             field: warning.field.clone(),

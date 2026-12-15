@@ -96,4 +96,36 @@ jobs:
 
       - name: Run unit and integration tests
         run: cargo test --locked --workspace
+      - name: Print budget benchmark measurements
+        run: cargo test --locked -p foldclip-core --test benchmarks -- --nocapture
+
+  ffi-bindings:
+    name: UniFFI Bindings
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "core -> target"
+
+      - name: Generate Swift and Kotlin bindings
+        run: |
+          scripts/gen-bindings.sh swift
+          scripts/gen-bindings.sh kotlin
+          test -f build/bindings/swift/foldclip-ffi.swift
+          test -f build/bindings/swift/foldclip-ffiFFI.h
+          test -f build/bindings/kotlin/uniffi/foldclip_ffi/foldclip_ffi.kt
+
+      - name: Upload bindings
+        uses: actions/upload-artifact@v4
+        with:
+          name: uniffi-bindings
+          path: build/bindings/
+          retention-days: 14
 
