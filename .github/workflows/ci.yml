@@ -133,7 +133,7 @@ jobs:
 
   macos-build:
     name: macOS Build & Test
-    runs-on: macos-latest
+    runs-on: macos-15
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
     steps:
