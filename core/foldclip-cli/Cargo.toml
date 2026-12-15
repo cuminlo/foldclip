@@ -10,3 +10,6 @@ foldclip-core = { path = "../foldclip-core" }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

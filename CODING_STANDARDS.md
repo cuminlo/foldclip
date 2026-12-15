@@ -33,5 +33,5 @@ When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the 
 
 ### Domain Consistency
 
-- **Ubiquitous language**: Use the exact terms defined in [`GLOSSARY.md`](GLOSSARY.md) (`Sync Folder`, `Clip`, `History Clip`, `Pinned Clip`, `Sidecar`, `Local Cache`, `Reconcile`, `Snippet`, `Snippet Group`) in symbols, error messages, and docs.
+- **Ubiquitous language**: Use the exact terms defined in [`GLOSSARY.md`](GLOSSARY.md) (`Sync Folder`, `Clip`, `History Clip`, `Pinned Clip`, `Sidecar`, `Local Cache`, `Reconcile`, `Snippet`, `Snippet Group`) in symbols, error messages, and docs. Even when an on-disk protocol filename uses another word (such as `_folder.toml`), Rust public types, error variants, and error messages must still use `SnippetGroup` rather than the forbidden term `Folder`.
 - **Core-only domain logic**: Keep storage protocol parsing, deduplication, and search logic inside `foldclip-core`, leaving native clients (`apps/macos/`, `apps/android/`) purely presentational.

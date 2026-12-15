@@ -1,0 +1,36 @@
+name: Update Cargo Lockfile
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-lockfile:
+    name: Sync core/Cargo.lock
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Regenerate Cargo.lock
+        working-directory: core
+        run: cargo generate-lockfile
+
+      - name: Commit and push updated Cargo.lock
+        run: |
+          if git diff --quiet core/Cargo.lock; then
+            echo "core/Cargo.lock is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add core/Cargo.lock
+          git commit -m "chore(core): sync Cargo.lock"
+          git push

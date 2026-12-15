@@ -7,3 +7,6 @@ description = "UniFFI bindings layer for Foldclip."
 
 [dependencies]
 foldclip-core = { path = "../foldclip-core" }
+
+[lints]
+workspace = true

@@ -4,28 +4,9 @@
 
 Foldclip is a cross-platform native clipboard and snippet manager (**macOS** + **Android**) built around the **Folder-as-Database** model.
 
-- **Shared Core**: Rust (`core/`) with Mozilla UniFFI bindings
+- **Shared Core**: Rust (`core/`: `foldclip-core`, `foldclip-ffi`, `foldclip-cli`) with Mozilla UniFFI bindings
 - **macOS Client**: Native Swift / SwiftUI / AppKit (`apps/macos/`)
 - **Android Client**: Native Kotlin / Jetpack Compose (`apps/android/`)
-
-## Planned Repository Layout
-
-```text
-foldclip/
-├── core/                  # Rust workspace: foldclip-core, foldclip-ffi (UniFFI), foldclip-cli
-├── apps/
-│   ├── macos/             # Native macOS app (Xcode / SwiftPM)
-│   └── android/           # Native Android app (Gradle)
-├── docs/
-│   ├── adr/               # Architecture Decision Records
-│   ├── agents/            # Agent workflow & tracker conventions
-│   ├── storage-protocol.md
-│   └── product-spec.md
-├── scripts/               # Cross-compilation & benchmark scripts
-├── GLOSSARY.md
-├── LICENSE
-└── README.md
-```
 
 ## Architectural Invariants
 
@@ -45,14 +26,16 @@ foldclip/
 
 ## Build & CI Workflow (Low Local Disk)
 
-1. **CI-First Rust Workflow**: All Rust compilation, tests, `clippy`, and benchmarks run on GitHub Actions (`.github/workflows/ci.yml`). Do **not** run `cargo build`, `cargo test`, or `cargo clippy` locally, and do **not** keep `core/target/` on the local machine.
-2. **Android Cloud Build**: Full Android builds (`cargo-ndk` compiling `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`) run on GitHub Actions and upload APK artifacts. Do not install Android Studio, NDK, Gradle, or emulators locally; test on device via `gh run download` + `adb install -r`.
-3. **macOS FFI Artifacts**: `foldclip-ffi` binaries and Swift bindings for macOS are built on GitHub Actions. Local development consumes only the lightweight prebuilt artifacts or downloads the CI-built `.app`.
-4. **Git Branch & Push Convention**: Feature branches may be pushed directly (`git push`) to trigger CI and checked via `gh run watch` / `gh run view --log-failed`. Merging into `main` and closing GitHub Issues still require explicit user confirmation.
+1. **CI-First Rust Workflow**: All Rust compilation, tests, `clippy`, and benchmarks run on GitHub Actions (`.github/workflows/ci.yml`). Do **not** run `cargo build`, `cargo test`, or `cargo clippy` locally, and do **not** keep `core/target/` on the local machine. Running `rustfmt --edition 2021 <files>` locally before committing is allowed and recommended because it does not compile or create `core/target/`.
+2. **Lockfile Sync**: After adding or updating Rust dependencies in `Cargo.toml`, run `gh workflow run update-lockfile.yml --ref <branch>` to regenerate `core/Cargo.lock` on GitHub Actions.
+3. **Android Cloud Build**: Full Android builds (`cargo-ndk` compiling `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`) run on GitHub Actions and upload APK artifacts. Do not install Android Studio, NDK, Gradle, or emulators locally; test on device via `gh run download` + `adb install -r`.
+4. **macOS FFI Artifacts**: `foldclip-ffi` binaries and Swift bindings for macOS are built on GitHub Actions. Local development consumes only the lightweight prebuilt artifacts or downloads the CI-built `.app`.
+5. **Git Branch & Push Convention**: Feature branches may be pushed directly (`git push`) to trigger CI and checked via `gh run watch` / `gh run view --log-failed`. Merging into `main` and closing GitHub Issues still require explicit user confirmation.
 
 ## Key Docs
 
 - Domain vocabulary: [`GLOSSARY.md`](GLOSSARY.md)
+- Review & judgement-call standards: [`CODING_STANDARDS.md`](CODING_STANDARDS.md)
 - Architecture decisions: [`docs/adr/`](docs/adr/)
 - Disk layout & sync safety: [`docs/storage-protocol.md`](docs/storage-protocol.md)
 - UX & platform specs: [`docs/product-spec.md`](docs/product-spec.md)
