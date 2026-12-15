@@ -70,6 +70,18 @@ pub struct ReconcileReport {
     pub clips_removed: usize,
     /// Number of unchanged `Clip` files skipped via `stat` comparison.
     pub clips_unchanged: usize,
+    /// Number of newly discovered `History Clip` files indexed.
+    pub history_added: usize,
+    /// Number of modified `History Clip` files re-indexed.
+    pub history_updated: usize,
+    /// Number of deleted `History Clip` records removed from `Local Cache`.
+    pub history_removed: usize,
+    /// Number of newly discovered `Pinned Clip` files indexed.
+    pub pinned_added: usize,
+    /// Number of modified `Pinned Clip` files re-indexed.
+    pub pinned_updated: usize,
+    /// Number of deleted `Pinned Clip` records removed from `Local Cache`.
+    pub pinned_removed: usize,
     /// Number of newly discovered `Snippet` files indexed.
     pub snippets_added: usize,
     /// Number of modified `Snippet` files re-indexed.

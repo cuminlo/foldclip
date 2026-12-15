@@ -22,7 +22,7 @@ use crate::snippet::{
     is_supported_snippet_extension, scan_snippets, SnippetWarningKind, FOLDER_META_FILE_NAME,
     UNCATEGORIZED_GROUP_ID,
 };
-use crate::sync_folder::{should_ignore_path, SyncFolder, SNIPPETS_DIR_NAME};
+use crate::sync_folder::{should_ignore_path, SyncFolder, PINNED_DIR_NAME, SNIPPETS_DIR_NAME};
 
 #[derive(Debug, Clone)]
 pub(super) struct SnippetIndexEntry {
@@ -169,6 +169,7 @@ impl LocalCache {
         for rel in &clips_to_remove {
             delete_clip_row(&tx, rel)?;
             report.clips_removed += 1;
+            record_removed_zone(&mut report, rel);
         }
 
         for item in pending_clips {
@@ -183,8 +184,10 @@ impl LocalCache {
                     upsert_clip_row(&tx, &indexed)?;
                     if item.is_existing {
                         report.clips_updated += 1;
+                        record_updated_zone(&mut report, &item.rel_path);
                     } else {
                         report.clips_added += 1;
+                        record_added_zone(&mut report, &item.rel_path);
                     }
                     next_tracked.insert(
                         item.rel_path,
@@ -210,6 +213,7 @@ impl LocalCache {
                     if item.is_existing {
                         delete_clip_row(&tx, &item.rel_path)?;
                         report.clips_removed += 1;
+                        record_removed_zone(&mut report, &item.rel_path);
                     }
                 }
             }
@@ -456,6 +460,36 @@ fn truncate_for_index(text: &str) -> String {
     let mut out = String::with_capacity(MAX_LARGE_TEXT_INDEX_BYTES);
     let _ = append_bounded_utf8(&mut out, text, MAX_LARGE_TEXT_INDEX_BYTES);
     out
+}
+
+fn clip_is_pinned(rel_path: &str) -> bool {
+    rel_path
+        .strip_prefix(PINNED_DIR_NAME)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn record_added_zone(report: &mut ReconcileReport, rel_path: &str) {
+    if clip_is_pinned(rel_path) {
+        report.pinned_added += 1;
+    } else {
+        report.history_added += 1;
+    }
+}
+
+fn record_updated_zone(report: &mut ReconcileReport, rel_path: &str) {
+    if clip_is_pinned(rel_path) {
+        report.pinned_updated += 1;
+    } else {
+        report.history_updated += 1;
+    }
+}
+
+fn record_removed_zone(report: &mut ReconcileReport, rel_path: &str) {
+    if clip_is_pinned(rel_path) {
+        report.pinned_removed += 1;
+    } else {
+        report.history_removed += 1;
+    }
 }
 
 fn map_clip_warning_kind(kind: ClipWarningKind) -> ReconcileWarningKind {
