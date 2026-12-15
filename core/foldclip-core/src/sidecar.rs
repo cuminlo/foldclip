@@ -10,18 +10,21 @@ use crate::sync_folder::atomic_write;
 /// Filename suffix for optional `Sidecar` metadata files paired with a `Clip`.
 pub const SIDECAR_SUFFIX: &str = ".meta.toml";
 
+/// Returns the clip stem when `file_name` is a sidecar filename (`<stem>.meta.toml`).
+pub(crate) fn sidecar_stem(file_name: &str) -> Option<&str> {
+    let suffix_start = file_name.len().checked_sub(SIDECAR_SUFFIX.len())?;
+    if suffix_start == 0 {
+        return None;
+    }
+    let (stem, suffix) = file_name.split_at(suffix_start);
+    suffix.eq_ignore_ascii_case(SIDECAR_SUFFIX).then_some(stem)
+}
+
 /// Returns `true` when `path` ends with `.meta.toml` (ASCII case-insensitive).
 pub fn is_sidecar_path(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(suffix_start) = name.len().checked_sub(SIDECAR_SUFFIX.len()) else {
-        return false;
-    };
-    suffix_start > 0
-        && name
-            .get(suffix_start..)
-            .is_some_and(|tail| tail.eq_ignore_ascii_case(SIDECAR_SUFFIX))
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| sidecar_stem(name).is_some())
 }
 
 /// Computes the `Sidecar` file path corresponding to `clip_path` (`<stem>.meta.toml`).

@@ -51,6 +51,8 @@ COMMANDS:
     snippets group-delete <group> [sync-folder]   Delete a Snippet Group and its Snippets
     reconcile [sync-folder] [--full]              Reconcile Local Cache incrementally (or from
                                                   scratch with --full) and print the report
+    gc [sync-folder]                              Run History Clip garbage collection and
+                                                  print the report
     stats [sync-folder]                           Print Clip/Snippet counts and total bytes
     help                                          Print this help message
 
@@ -132,6 +134,7 @@ pub(crate) enum Command {
     Reconcile {
         full: bool,
     },
+    Gc,
     Stats,
 }
 
@@ -253,6 +256,7 @@ pub(crate) fn parse_args(args: &[OsString]) -> Result<Option<ParsedArgs>, String
             )
         }
         "snippets" => parse_snippets(tokens)?,
+        "gc" => (Command::Gc, sync_only(tokens, "gc")?),
         "reconcile" => {
             let mut full = false;
             let (_, sync) = positionals(

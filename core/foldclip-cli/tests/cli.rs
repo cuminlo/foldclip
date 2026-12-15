@@ -717,6 +717,28 @@ fn reconcile_picks_up_external_files_incrementally_and_fully() {
 }
 
 #[test]
+fn gc_enforces_history_limits_from_config() {
+    let fixture = Fixture::initialized();
+    fixture.write_config("[history]\nmax_items = 1\nmax_age_days = 0\n");
+    fixture.write_sync_file("history/2026-01-02/030405000_aaaaaaaa.txt", b"older clip");
+    fixture.write_sync_file("history/2026-01-02/030406000_bbbbbbbb.txt", b"newer clip");
+
+    let out = fixture.ok(&["gc"]);
+    assert_eq!(
+        out,
+        format!(
+            "GC ({})\n  Clips removed: 1\n  Sidecars removed: 0\n  Thumbnails removed: 0\n  Empty date dirs removed: 0\n",
+            fixture.sync_str()
+        )
+    );
+    assert_eq!(
+        fixture.zone_files("history"),
+        vec!["history/2026-01-02/030406000_bbbbbbbb.txt".to_owned()]
+    );
+    assert!(fixture.ok(&["stats"]).contains("History Clips: 1\n"));
+}
+
+#[test]
 fn reconcile_full_rebuilds_index_db_from_scratch() {
     let fixture = Fixture::initialized();
     fixture.ok(&["add", "text", "rebuilt clip"]);
