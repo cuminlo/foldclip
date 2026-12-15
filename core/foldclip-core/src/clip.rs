@@ -43,15 +43,14 @@ pub struct ClipOrigin {
 impl ClipOrigin {
     /// Returns `true` when no origin metadata fields contain non-whitespace characters.
     pub fn is_empty(&self) -> bool {
-        non_empty_trimmed(&self.source_app).is_none()
-            && non_empty_trimmed(&self.source_app_name).is_none()
-            && non_empty_trimmed(&self.device).is_none()
+        non_empty_trimmed(self.source_app.as_deref()).is_none()
+            && non_empty_trimmed(self.source_app_name.as_deref()).is_none()
+            && non_empty_trimmed(self.device.as_deref()).is_none()
     }
 }
 
-pub(crate) fn non_empty_trimmed(value: &Option<String>) -> Option<String> {
+pub(crate) fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
     value
-        .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
@@ -204,6 +203,12 @@ pub fn is_supported_image_extension(ext: &str) -> bool {
 /// Returns [`FoldclipError::InvalidTimestamp`] if `created_at_ms` is negative or falls outside
 /// years `1970..=9999`.
 pub fn format_utc_date_and_time(created_at_ms: i64) -> Result<(String, String), FoldclipError> {
+    let (year, month, day, time) = utc_date_parts_and_time(created_at_ms)?;
+    let date = format!("{year:04}-{month:02}-{day:02}");
+    Ok((date, time))
+}
+
+fn utc_date_parts_and_time(created_at_ms: i64) -> Result<(i64, u32, u32, String), FoldclipError> {
     if created_at_ms < 0 {
         return Err(FoldclipError::InvalidTimestamp(created_at_ms));
     }
@@ -222,9 +227,8 @@ pub fn format_utc_date_and_time(created_at_ms: i64) -> Result<(String, String), 
     let second = rem / 1_000;
     let millis = rem % 1_000;
 
-    let date = format!("{year:04}-{month:02}-{day:02}");
     let time = format!("{hour:02}{minute:02}{second:02}{millis:03}");
-    Ok((date, time))
+    Ok((year, month, day, time))
 }
 
 /// Builds the standard relative path `history/YYYY-MM-DD/<HHMMSSmmm>_<hash8>.<ext>`.
@@ -258,9 +262,8 @@ pub fn pinned_relative_path(
     ext: &str,
 ) -> Result<PathBuf, FoldclipError> {
     let (clean_ext, hash8) = validate_clip_extension_and_hash8(full_hash, ext)?;
-    let (date_str, time_str) = format_utc_date_and_time(created_at_ms)?;
-    let compact_date = format!("{}{}{}", &date_str[0..4], &date_str[5..7], &date_str[8..10]);
-    let file_name = format!("{compact_date}T{time_str}Z_{hash8}.{clean_ext}");
+    let (year, month, day, time_str) = utc_date_parts_and_time(created_at_ms)?;
+    let file_name = format!("{year:04}{month:02}{day:02}T{time_str}Z_{hash8}.{clean_ext}");
     Ok(Path::new(PINNED_DIR_NAME).join(file_name))
 }
 
@@ -484,17 +487,20 @@ fn move_clip_between_zones(
         ))
     })?;
     fs::create_dir_all(dst_parent)?;
-    fs::rename(&src_abs, &dst_abs)?;
+    if let Err(err) = fs::rename(&src_abs, &dst_abs) {
+        cleanup_empty_zone_parents(&dst_abs, folder, target_zone);
+        return Err(FoldclipError::Io(err));
+    }
 
     if let Some(src_sc) = &src_sidecar_abs {
         if let Err(err) = fs::rename(src_sc, &dst_sidecar_abs) {
             let _ = fs::rename(&dst_abs, &src_abs);
-            let _ = fs::remove_dir(dst_parent);
+            cleanup_empty_zone_parents(&dst_abs, folder, target_zone);
             return Err(FoldclipError::Io(err));
         }
     } else if let Err(err) = remove_file_if_exists(&dst_sidecar_abs) {
         let _ = fs::rename(&dst_abs, &src_abs);
-        let _ = fs::remove_dir(dst_parent);
+        cleanup_empty_zone_parents(&dst_abs, folder, target_zone);
         return Err(err);
     }
 
@@ -646,9 +652,9 @@ fn write_history_clip_inner(
             let sidecar_meta = SidecarMetadata {
                 schema: SidecarMetadata::CURRENT_SCHEMA,
                 created_at_ms,
-                source_app: non_empty_trimmed(&origin.source_app),
-                source_app_name: non_empty_trimmed(&origin.source_app_name),
-                device: non_empty_trimmed(&origin.device),
+                source_app: non_empty_trimmed(origin.source_app.as_deref()),
+                source_app_name: non_empty_trimmed(origin.source_app_name.as_deref()),
+                device: non_empty_trimmed(origin.device.as_deref()),
             };
             let sidecar_abs = match write_sidecar(&new_abs_path, &sidecar_meta) {
                 Ok(path) => path,

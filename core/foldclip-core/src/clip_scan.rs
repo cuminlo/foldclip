@@ -14,13 +14,16 @@ use crate::clip::{
 };
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
-use crate::image_meta::inspect_image_file;
+use crate::image_meta::{inspect_image_file, ImageFormat};
 use crate::model::{ClipKind, ClipZone};
 use crate::sidecar::{is_sidecar_path, read_sidecar, sidecar_path_for};
 use crate::sync_folder::{
     is_syncthing_conflict, should_ignore_path, SyncFolder, HISTORY_DIR_NAME, PINNED_DIR_NAME,
 };
 
+/// Maximum UTF-8 bytes retained for `ParsedClip::preview_text` during read-only scans.
+/// Keeps list/scan memory usage bounded for large text files (up to 10 MiB) while providing
+/// enough context for summary previews.
 const MAX_PREVIEW_BYTES: usize = 512;
 
 /// Origin of the resolved `created_at_ms` timestamp for a parsed `Clip`.
@@ -352,6 +355,12 @@ fn inspect_clip_file_with_warnings(
         }
         ClipKind::Image => {
             let image_meta = inspect_image_file(&abs_path)?;
+            if !matches_image_extension(ext, image_meta.format) {
+                return Err(FoldclipError::InvalidImage(format!(
+                    "file extension '.{ext}' does not match detected {:?} image header",
+                    image_meta.format
+                )));
+            }
             let hash = blake3_file_hex(&abs_path)?;
             (
                 hash,
@@ -381,23 +390,30 @@ fn inspect_clip_file_with_warnings(
 
     if let Ok(sidecar_meta) = fs::symlink_metadata(&sidecar_abs) {
         if sidecar_meta.is_file() {
+            let sidecar_rel = sidecar_path_for(&normalized_rel)
+                .map(|rel| to_posix_relative_path(&rel))
+                .unwrap_or_else(|_| format!("{posix_rel}.meta.toml"));
             match read_sidecar(&sidecar_abs) {
                 Ok(parsed_sidecar) => {
-                    if let Ok(rel) = sidecar_abs.strip_prefix(folder.root()) {
-                        sidecar_relative_path = Some(to_posix_relative_path(rel));
+                    sidecar_relative_path = Some(sidecar_rel.clone());
+                    if format_utc_date_and_time(parsed_sidecar.created_at_ms).is_ok() {
+                        sidecar_ts = Some(parsed_sidecar.created_at_ms);
+                    } else if let Some(warning_list) = warnings {
+                        warning_list.push(ClipScanWarning {
+                            relative_path: sidecar_rel,
+                            kind: ClipWarningKind::InvalidSidecar,
+                            message: format!(
+                                "invalid sidecar created_at_ms timestamp: {}",
+                                parsed_sidecar.created_at_ms
+                            ),
+                        });
                     }
-                    sidecar_ts = Some(parsed_sidecar.created_at_ms)
-                        .filter(|ts| format_utc_date_and_time(*ts).is_ok());
-                    source_app = non_empty_trimmed(&parsed_sidecar.source_app);
-                    source_app_name = non_empty_trimmed(&parsed_sidecar.source_app_name);
-                    device = non_empty_trimmed(&parsed_sidecar.device);
+                    source_app = non_empty_trimmed(parsed_sidecar.source_app.as_deref());
+                    source_app_name = non_empty_trimmed(parsed_sidecar.source_app_name.as_deref());
+                    device = non_empty_trimmed(parsed_sidecar.device.as_deref());
                 }
                 Err(err) => {
                     if let Some(warning_list) = warnings {
-                        let sidecar_rel = sidecar_abs
-                            .strip_prefix(folder.root())
-                            .map(to_posix_relative_path)
-                            .unwrap_or_else(|_| sidecar_abs.display().to_string());
                         warning_list.push(ClipScanWarning {
                             relative_path: sidecar_rel,
                             kind: ClipWarningKind::InvalidSidecar,
@@ -530,6 +546,15 @@ fn append_preview_bounded(preview: &mut String, text: &str) {
 fn system_time_to_utc_millis(time: SystemTime) -> Option<i64> {
     let elapsed = time.duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(elapsed.as_millis()).ok()
+}
+
+fn matches_image_extension(ext: &str, format: ImageFormat) -> bool {
+    match format {
+        ImageFormat::Png => ext.eq_ignore_ascii_case("png"),
+        ImageFormat::Jpeg => ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"),
+        ImageFormat::Webp => ext.eq_ignore_ascii_case("webp"),
+        ImageFormat::Gif => ext.eq_ignore_ascii_case("gif"),
+    }
 }
 
 fn sort_parsed_clips(clips: &mut [ParsedClip]) {
@@ -835,6 +860,22 @@ mod tests {
         )
         .expect("write corrupt sidecar");
 
+        // Tier 3b: manual file with out-of-range sidecar created_at_ms also falls back to mtime and warns.
+        let manual_bad_ts = folder.history_dir().join("bad_ts.txt");
+        atomic_write(&manual_bad_ts, b"content survives negative sidecar ts")
+            .expect("write manual bad ts clip");
+        write_sidecar(
+            &manual_bad_ts,
+            &SidecarMetadata {
+                schema: SidecarMetadata::CURRENT_SCHEMA,
+                created_at_ms: -42,
+                source_app: None,
+                source_app_name: None,
+                device: None,
+            },
+        )
+        .expect("write negative ts sidecar");
+
         let scanned = scan_zone_clips(&folder, &config, ClipZone::History).expect("scan history");
         let tier3 = scanned
             .clips
@@ -845,6 +886,17 @@ mod tests {
         assert!(scanned.warnings.iter().any(|warning| {
             warning.kind == ClipWarningKind::InvalidSidecar
                 && warning.relative_path == "history/bad_meta.meta.toml"
+        }));
+
+        let tier3b = scanned
+            .clips
+            .iter()
+            .find(|clip| clip.relative_path == "history/bad_ts.txt")
+            .expect("manual clip with negative sidecar ts still included");
+        assert_eq!(tier3b.timestamp_source, TimestampSource::ModifiedTime);
+        assert!(scanned.warnings.iter().any(|warning| {
+            warning.kind == ClipWarningKind::InvalidSidecar
+                && warning.relative_path == "history/bad_ts.meta.toml"
         }));
     }
 
@@ -867,6 +919,11 @@ mod tests {
         )
         .expect("write forged png");
         atomic_write(
+            &folder.history_dir().join("mismatched.jpg"),
+            &sample_png_bytes(32, 32),
+        )
+        .expect("write png bytes with .jpg extension");
+        atomic_write(
             &folder.pinned_dir().join("too_big.log"),
             &vec![b'x'; (1024 * 1024) + 1],
         )
@@ -887,6 +944,7 @@ mod tests {
             .collect();
         assert!(warning_kinds.contains(&("history/bad_utf8.txt", ClipWarningKind::InvalidUtf8)));
         assert!(warning_kinds.contains(&("history/forged.png", ClipWarningKind::InvalidImage)));
+        assert!(warning_kinds.contains(&("history/mismatched.jpg", ClipWarningKind::InvalidImage)));
         assert!(warning_kinds.contains(&("pinned/too_big.log", ClipWarningKind::PayloadTooLarge)));
         assert!(warning_kinds.contains(&("pinned/too_big.png", ClipWarningKind::PayloadTooLarge)));
 

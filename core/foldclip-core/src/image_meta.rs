@@ -1,7 +1,7 @@
 //! Magic-header validation and dimension inspection for supported image payloads.
 
 use std::fs::File;
-use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::error::FoldclipError;
@@ -9,11 +9,15 @@ use crate::error::FoldclipError;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const PNG_IHDR_LENGTH: u32 = 13;
 
+/// Leading bytes sufficient to identify and read headers of PNG (24B), GIF (10B), WebP VP8X (30B),
+/// and the JPEG SOI magic prefix (2B) without buffering the rest of an image file.
+const HEADER_PROBE_LEN: usize = 32;
+
 // JPEG marker bytes used when scanning for Start-Of-Frame (SOF) dimensions.
 const JPEG_MARKER_PREFIX: u8 = 0xFF;
 const JPEG_MARKER_TEM: u8 = 0x01;
 const JPEG_MARKER_RST_START: u8 = 0xD0;
-const JPEG_MARKER_RST_END: u8 = 0xD8;
+const JPEG_MARKER_RST_END: u8 = 0xD7;
 const JPEG_MARKER_SOS: u8 = 0xDA;
 const JPEG_MARKER_EOI: u8 = 0xD9;
 const JPEG_MARKER_SOF_START: u8 = 0xC0;
@@ -72,21 +76,11 @@ pub fn inspect_image(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
         ));
     }
 
-    let metadata = if bytes.starts_with(PNG_MAGIC) {
-        parse_png(bytes)?
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        parse_gif(bytes)?
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        parse_webp(bytes)?
-    } else if bytes.starts_with(&[0xFF, 0xD8]) {
-        parse_jpeg(bytes)?
-    } else {
-        return Err(FoldclipError::InvalidImage(
-            "unrecognized image magic header".to_owned(),
-        ));
-    };
-
-    validate_dimensions(metadata)
+    let total_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    inspect_image_with_jpeg(bytes, || {
+        let mut cursor = Cursor::new(bytes);
+        parse_jpeg_reader(&mut cursor, total_len)
+    })
 }
 
 /// Inspects an image file on disk without reading the entire payload into memory.
@@ -108,11 +102,22 @@ pub fn inspect_image_file(path: &Path) -> Result<ImageMetadata, FoldclipError> {
         ));
     }
 
-    let header_len = usize::try_from(file_len.min(32)).unwrap_or(32);
-    let mut header = [0u8; 32];
+    let header_len = usize::try_from(file_len.min(u64::try_from(HEADER_PROBE_LEN).unwrap_or(32)))
+        .unwrap_or(HEADER_PROBE_LEN);
+    let mut header = [0u8; HEADER_PROBE_LEN];
     file.read_exact(&mut header[..header_len])?;
     let head = &header[..header_len];
 
+    inspect_image_with_jpeg(head, || {
+        let mut reader = BufReader::new(file);
+        parse_jpeg_reader(&mut reader, file_len)
+    })
+}
+
+fn inspect_image_with_jpeg<F>(head: &[u8], parse_jpeg_fn: F) -> Result<ImageMetadata, FoldclipError>
+where
+    F: FnOnce() -> Result<ImageMetadata, FoldclipError>,
+{
     let metadata = if head.starts_with(PNG_MAGIC) {
         parse_png(head)?
     } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
@@ -120,7 +125,7 @@ pub fn inspect_image_file(path: &Path) -> Result<ImageMetadata, FoldclipError> {
     } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
         parse_webp(head)?
     } else if head.starts_with(&[0xFF, 0xD8]) {
-        parse_jpeg_file(&mut file, file_len)?
+        parse_jpeg_fn()?
     } else {
         return Err(FoldclipError::InvalidImage(
             "unrecognized image magic header".to_owned(),
@@ -241,98 +246,24 @@ fn parse_webp(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
     }
 }
 
-fn parse_jpeg(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
-    let mut pos = 2usize;
-
-    while pos < bytes.len() {
-        if bytes.get(pos) != Some(&JPEG_MARKER_PREFIX) {
-            return Err(FoldclipError::InvalidImage(
-                "malformed JPEG marker stream".to_owned(),
-            ));
-        }
-
-        while bytes.get(pos) == Some(&JPEG_MARKER_PREFIX) {
-            pos += 1;
-        }
-
-        let marker = *bytes
-            .get(pos)
-            .ok_or_else(|| FoldclipError::InvalidImage("truncated JPEG marker".to_owned()))?;
-        pos += 1;
-
-        if marker == JPEG_MARKER_EOI || marker == JPEG_MARKER_SOS {
-            break;
-        }
-
-        // Standalone markers without a segment length field.
-        if marker == JPEG_MARKER_TEM
-            || (JPEG_MARKER_RST_START..=JPEG_MARKER_RST_END).contains(&marker)
-        {
-            continue;
-        }
-
-        let seg_len = read_be_u16(bytes, pos)
-            .map(usize::from)
-            .ok_or_else(|| FoldclipError::InvalidImage("truncated JPEG segment".to_owned()))?;
-        if seg_len < 2 {
-            return Err(FoldclipError::InvalidImage(
-                "invalid JPEG segment length".to_owned(),
-            ));
-        }
-
-        let is_sof = (JPEG_MARKER_SOF_START..=JPEG_MARKER_SOF_END).contains(&marker)
-            && !matches!(marker, JPEG_MARKER_DHT | JPEG_MARKER_JPG | JPEG_MARKER_DAC);
-        if is_sof {
-            if seg_len < 7 {
-                return Err(FoldclipError::InvalidImage(
-                    "invalid JPEG SOF segment length".to_owned(),
-                ));
-            }
-            let height = read_be_u16(bytes, pos + 3).ok_or_else(|| {
-                FoldclipError::InvalidImage("truncated JPEG SOF height".to_owned())
-            })?;
-            let width = read_be_u16(bytes, pos + 5).ok_or_else(|| {
-                FoldclipError::InvalidImage("truncated JPEG SOF width".to_owned())
-            })?;
-            return Ok(ImageMetadata {
-                format: ImageFormat::Jpeg,
-                width: u32::from(width),
-                height: u32::from(height),
-            });
-        }
-
-        pos = pos
-            .checked_add(seg_len)
-            .filter(|&next| next <= bytes.len())
-            .ok_or_else(|| FoldclipError::InvalidImage("truncated JPEG segment body".to_owned()))?;
-    }
-
-    Err(FoldclipError::InvalidImage(
-        "JPEG missing Start-Of-Frame (SOF) header".to_owned(),
-    ))
-}
-
-fn parse_jpeg_file(file: &mut File, file_len: u64) -> Result<ImageMetadata, FoldclipError> {
-    file.seek(SeekFrom::Start(2))?;
-    let mut reader = BufReader::new(file);
+fn parse_jpeg_reader<R: Read + Seek>(
+    reader: &mut R,
+    total_len: u64,
+) -> Result<ImageMetadata, FoldclipError> {
+    reader.seek(SeekFrom::Start(2))?;
     let mut pos = 2u64;
 
-    while pos < file_len {
-        let prefix = read_jpeg_u8(
-            &mut reader,
-            &mut pos,
-            file_len,
-            "malformed JPEG marker stream",
-        )?;
+    while pos < total_len {
+        let prefix = read_jpeg_u8(reader, &mut pos, total_len, "malformed JPEG marker stream")?;
         if prefix != JPEG_MARKER_PREFIX {
             return Err(FoldclipError::InvalidImage(
                 "malformed JPEG marker stream".to_owned(),
             ));
         }
 
-        let mut marker = read_jpeg_u8(&mut reader, &mut pos, file_len, "truncated JPEG marker")?;
+        let mut marker = read_jpeg_u8(reader, &mut pos, total_len, "truncated JPEG marker")?;
         while marker == JPEG_MARKER_PREFIX {
-            marker = read_jpeg_u8(&mut reader, &mut pos, file_len, "truncated JPEG marker")?;
+            marker = read_jpeg_u8(reader, &mut pos, total_len, "truncated JPEG marker")?;
         }
 
         if marker == JPEG_MARKER_EOI || marker == JPEG_MARKER_SOS {
@@ -347,7 +278,7 @@ fn parse_jpeg_file(file: &mut File, file_len: u64) -> Result<ImageMetadata, Fold
         }
 
         let seg_len_bytes =
-            read_jpeg_exact::<2>(&mut reader, &mut pos, file_len, "truncated JPEG segment")?;
+            read_jpeg_exact::<2, _>(reader, &mut pos, total_len, "truncated JPEG segment")?;
         let seg_len = u16::from_be_bytes(seg_len_bytes);
         if seg_len < 2 {
             return Err(FoldclipError::InvalidImage(
@@ -363,10 +294,10 @@ fn parse_jpeg_file(file: &mut File, file_len: u64) -> Result<ImageMetadata, Fold
                     "invalid JPEG SOF segment length".to_owned(),
                 ));
             }
-            let sof = read_jpeg_exact::<5>(
-                &mut reader,
+            let sof = read_jpeg_exact::<5, _>(
+                reader,
                 &mut pos,
-                file_len,
+                total_len,
                 "truncated JPEG SOF dimensions",
             )?;
             let height = u16::from_be_bytes([sof[1], sof[2]]);
@@ -381,9 +312,9 @@ fn parse_jpeg_file(file: &mut File, file_len: u64) -> Result<ImageMetadata, Fold
         let skip_len = u64::from(seg_len - 2);
         let next_pos = pos
             .checked_add(skip_len)
-            .filter(|&next| next <= file_len)
+            .filter(|&next| next <= total_len)
             .ok_or_else(|| FoldclipError::InvalidImage("truncated JPEG segment body".to_owned()))?;
-        reader.seek_relative(i64::from(seg_len - 2))?;
+        reader.seek(SeekFrom::Current(i64::from(seg_len - 2)))?;
         pos = next_pos;
     }
 
@@ -392,26 +323,26 @@ fn parse_jpeg_file(file: &mut File, file_len: u64) -> Result<ImageMetadata, Fold
     ))
 }
 
-fn read_jpeg_u8(
-    reader: &mut BufReader<&mut File>,
+fn read_jpeg_u8<R: Read>(
+    reader: &mut R,
     pos: &mut u64,
-    file_len: u64,
+    total_len: u64,
     truncated_msg: &str,
 ) -> Result<u8, FoldclipError> {
-    let [byte] = read_jpeg_exact::<1>(reader, pos, file_len, truncated_msg)?;
+    let [byte] = read_jpeg_exact::<1, _>(reader, pos, total_len, truncated_msg)?;
     Ok(byte)
 }
 
-fn read_jpeg_exact<const N: usize>(
-    reader: &mut BufReader<&mut File>,
+fn read_jpeg_exact<const N: usize, R: Read>(
+    reader: &mut R,
     pos: &mut u64,
-    file_len: u64,
+    total_len: u64,
     truncated_msg: &str,
 ) -> Result<[u8; N], FoldclipError> {
     let n_u64 = u64::try_from(N).unwrap_or(u64::MAX);
     let next_pos = pos
         .checked_add(n_u64)
-        .filter(|&next| next <= file_len)
+        .filter(|&next| next <= total_len)
         .ok_or_else(|| FoldclipError::InvalidImage(truncated_msg.to_owned()))?;
     let mut buf = [0u8; N];
     if let Err(err) = reader.read_exact(&mut buf) {
@@ -427,10 +358,6 @@ fn read_jpeg_exact<const N: usize>(
 fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
     let end = offset.checked_add(N)?;
     bytes.get(offset..end)?.try_into().ok()
-}
-
-fn read_be_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    read_array::<2>(bytes, offset).map(u16::from_be_bytes)
 }
 
 fn read_le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
