@@ -109,16 +109,14 @@ impl SyncConfig {
     /// An existing but unreadable `config.toml` (non-UTF8 content, a directory at that path,
     /// permission errors, ...) likewise falls back to the full default config with a single
     /// warning and `existed = true`, so a damaged config never blocks startup.
+    ///
+    /// # Errors
+    ///
+    /// Currently infallible: missing, unreadable, and malformed configs all fall back to
+    /// defaults (with `existed`/`warnings` describing what happened) instead of failing. The
+    /// `Result` is retained for a stable signature.
     pub fn load_from_folder(root: &Path) -> Result<ConfigLoadResult, FoldclipError> {
         let path = root.join(CONFIG_FILE_NAME);
-        if !path.exists() {
-            return Ok(ConfigLoadResult {
-                config: Self::default(),
-                warnings: Vec::new(),
-                existed: false,
-            });
-        }
-
         let raw = match fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(err) if err.kind() == ErrorKind::NotFound => {

@@ -467,6 +467,52 @@ pub(crate) fn utf8(value: &OsStr, what: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{what} must be valid UTF-8"))
 }
 
+/// Accumulates the mutually exclusive `--order` / `--clear-order` flags of the snippet
+/// update commands into a single [`OrderUpdate`].
+pub(crate) struct OrderAccumulator {
+    order: OrderUpdate,
+    order_given: bool,
+    clear_given: bool,
+}
+
+impl OrderAccumulator {
+    pub(crate) fn new() -> Self {
+        Self {
+            order: OrderUpdate::Keep,
+            order_given: false,
+            clear_given: false,
+        }
+    }
+
+    pub(crate) fn set(&mut self, value: &OsStr) -> Result<(), String> {
+        if self.clear_given {
+            return Err("--order and --clear-order are mutually exclusive".to_owned());
+        }
+        self.order_given = true;
+        self.order = OrderUpdate::Set(parse_number(value, "--order")?);
+        Ok(())
+    }
+
+    pub(crate) fn clear(&mut self) -> Result<(), String> {
+        if self.order_given {
+            return Err("--order and --clear-order are mutually exclusive".to_owned());
+        }
+        self.clear_given = true;
+        self.order = OrderUpdate::Clear;
+        Ok(())
+    }
+
+    pub(crate) fn into_order(self) -> OrderUpdate {
+        self.order
+    }
+}
+
+impl Default for OrderAccumulator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub(crate) fn parse_number<T: std::str::FromStr>(value: &OsStr, name: &str) -> Result<T, String> {
     value
         .to_str()
@@ -668,60 +714,40 @@ pub(crate) fn parse_snippets(tokens: &[OsString]) -> Result<(Command, Option<Pat
             let mut title = None;
             let mut body = None;
             let mut enabled = None;
-            let mut order = OrderUpdate::Keep;
-            let mut order_given = false;
-            let mut clear_given = false;
-            let (values, sync) =
-                positionals(
-                    rest,
-                    SNIPPET_UPDATE_FLAGS,
-                    "snippets update <relative-path> [sync-folder] [--title <t>] [--body <b>] \
+            let mut order_acc = OrderAccumulator::new();
+            let (values, sync) = positionals(
+                rest,
+                SNIPPET_UPDATE_FLAGS,
+                "snippets update <relative-path> [sync-folder] [--title <t>] [--body <b>] \
                  [--order <n>] [--clear-order] [--enabled <true|false>]",
-                    1,
-                    |kind, value| {
-                        match kind {
-                            CommandFlag::Title => {
-                                title = Some(utf8(required_value(value, "--title")?, "--title")?)
-                            }
-                            CommandFlag::Body => {
-                                body = Some(utf8(required_value(value, "--body")?, "--body")?)
-                            }
-                            CommandFlag::Enabled => {
-                                enabled = Some(parse_bool_flag(
-                                    required_value(value, "--enabled")?,
-                                    "--enabled",
-                                )?)
-                            }
-                            CommandFlag::Order => {
-                                if clear_given {
-                                    return Err("--order and --clear-order are mutually exclusive"
-                                        .to_owned());
-                                }
-                                order_given = true;
-                                order = OrderUpdate::Set(parse_number(
-                                    required_value(value, "--order")?,
-                                    "--order",
-                                )?);
-                            }
-                            CommandFlag::ClearOrder => {
-                                if order_given {
-                                    return Err("--order and --clear-order are mutually exclusive"
-                                        .to_owned());
-                                }
-                                clear_given = true;
-                                order = OrderUpdate::Clear;
-                            }
-                            _ => {}
+                1,
+                |kind, value| {
+                    match kind {
+                        CommandFlag::Title => {
+                            title = Some(utf8(required_value(value, "--title")?, "--title")?)
                         }
-                        Ok(())
-                    },
-                )?;
+                        CommandFlag::Body => {
+                            body = Some(utf8(required_value(value, "--body")?, "--body")?)
+                        }
+                        CommandFlag::Enabled => {
+                            enabled = Some(parse_bool_flag(
+                                required_value(value, "--enabled")?,
+                                "--enabled",
+                            )?)
+                        }
+                        CommandFlag::Order => order_acc.set(required_value(value, "--order")?)?,
+                        CommandFlag::ClearOrder => order_acc.clear()?,
+                        _ => {}
+                    }
+                    Ok(())
+                },
+            )?;
             Ok((
                 Command::SnippetsUpdate {
                     relative_path: PathBuf::from(&values[0]),
                     title,
                     body,
-                    order,
+                    order: order_acc.into_order(),
                     enabled,
                 },
                 sync,
@@ -745,56 +771,36 @@ pub(crate) fn parse_snippets(tokens: &[OsString]) -> Result<(Command, Option<Pat
         Some("group-update") => {
             let mut name = None;
             let mut enabled = None;
-            let mut order = OrderUpdate::Keep;
-            let mut order_given = false;
-            let mut clear_given = false;
-            let (values, sync) =
-                positionals(
-                    rest,
-                    SNIPPET_GROUP_UPDATE_FLAGS,
-                    "snippets group-update <group> [sync-folder] [--name <n>] [--order <n>] \
+            let mut order_acc = OrderAccumulator::new();
+            let (values, sync) = positionals(
+                rest,
+                SNIPPET_GROUP_UPDATE_FLAGS,
+                "snippets group-update <group> [sync-folder] [--name <n>] [--order <n>] \
                  [--clear-order] [--enabled <true|false>]",
-                    1,
-                    |kind, value| {
-                        match kind {
-                            CommandFlag::Name => {
-                                name = Some(utf8(required_value(value, "--name")?, "--name")?)
-                            }
-                            CommandFlag::Enabled => {
-                                enabled = Some(parse_bool_flag(
-                                    required_value(value, "--enabled")?,
-                                    "--enabled",
-                                )?)
-                            }
-                            CommandFlag::Order => {
-                                if clear_given {
-                                    return Err("--order and --clear-order are mutually exclusive"
-                                        .to_owned());
-                                }
-                                order_given = true;
-                                order = OrderUpdate::Set(parse_number(
-                                    required_value(value, "--order")?,
-                                    "--order",
-                                )?);
-                            }
-                            CommandFlag::ClearOrder => {
-                                if order_given {
-                                    return Err("--order and --clear-order are mutually exclusive"
-                                        .to_owned());
-                                }
-                                clear_given = true;
-                                order = OrderUpdate::Clear;
-                            }
-                            _ => {}
+                1,
+                |kind, value| {
+                    match kind {
+                        CommandFlag::Name => {
+                            name = Some(utf8(required_value(value, "--name")?, "--name")?)
                         }
-                        Ok(())
-                    },
-                )?;
+                        CommandFlag::Enabled => {
+                            enabled = Some(parse_bool_flag(
+                                required_value(value, "--enabled")?,
+                                "--enabled",
+                            )?)
+                        }
+                        CommandFlag::Order => order_acc.set(required_value(value, "--order")?)?,
+                        CommandFlag::ClearOrder => order_acc.clear()?,
+                        _ => {}
+                    }
+                    Ok(())
+                },
+            )?;
             Ok((
                 Command::SnippetsGroupUpdate {
                     group: utf8(&values[0], "snippets group-update <group>")?,
                     name,
-                    order,
+                    order: order_acc.into_order(),
                     enabled,
                 },
                 sync,

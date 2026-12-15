@@ -1,8 +1,9 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::format::{
-    parse_snippet_content, read_folder_metadata, render_snippet_content, write_folder_metadata,
+    parse_order_prefix, parse_snippet_content, read_folder_metadata, render_snippet_content,
+    write_folder_metadata,
 };
 use super::path::{
     allocate_unique_snippet_filename, allocate_unique_snippet_filename_with_ext,
@@ -95,8 +96,8 @@ pub fn update_snippet_group(
     group_id: &str,
     request: &UpdateSnippetGroupRequest,
 ) -> Result<SnippetGroup, FoldclipError> {
-    let dir_rel_under_snippets = normalize_group_dir_under_snippets(group_id)?;
-    let dir_path = folder.snippets_dir().join(&dir_rel_under_snippets);
+    let mut dir_rel_under_snippets = normalize_group_dir_under_snippets(group_id)?;
+    let mut dir_path = folder.snippets_dir().join(&dir_rel_under_snippets);
     if !dir_path.is_dir() {
         return Err(FoldclipError::NotFound(format!(
             "snippet group not found: {group_id}"
@@ -104,7 +105,25 @@ pub fn update_snippet_group(
     }
 
     let existing_meta = read_folder_metadata(&dir_path)?.unwrap_or_default();
-    let (default_order, default_name) = default_group_order_and_name(&dir_rel_under_snippets);
+    let (mut default_order, mut default_name) =
+        default_group_order_and_name(&dir_rel_under_snippets);
+
+    // Clearing the order of a group whose order comes from its directory prefix must strip
+    // the prefix itself: there is no metadata override to remove, and leaving the prefix in
+    // place would make the cleared order silently fall back to the prefixed default (and
+    // needlessly persist a schema-only `_folder.toml`).
+    if request.order == OrderUpdate::Clear && default_order.is_some() {
+        let stripped_rel = strip_order_prefixes(&dir_rel_under_snippets);
+        if stripped_rel != dir_rel_under_snippets {
+            let new_dir_path = allocate_unique_dir_path(&folder.snippets_dir(), &stripped_rel);
+            fs::rename(&dir_path, &new_dir_path)?;
+            dir_rel_under_snippets = stripped_rel;
+            dir_path = new_dir_path;
+            let (order, name) = default_group_order_and_name(&dir_rel_under_snippets);
+            default_order = order;
+            default_name = name;
+        }
+    }
 
     let next_name = match &request.name {
         Some(raw) => require_non_blank(raw, "snippet group name")?.to_owned(),
@@ -153,6 +172,48 @@ pub fn update_snippet_group(
         enabled: effective_enabled,
         snippet_count,
     })
+}
+
+/// Removes the numeric sort prefix from every segment of a group-relative directory path.
+fn strip_order_prefixes(dir_rel_under_snippets: &str) -> String {
+    dir_rel_under_snippets
+        .split('/')
+        .map(|segment| {
+            let (_, clean) = parse_order_prefix(segment);
+            if clean.is_empty() {
+                segment.to_owned()
+            } else {
+                clean.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Returns `snippets_dir/<rel>` if free, otherwise the first free `-2`, `-3`, ... suffix
+/// variant of its last segment.
+fn allocate_unique_dir_path(snippets_dir: &Path, rel_under_snippets: &str) -> PathBuf {
+    let candidate = snippets_dir.join(rel_under_snippets);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (parent_rel, last) = match rel_under_snippets.rsplit_once('/') {
+        Some((parent, last)) => (Some(parent), last),
+        None => (None, rel_under_snippets),
+    };
+    let mut suffix = 2_u32;
+    loop {
+        let suffixed_last = format!("{last}-{suffix}");
+        let suffixed_rel = match parent_rel {
+            Some(parent) => format!("{parent}/{suffixed_last}"),
+            None => suffixed_last,
+        };
+        let candidate = snippets_dir.join(suffixed_rel);
+        if !candidate.exists() {
+            return candidate;
+        }
+        suffix += 1;
+    }
 }
 
 /// Deletes an existing `Snippet Group` directory and all its files from `snippets/`.

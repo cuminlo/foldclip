@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use super::schema::sqlite_err;
 use super::snapshot::{scan_disk_snapshot, DiskSnapshot, EntryKind, FileStat, TrackedEntry};
@@ -17,8 +18,11 @@ use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::model::SnippetSummary;
 use crate::sidecar::sidecar_path_for;
-use crate::snippet::{scan_snippets, SnippetWarningKind, FOLDER_META_FILE_NAME};
-use crate::sync_folder::{SyncFolder, SNIPPETS_DIR_NAME};
+use crate::snippet::{
+    is_supported_snippet_extension, scan_snippets, SnippetWarningKind, FOLDER_META_FILE_NAME,
+    UNCATEGORIZED_GROUP_ID,
+};
+use crate::sync_folder::{should_ignore_path, SyncFolder, SNIPPETS_DIR_NAME};
 
 #[derive(Debug, Clone)]
 pub(super) struct SnippetIndexEntry {
@@ -118,9 +122,16 @@ impl LocalCache {
         }
 
         // Phase 2: Check whether any snippet or group metadata file (including conflict copies) changed.
-        let snippets_dirty =
+        let mut snippets_dirty =
             has_entry_kind_changes(&tracked, &snapshot.snippets, EntryKind::Snippet)
                 || has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
+
+        // Empty group directories are invisible to the tracked-file comparison above, so a
+        // created or deleted empty group would leave a stale or missing `snippet_groups` row.
+        // Compare the on-disk group set (mirroring scan emission) against the cached rows.
+        if !snippets_dirty {
+            snippets_dirty = self.snippet_groups_stale(folder)?;
+        }
 
         let group_meta_changed =
             has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
@@ -295,6 +306,97 @@ impl LocalCache {
 
         Ok(report)
     }
+
+    /// Returns true when the cached `snippet_groups` ids differ from the group ids the
+    /// on-disk structure implies, so Phase 3 must resync the groups table even when no
+    /// tracked snippet or metadata file changed.
+    fn snippet_groups_stale(&self, folder: &SyncFolder) -> Result<bool, FoldclipError> {
+        let mut db_ids: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM snippet_groups")
+                .map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(sqlite_err)?;
+            for row in rows {
+                db_ids.insert(row.map_err(sqlite_err)?);
+            }
+        }
+
+        Ok(db_ids != disk_snippet_group_ids(folder)?)
+    }
+}
+
+/// Collects the snippet-group ids implied by directory structure alone, mirroring
+/// `scan_directory` emission rules without reading any file bodies: a group is emitted
+/// when it directly contains a supported snippet file, a `_folder.toml`, or (top-level
+/// only) has no child directories; the root group is emitted when it directly contains
+/// a supported snippet file.
+fn disk_snippet_group_ids(folder: &SyncFolder) -> Result<HashSet<String>, FoldclipError> {
+    let mut ids = HashSet::new();
+    collect_group_ids(&folder.snippets_dir(), None, &mut ids)?;
+    Ok(ids)
+}
+
+fn collect_group_ids(
+    dir: &Path,
+    rel_under_snippets: Option<String>,
+    ids: &mut HashSet<String>,
+) -> Result<(), FoldclipError> {
+    let mut has_snippet = false;
+    let mut has_meta = false;
+    let mut child_dirs: Vec<(PathBuf, String)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel_from_root = match &rel_under_snippets {
+            None => PathBuf::from(SNIPPETS_DIR_NAME).join(&name),
+            Some(rel) => PathBuf::from(SNIPPETS_DIR_NAME).join(rel).join(&name),
+        };
+        if should_ignore_path(&rel_from_root) {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            let child_rel = match &rel_under_snippets {
+                None => name,
+                Some(rel) => format!("{rel}/{name}"),
+            };
+            child_dirs.push((entry.path(), child_rel));
+        } else if file_type.is_file() {
+            if name == FOLDER_META_FILE_NAME {
+                has_meta = true;
+            } else if entry
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(is_supported_snippet_extension)
+            {
+                has_snippet = true;
+            }
+        }
+    }
+
+    match &rel_under_snippets {
+        None => {
+            if has_snippet {
+                ids.insert(UNCATEGORIZED_GROUP_ID.to_owned());
+            }
+        }
+        Some(rel) => {
+            let is_top_level = !rel.contains('/');
+            if has_snippet || has_meta || (is_top_level && child_dirs.is_empty()) {
+                ids.insert(format!("{SNIPPETS_DIR_NAME}/{rel}"));
+            }
+        }
+    }
+
+    for (child_path, child_rel) in child_dirs {
+        collect_group_ids(&child_path, Some(child_rel), ids)?;
+    }
+    Ok(())
 }
 
 fn has_entry_kind_changes(
