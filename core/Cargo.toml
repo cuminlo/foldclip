@@ -27,3 +27,5 @@ unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.lints.clippy]
 missing_errors_doc = "warn"
+cast_lossless = "warn"
+fn_params_excessive_bools = "warn"

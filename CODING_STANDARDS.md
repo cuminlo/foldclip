@@ -16,6 +16,8 @@ When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the 
 ### Memory & Streaming I/O (< 200 MB Budget)
 
 - **Stream large payloads**: Hash verification, deduplication scans, and **Reconcile** reads must stream files through fixed-size buffers (`File::open` + chunked reads) instead of loading entire clip files with `fs::read`.
+- **Stream batch mutations**: Do not buffer full file payloads into a `Vec` before opening a SQLite transaction; parse and persist one item at a time inside the transaction so peak memory stays O(1) payloads.
+- **Bound on-demand payload reads**: Lazy loaders (such as full-text or image reads) must enforce `SyncConfig` size caps before allocating buffers.
 - **Cheap pre-filtering first**: Check filename metadata, extension whitelists, and `metadata.len()` before opening files for BLAKE3 hashing.
 
 ### Sync Folder Safety & Path Hygiene
@@ -26,12 +28,13 @@ When reviewing against `.agents/skills/rust-best-practices/SKILL.md`, treat the 
 - **Hands off manual user files**: Deduplication, cleanup, and **Sidecar** pairing must target only standard-named, extension-whitelisted files; leave manually placed or unrecognized files untouched.
 - **Match magic bytes to file extensions**: Validate that detected container formats (`ImageFormat`) match the file's whitelisted extension; reject forged or mismatched extensions.
 
-### Transactional Disk Mutations
+### Transactional Disk Mutations & Local Cache
 
 - **Write-new-then-delete-old**: Always complete atomic write and post-write verification of a new **History Clip** before removing superseded duplicates or old **Sidecar** files.
 - **Clean up partial failures**: If post-write hash verification or **Sidecar** persistence fails on a newly created path, remove the newly created file before returning the error.
 - **Respect disabled options on overwrite**: When writing or overwriting a **Clip** with **Sidecar** disabled (or empty/whitespace-only origin metadata), remove any stale `.meta.toml` paired with that target path.
 - **Protect zone root directories during cleanup and rollback**: Recursive parent cleanup after deletes or failed moves must stop before removing `history/`, `pinned/`, or `snippets/` root directories.
+- **Track only indexed entries**: Only record successfully indexed files in `tracked_files` (or equivalent **Local Cache** state); never mark failed or corrupt files as up-to-date.
 
 ### Domain Consistency
 

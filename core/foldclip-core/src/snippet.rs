@@ -1601,7 +1601,7 @@ fn format_yaml_string(value: &str) -> String {
             '\r' => escaped.push_str("\\r"),
             '\t' => escaped.push_str("\\t"),
             c if c.is_control() => {
-                let _ = write!(escaped, "\\u{:04X}", c as u32);
+                let _ = write!(escaped, "\\u{:04X}", u32::from(c));
             }
             c => escaped.push(c),
         }

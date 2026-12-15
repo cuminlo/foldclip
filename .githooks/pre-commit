@@ -9,3 +9,11 @@ fi
 if [ -n "$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')" ] && command -v rustfmt >/dev/null 2>&1; then
     git diff --cached --name-only -z --diff-filter=ACMR -- '*.rs' | xargs -0 rustfmt --edition 2021 --check
 fi
+
+staged_non_sidecar_rs=$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs' | grep -v '^core/foldclip-core/src/sidecar\.rs$' || true)
+if [ -n "$staged_non_sidecar_rs" ]; then
+    if echo "$staged_non_sidecar_rs" | tr '\n' '\0' | xargs -0 git diff --cached -U0 -- | grep -E '^\+.*format!\([^)]*(rel|path|posix)[^)]*\.meta\.toml' >/dev/null 2>&1; then
+        echo "error: do not construct '.meta.toml' paths with format!() outside sidecar.rs; use sidecar_path_for()" >&2
+        exit 1
+    fi
+fi
