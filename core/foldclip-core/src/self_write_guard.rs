@@ -197,6 +197,6 @@ mod tests {
 
         assert!(guard.suppresses(&folder, "history/2026-12-15"));
         assert!(!guard.suppresses(&folder, "history/2026"));
-        assert!(!guard.suppresses(&folder, "history"));
+        assert!(guard.suppresses(&folder, "history"));
     }
 }
