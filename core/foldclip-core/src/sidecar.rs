@@ -1,3 +1,5 @@
+//! Reading, writing, and path helpers for optional `Sidecar` (`.meta.toml`) files.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -26,9 +28,15 @@ pub fn is_sidecar_path(path: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`FoldclipError::InvalidPath`] if `clip_path` has no non-empty parent directory or lacks
-/// a valid UTF-8 file stem.
+/// Returns [`FoldclipError::InvalidPath`] if `clip_path` has no non-empty parent directory, lacks
+/// a valid UTF-8 file stem, or already points to a `Sidecar` file.
 pub fn sidecar_path_for(clip_path: &Path) -> Result<PathBuf, FoldclipError> {
+    if is_sidecar_path(clip_path) {
+        return Err(FoldclipError::InvalidPath(format!(
+            "cannot derive sidecar path for a sidecar file: {}",
+            clip_path.display()
+        )));
+    }
     let parent = clip_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -69,7 +77,7 @@ pub fn write_sidecar(
     Ok(sidecar_path)
 }
 
-/// Reads and parses a `Sidecar` metadata file from disk.
+/// Reads and parses a `Sidecar` from disk.
 ///
 /// # Errors
 ///

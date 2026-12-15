@@ -1,6 +1,22 @@
+//! Magic-header validation and dimension inspection for supported image payloads.
+
 use crate::error::FoldclipError;
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const PNG_IHDR_LENGTH: u32 = 13;
+
+// JPEG marker bytes used when scanning for Start-Of-Frame (SOF) dimensions.
+const JPEG_MARKER_PREFIX: u8 = 0xFF;
+const JPEG_MARKER_TEM: u8 = 0x01;
+const JPEG_MARKER_RST_START: u8 = 0xD0;
+const JPEG_MARKER_RST_END: u8 = 0xD8;
+const JPEG_MARKER_SOS: u8 = 0xDA;
+const JPEG_MARKER_EOI: u8 = 0xD9;
+const JPEG_MARKER_SOF_START: u8 = 0xC0;
+const JPEG_MARKER_SOF_END: u8 = 0xCF;
+const JPEG_MARKER_DHT: u8 = 0xC4;
+const JPEG_MARKER_JPG: u8 = 0xC8;
+const JPEG_MARKER_DAC: u8 = 0xCC;
 
 /// Supported image formats validated by magic header inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,7 +44,7 @@ impl ImageFormat {
 }
 
 /// Format and pixel dimensions extracted from an encoded image payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageMetadata {
     /// Detected image container format.
     pub format: ImageFormat,
@@ -79,7 +95,7 @@ pub fn inspect_image(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
 fn parse_png(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
     let chunk_len = read_be_u32(bytes, 8)
         .ok_or_else(|| FoldclipError::InvalidImage("truncated PNG IHDR chunk".to_owned()))?;
-    if bytes.get(12..16) != Some(b"IHDR") || chunk_len < 13 {
+    if bytes.get(12..16) != Some(b"IHDR") || chunk_len != PNG_IHDR_LENGTH {
         return Err(FoldclipError::InvalidImage(
             "PNG missing valid IHDR chunk".to_owned(),
         ));
@@ -181,13 +197,13 @@ fn parse_jpeg(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
     let mut pos = 2usize;
 
     while pos < bytes.len() {
-        if bytes.get(pos) != Some(&0xFF) {
+        if bytes.get(pos) != Some(&JPEG_MARKER_PREFIX) {
             return Err(FoldclipError::InvalidImage(
                 "malformed JPEG marker stream".to_owned(),
             ));
         }
 
-        while bytes.get(pos) == Some(&0xFF) {
+        while bytes.get(pos) == Some(&JPEG_MARKER_PREFIX) {
             pos += 1;
         }
 
@@ -196,12 +212,14 @@ fn parse_jpeg(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
             .ok_or_else(|| FoldclipError::InvalidImage("truncated JPEG marker".to_owned()))?;
         pos += 1;
 
-        if marker == 0xD9 || marker == 0xDA {
+        if marker == JPEG_MARKER_EOI || marker == JPEG_MARKER_SOS {
             break;
         }
 
         // Standalone markers without a segment length field.
-        if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+        if marker == JPEG_MARKER_TEM
+            || (JPEG_MARKER_RST_START..=JPEG_MARKER_RST_END).contains(&marker)
+        {
             continue;
         }
 
@@ -214,7 +232,8 @@ fn parse_jpeg(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
             ));
         }
 
-        let is_sof = (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
+        let is_sof = (JPEG_MARKER_SOF_START..=JPEG_MARKER_SOF_END).contains(&marker)
+            && !matches!(marker, JPEG_MARKER_DHT | JPEG_MARKER_JPG | JPEG_MARKER_DAC);
         if is_sof {
             if seg_len < 7 {
                 return Err(FoldclipError::InvalidImage(
@@ -245,29 +264,30 @@ fn parse_jpeg(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
     ))
 }
 
+fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+    let end = offset.checked_add(N)?;
+    bytes.get(offset..end)?.try_into().ok()
+}
+
 fn read_be_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let slice: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
-    Some(u16::from_be_bytes(slice))
+    read_array::<2>(bytes, offset).map(u16::from_be_bytes)
 }
 
 fn read_le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let slice: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
-    Some(u16::from_le_bytes(slice))
+    read_array::<2>(bytes, offset).map(u16::from_le_bytes)
 }
 
 fn read_le_u24(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice: [u8; 3] = bytes.get(offset..offset + 3)?.try_into().ok()?;
+    let slice = read_array::<3>(bytes, offset)?;
     Some(u32::from_le_bytes([slice[0], slice[1], slice[2], 0]))
 }
 
 fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
-    Some(u32::from_be_bytes(slice))
+    read_array::<4>(bytes, offset).map(u32::from_be_bytes)
 }
 
 fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(slice))
+    read_array::<4>(bytes, offset).map(u32::from_le_bytes)
 }
 
 #[cfg(test)]

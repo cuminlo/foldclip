@@ -26,8 +26,11 @@ pub enum FoldclipError {
     /// Payload exceeds the configured byte limit for its clip kind.
     #[error("payload exceeds size limit for {kind:?}: {byte_size} bytes > {max_bytes} bytes")]
     PayloadTooLarge {
+        /// Whether the payload was text or image.
         kind: ClipKind,
+        /// Actual payload byte length.
         byte_size: u64,
+        /// Configured upper limit in bytes.
         max_bytes: u64,
     },
 
@@ -53,8 +56,11 @@ pub enum FoldclipError {
         path.display()
     )]
     WriteVerificationFailed {
+        /// Destination path of the written clip file.
         path: PathBuf,
+        /// Expected 64-character lowercase BLAKE3 hex digest.
         expected_hash: String,
+        /// Actual BLAKE3 digest read back from disk.
         actual_hash: String,
     },
 }

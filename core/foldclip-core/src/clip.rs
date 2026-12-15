@@ -1,5 +1,7 @@
-use std::fs;
-use std::io::ErrorKind;
+//! UTC clip path naming, streaming BLAKE3 hashing, deduplication, and `History Clip` writers.
+
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,6 +19,7 @@ use crate::sync_folder::{
 pub const HASH_PREFIX_LEN: usize = 8;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
+const HASH_READ_BUFFER_SIZE: usize = 64 * 1024;
 const MS_PER_DAY: i64 = 86_400_000;
 const MIN_YEAR: i64 = 1970;
 const MAX_YEAR: i64 = 9999;
@@ -36,10 +39,20 @@ pub struct ClipOrigin {
 }
 
 impl ClipOrigin {
-    /// Returns `true` when no origin metadata fields are populated.
+    /// Returns `true` when no origin metadata fields contain non-whitespace characters.
     pub fn is_empty(&self) -> bool {
-        self.source_app.is_none() && self.source_app_name.is_none() && self.device.is_none()
+        non_empty_trimmed(&self.source_app).is_none()
+            && non_empty_trimmed(&self.source_app_name).is_none()
+            && non_empty_trimmed(&self.device).is_none()
     }
+}
+
+fn non_empty_trimmed(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 /// Controls whether a `Sidecar` (`.meta.toml`) file is persisted alongside a `Clip`.
@@ -62,7 +75,7 @@ pub struct WriteClipOptions {
 }
 
 /// Metadata describing a newly persisted `History Clip`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WrittenClip {
     /// Path relative to the `Sync Folder` root (POSIX `/` separators).
     pub relative_path: String,
@@ -85,7 +98,7 @@ pub struct WrittenClip {
 }
 
 /// Result of attempting to write a `History Clip` with deduplication.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ClipWriteOutcome {
     /// The clip was written (and verified) into `history/`.
     Written(WrittenClip),
@@ -99,7 +112,7 @@ pub enum ClipWriteOutcome {
 }
 
 /// Components parsed from a standard `history/YYYY-MM-DD/<HHMMSSmmm>_<hash8>.<ext>` path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParsedHistoryFilename {
     /// UTC timestamp in milliseconds since the Unix epoch.
     pub created_at_ms: i64,
@@ -110,7 +123,7 @@ pub struct ParsedHistoryFilename {
 }
 
 /// Components parsed from a standard `<YYYYMMDDTHHMMSSmmmZ>_<hash8>.<ext>` filename.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParsedPinnedFilename {
     /// UTC timestamp in milliseconds since the Unix epoch.
     pub created_at_ms: i64,
@@ -194,21 +207,28 @@ pub fn format_utc_date_and_time(created_at_ms: i64) -> Result<(String, String), 
 /// # Errors
 ///
 /// Returns [`FoldclipError::InvalidTimestamp`] when `created_at_ms` is invalid, or
-/// [`FoldclipError::InvalidPath`] when `ext` is empty.
+/// [`FoldclipError::InvalidPath`] when `ext` is empty/non-alphanumeric or `full_hash` does not
+/// begin with 8 lowercase hexadecimal characters.
 pub fn history_relative_path(
     created_at_ms: i64,
     full_hash: &str,
     ext: &str,
 ) -> Result<PathBuf, FoldclipError> {
     let clean_ext = ext.trim_start_matches('.');
-    if clean_ext.is_empty() {
-        return Err(FoldclipError::InvalidPath(
-            "clip extension cannot be empty".to_owned(),
-        ));
+    if clean_ext.is_empty() || !clean_ext.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(FoldclipError::InvalidPath(format!(
+            "clip extension must be non-empty ASCII alphanumeric: {ext:?}"
+        )));
+    }
+
+    let hash8 = hash_prefix8(full_hash);
+    if !is_valid_hash8(hash8) {
+        return Err(FoldclipError::InvalidPath(format!(
+            "clip hash must start with {HASH_PREFIX_LEN} lowercase hex characters"
+        )));
     }
 
     let (date_str, time_str) = format_utc_date_and_time(created_at_ms)?;
-    let hash8 = hash_prefix8(full_hash);
     let file_name = format!("{time_str}_{hash8}.{clean_ext}");
     Ok(Path::new(HISTORY_DIR_NAME).join(date_str).join(file_name))
 }
@@ -292,15 +312,7 @@ pub fn write_text_history_clip(
     options: &WriteClipOptions,
 ) -> Result<ClipWriteOutcome, FoldclipError> {
     let bytes = text.as_bytes();
-    let max_bytes = u64::from(config.history.max_text_size_mb).saturating_mul(BYTES_PER_MIB);
-    let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if byte_size > max_bytes {
-        return Err(FoldclipError::PayloadTooLarge {
-            kind: ClipKind::Text,
-            byte_size,
-            max_bytes,
-        });
-    }
+    check_payload_size(ClipKind::Text, bytes, config.history.max_text_size_mb)?;
 
     let payload = ClipPayload {
         kind: ClipKind::Text,
@@ -328,15 +340,7 @@ pub fn write_image_history_clip(
     bytes: &[u8],
     options: &WriteClipOptions,
 ) -> Result<ClipWriteOutcome, FoldclipError> {
-    let max_bytes = u64::from(config.history.max_image_size_mb).saturating_mul(BYTES_PER_MIB);
-    let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if byte_size > max_bytes {
-        return Err(FoldclipError::PayloadTooLarge {
-            kind: ClipKind::Image,
-            byte_size,
-            max_bytes,
-        });
-    }
+    check_payload_size(ClipKind::Image, bytes, config.history.max_image_size_mb)?;
 
     let image_meta = inspect_image(bytes)?;
     let payload = ClipPayload {
@@ -347,6 +351,19 @@ pub fn write_image_history_clip(
         image_height: Some(image_meta.height),
     };
     write_history_clip_inner(folder, payload, options)
+}
+
+fn check_payload_size(kind: ClipKind, bytes: &[u8], max_mb: u32) -> Result<(), FoldclipError> {
+    let max_bytes = u64::from(max_mb).saturating_mul(BYTES_PER_MIB);
+    let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if byte_size > max_bytes {
+        return Err(FoldclipError::PayloadTooLarge {
+            kind,
+            byte_size,
+            max_bytes,
+        });
+    }
+    Ok(())
 }
 
 fn write_history_clip_inner(
@@ -362,9 +379,7 @@ fn write_history_clip_inner(
     let hash8 = hash_prefix8(&full_hash);
     let new_rel_path = history_relative_path(created_at_ms, &full_hash, payload.extension)?;
 
-    if let Some(pinned_rel) =
-        find_matching_pinned_clip(folder, payload.bytes.len(), hash8, &full_hash)?
-    {
+    if let Some(pinned_rel) = find_matching_pinned_clip(folder, payload.bytes.len(), &full_hash)? {
         return Ok(ClipWriteOutcome::SkippedPinned {
             existing_relative_path: pinned_rel,
             hash: full_hash,
@@ -375,11 +390,14 @@ fn write_history_clip_inner(
         find_matching_history_clips(folder, payload.bytes.len(), hash8, &full_hash)?;
 
     let new_abs_path = folder.root().join(&new_rel_path);
+    let existed_before = new_abs_path.exists();
     atomic_write(&new_abs_path, payload.bytes)?;
 
-    let written_bytes = fs::read(&new_abs_path)?;
-    let actual_hash = blake3_hex(&written_bytes);
+    let actual_hash = blake3_file_hex(&new_abs_path)?;
     if actual_hash != full_hash {
+        if !existed_before {
+            let _ = remove_file_if_exists(&new_abs_path);
+        }
         return Err(FoldclipError::WriteVerificationFailed {
             path: new_abs_path,
             expected_hash: full_hash,
@@ -394,11 +412,19 @@ fn write_history_clip_inner(
             let sidecar_meta = SidecarMetadata {
                 schema: SidecarMetadata::CURRENT_SCHEMA,
                 created_at_ms,
-                source_app: origin.source_app.clone(),
-                source_app_name: origin.source_app_name.clone(),
-                device: origin.device.clone(),
+                source_app: non_empty_trimmed(&origin.source_app),
+                source_app_name: non_empty_trimmed(&origin.source_app_name),
+                device: non_empty_trimmed(&origin.device),
             };
-            let sidecar_abs = write_sidecar(&new_abs_path, &sidecar_meta)?;
+            let sidecar_abs = match write_sidecar(&new_abs_path, &sidecar_meta) {
+                Ok(path) => path,
+                Err(err) => {
+                    if !existed_before {
+                        let _ = remove_file_if_exists(&new_abs_path);
+                    }
+                    return Err(err);
+                }
+            };
             let sidecar_rel = sidecar_abs.strip_prefix(folder.root()).map_err(|_| {
                 FoldclipError::InvalidPath(format!(
                     "sidecar path escaped sync folder: {}",
@@ -408,6 +434,12 @@ fn write_history_clip_inner(
             Some(to_posix_relative_path(sidecar_rel))
         }
     };
+
+    if sidecar_relative_path.is_none() {
+        if let Ok(stale_sidecar) = sidecar_path_for(&new_abs_path) {
+            remove_file_if_exists(&stale_sidecar)?;
+        }
+    }
 
     let new_parent = new_abs_path.parent();
     let mut replaced_paths = Vec::new();
@@ -446,7 +478,6 @@ fn write_history_clip_inner(
 fn find_matching_pinned_clip(
     folder: &SyncFolder,
     expected_len: usize,
-    hash8: &str,
     full_hash: &str,
 ) -> Result<Option<String>, FoldclipError> {
     let pinned_dir = folder.pinned_dir();
@@ -460,13 +491,7 @@ fn find_matching_pinned_clip(
 
     for entry in entries {
         let rel_path = Path::new(PINNED_DIR_NAME).join(entry.file_name());
-        if should_ignore_path(&rel_path)
-            || is_sidecar_path(&rel_path)
-            || is_syncthing_conflict(&rel_path)
-        {
-            continue;
-        }
-        if !entry.file_type()?.is_file() {
+        if is_ignorable_sync_entry(&rel_path) || !entry.file_type()?.is_file() {
             continue;
         }
 
@@ -477,20 +502,11 @@ fn find_matching_pinned_clip(
             continue;
         }
 
-        if let Some(file_name) = rel_path.file_name().and_then(|name| name.to_str()) {
-            if let Some(parsed) = parse_pinned_filename(file_name) {
-                if parsed.hash8 != hash8 {
-                    continue;
-                }
-            }
-        }
-
         if entry.metadata()?.len() != expected_u64 {
             continue;
         }
 
-        let candidate_bytes = fs::read(entry.path())?;
-        if blake3_hex(&candidate_bytes) == full_hash {
+        if blake3_file_hex(&entry.path())? == full_hash {
             return Ok(Some(to_posix_relative_path(&rel_path)));
         }
     }
@@ -525,34 +541,48 @@ fn find_matching_history_clips(
 
         for file_entry in files {
             let rel_file = rel_dir.join(file_entry.file_name());
-            if should_ignore_path(&rel_file)
-                || is_sidecar_path(&rel_file)
-                || is_syncthing_conflict(&rel_file)
-            {
-                continue;
-            }
-            if !file_entry.file_type()?.is_file() {
+            if is_ignorable_sync_entry(&rel_file) || !file_entry.file_type()?.is_file() {
                 continue;
             }
 
             let Some(parsed) = parse_history_relative_path(&rel_file) else {
                 continue;
             };
-            if parsed.hash8 != hash8 {
+            if parsed.hash8 != hash8
+                || (!is_supported_text_extension(&parsed.extension)
+                    && !is_supported_image_extension(&parsed.extension))
+            {
                 continue;
             }
             if file_entry.metadata()?.len() != expected_u64 {
                 continue;
             }
 
-            let candidate_bytes = fs::read(file_entry.path())?;
-            if blake3_hex(&candidate_bytes) == full_hash {
+            if blake3_file_hex(&file_entry.path())? == full_hash {
                 matches.push((rel_file, file_entry.path()));
             }
         }
     }
 
     Ok(matches)
+}
+
+fn is_ignorable_sync_entry(rel_path: &Path) -> bool {
+    should_ignore_path(rel_path) || is_sidecar_path(rel_path) || is_syncthing_conflict(rel_path)
+}
+
+fn blake3_file_hex(path: &Path) -> Result<String, FoldclipError> {
+    let mut file = File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; HASH_READ_BUFFER_SIZE];
+    loop {
+        let read_bytes = file.read(&mut buf)?;
+        if read_bytes == 0 {
+            break;
+        }
+        hasher.update(&buf[..read_bytes]);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<(), FoldclipError> {
@@ -637,7 +667,9 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + i64::from(month <= 2);
 
-    (year, month as u32, day as u32)
+    let month_u32 = u32::try_from(month).unwrap_or(1);
+    let day_u32 = u32::try_from(day).unwrap_or(1);
+    (year, month_u32, day_u32)
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
@@ -1070,5 +1102,161 @@ mod tests {
         .expect("write day 2");
         assert!(!folder.history_dir().join("2026-12-14").exists());
         assert!(folder.history_dir().join("2026-12-15").is_dir());
+    }
+
+    #[test]
+    fn deduplicates_image_clips_across_pinned_and_history() {
+        let temp = TempDir::new().expect("create temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let config = SyncConfig::default();
+        let png = sample_png_bytes(64, 64);
+
+        let first = write_image_history_clip(
+            &folder,
+            &config,
+            &png,
+            &WriteClipOptions {
+                created_at_ms: Some(1_797_292_799_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write first png");
+        let ClipWriteOutcome::Written(first_written) = first else {
+            panic!("expected Written");
+        };
+
+        let second = write_image_history_clip(
+            &folder,
+            &config,
+            &png,
+            &WriteClipOptions {
+                created_at_ms: Some(1_797_292_801_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write duplicate png");
+        let ClipWriteOutcome::Written(second_written) = second else {
+            panic!("expected Written");
+        };
+        assert_eq!(
+            second_written.replaced_paths,
+            vec![first_written.relative_path]
+        );
+        assert!(folder.root().join(&second_written.relative_path).exists());
+
+        // Standard pinned filename whose content was externally edited (stale hash8 in filename)
+        // must still be detected by full-file BLAKE3 comparison.
+        let stale_pinned_path = folder.pinned_dir().join("20261215T000000000Z_deadbeef.png");
+        atomic_write(&stale_pinned_path, &png).expect("seed pinned png with stale hash8");
+        let skipped = write_image_history_clip(
+            &folder,
+            &config,
+            &png,
+            &WriteClipOptions {
+                created_at_ms: Some(1_797_292_802_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("skip pinned png");
+        assert!(matches!(
+            skipped,
+            ClipWriteOutcome::SkippedPinned {
+                existing_relative_path,
+                ..
+            } if existing_relative_path == "pinned/20261215T000000000Z_deadbeef.png"
+        ));
+    }
+
+    #[test]
+    fn same_path_rewrite_with_disabled_sidecar_removes_stale_sidecar() {
+        let temp = TempDir::new().expect("create temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let config = SyncConfig::default();
+        let ts = 1_797_299_581_842;
+
+        let first = write_text_history_clip(
+            &folder,
+            &config,
+            "same-ms content",
+            &WriteClipOptions {
+                created_at_ms: Some(ts),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: Some("com.apple.Terminal".to_owned()),
+                    source_app_name: None,
+                    device: None,
+                }),
+            },
+        )
+        .expect("write with sidecar");
+        let ClipWriteOutcome::Written(first_written) = first else {
+            panic!("expected Written");
+        };
+        let sidecar_abs = folder.root().join(
+            first_written
+                .sidecar_relative_path
+                .as_deref()
+                .expect("expected initial sidecar"),
+        );
+        assert!(sidecar_abs.exists());
+
+        let second = write_text_history_clip(
+            &folder,
+            &config,
+            "same-ms content",
+            &WriteClipOptions {
+                created_at_ms: Some(ts),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("rewrite with disabled sidecar");
+        let ClipWriteOutcome::Written(second_written) = second else {
+            panic!("expected Written");
+        };
+        assert_eq!(second_written.sidecar_relative_path, None);
+        assert!(!sidecar_abs.exists());
+    }
+
+    #[test]
+    fn whitespace_origin_does_not_create_sidecar_and_non_clip_extensions_stay_untouched() {
+        let temp = TempDir::new().expect("create temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let config = SyncConfig::default();
+
+        let text = "keep backup files intact";
+        let hash = blake3_hex(text.as_bytes());
+        let non_clip_bak = folder
+            .history_dir()
+            .join(format!("2026-12-14/235959000_{}.bak", &hash[..8]));
+        atomic_write(&non_clip_bak, text.as_bytes()).expect("write .bak file");
+
+        let outcome = write_text_history_clip(
+            &folder,
+            &config,
+            text,
+            &WriteClipOptions {
+                created_at_ms: Some(1_797_299_581_842),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: Some("   ".to_owned()),
+                    source_app_name: Some(String::new()),
+                    device: None,
+                }),
+            },
+        )
+        .expect("write clip with blank origin");
+        let ClipWriteOutcome::Written(written) = outcome else {
+            panic!("expected Written");
+        };
+        assert_eq!(written.sidecar_relative_path, None);
+        assert!(written.replaced_paths.is_empty());
+        assert!(non_clip_bak.exists());
+
+        assert!(matches!(
+            history_relative_path(1_797_299_581_842, &hash, "../evil"),
+            Err(FoldclipError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            history_relative_path(1_797_299_581_842, "short", "txt"),
+            Err(FoldclipError::InvalidPath(_))
+        ));
     }
 }
