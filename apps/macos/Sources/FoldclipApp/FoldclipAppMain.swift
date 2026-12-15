@@ -15,6 +15,9 @@ final class FoldclipServices {
     let focusRestorer = WorkspaceFocusRestorer()
     let monitor: PasteboardMonitor
     let autoPaste: AutoPasteService
+    let panel: FloatingPanelController
+    let status: StatusBarController
+    let hotKeys: GlobalHotKeyManager
 
     convenience init() throws {
         try self.init(preferences: LocalPreferencesStore())
@@ -22,7 +25,8 @@ final class FoldclipServices {
 
     init(preferences: LocalPreferencesStore) throws {
         self.preferences = preferences
-        store = try FoldclipStore(preferencesStore: preferences)
+        let store = try FoldclipStore(preferencesStore: preferences)
+        self.store = store
         pasteboard = SystemPasteboard()
         monitor = PasteboardMonitor(
             snapshotProvider: pasteboard,
@@ -47,17 +51,86 @@ final class FoldclipServices {
             dispatcher: PasteKeystrokeDispatcher(),
             store: store
         )
+        panel = FloatingPanelController(
+            state: PanelNavigationState(dataSource: PanelNavigationState.DataSource(
+                searchClips: { try store.search($0) },
+                searchSnippets: { try store.searchSnippets($0) },
+                foldGroupClips: { try store.foldGroupClips(groupIndex: $0) }
+            )),
+            dependencies: FloatingPanelController.Dependencies(
+                store: store,
+                preferences: preferences,
+                autoPaste: autoPaste,
+                frontmostApplication: WorkspaceFrontmostApplicationProvider(),
+                focusRestorer: focusRestorer
+            )
+        )
+        status = StatusBarController(preferences: preferences, store: store, actions: Self.statusActions(store: store, preferences: preferences, panel: panel))
+        hotKeys = GlobalHotKeyManager(preferences: preferences, handler: Self.handleHotKey(store: store, preferences: preferences, panel: panel))
+    }
+
+    /// Menu actions. The Settings and Snippet Manager windows ship in #21; the hooks are
+    /// injected here and default to a notice.
+    private static func statusActions(
+        store: FoldclipStore,
+        preferences: LocalPreferencesStore,
+        panel: FloatingPanelController
+    ) -> StatusBarController.Actions {
+        let toggleRecording = {
+            preferences.setRecordingPaused(!preferences.preferences.recordingPaused)
+            panel.showNotice(preferences.preferences.recordingPaused ? "Recording paused" : "Recording resumed")
+        }
+        return StatusBarController.Actions(
+            openHistory: { panel.show(mode: .history) },
+            openSnippets: { panel.show(mode: .snippets) },
+            toggleRecording: toggleRecording,
+            clearHistory: { panel.clearHistoryWithConfirmation() },
+            openSnippetManager: { panel.showNotice("Snippet Manager opens here (Foldclip #21)") },
+            openPreferences: { panel.showNotice("Preferences open here (Foldclip #21)") },
+            reconcile: {
+                do {
+                    try store.reconcile()
+                    store.refresh()
+                    panel.showNotice("Reconciled with the Sync Folder")
+                } catch {
+                    panel.showNotice(error.localizedDescription)
+                }
+            },
+            dismissConflicts: { store.clearSnippetConflicts() },
+            quit: { NSApplication.shared.terminate(nil) }
+        )
+    }
+
+    private static func handleHotKey(
+        store: FoldclipStore,
+        preferences: LocalPreferencesStore,
+        panel: FloatingPanelController
+    ) -> @MainActor (HotkeyAction) -> Void {
+        { action in
+            switch action {
+            case .openHistory:
+                panel.show(mode: .history)
+            case .openSnippets:
+                panel.show(mode: .snippets)
+            case .toggleRecording:
+                preferences.setRecordingPaused(!preferences.preferences.recordingPaused)
+            case .clearHistory:
+                panel.clearHistoryWithConfirmation()
+            }
+        }
     }
 }
 
 @MainActor
 final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem?
     private(set) var services: FoldclipServices?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        services = try? FoldclipServices()
-        services?.monitor.start()
+        guard let services = try? FoldclipServices() else { return }
+        self.services = services
+        services.monitor.start()
+        services.status.install()
+        services.hotKeys.start()
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
@@ -71,45 +144,12 @@ final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didResignActiveNotification,
             object: nil
         )
-
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let button = item.button {
-            if let symbolImage = NSImage(
-                systemSymbolName: "doc.on.clipboard",
-                accessibilityDescription: "Foldclip"
-            ) {
-                symbolImage.isTemplate = true
-                button.image = symbolImage
-            } else {
-                button.title = "Foldclip"
-            }
-            button.toolTip = "Foldclip \(coreVersion())"
-        }
-
-        let menu = NSMenu()
-        menu.delegate = self
-        let versionItem = NSMenuItem(
-            title: "Foldclip \(coreVersion())",
-            action: nil,
-            keyEquivalent: ""
-        )
-        versionItem.isEnabled = false
-        menu.addItem(versionItem)
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: "Quit Foldclip",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        )
-        menu.addItem(quitItem)
-
-        item.menu = menu
-        statusItem = item
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        services?.hotKeys.stop()
         services?.monitor.stop()
+        services?.status.remove()
         services?.store.shutdown()
     }
 
@@ -119,16 +159,6 @@ final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func applicationDeactivated() {
         services?.store.noteApplicationBecameInactive()
-    }
-}
-
-extension FoldclipAppDelegate: NSMenuDelegate {
-    /// Record the frontmost app before the menu opens so auto-paste can hand focus back.
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        services?.focusRestorer.rememberFrontmostApplication(
-            frontmost.map { SourceApplication(bundleIdentifier: $0.bundleIdentifier, localizedName: $0.localizedName) }
-        )
     }
 }
 

@@ -11,11 +11,14 @@ public struct AutoPasteRequest: Equatable, Sendable {
     public var sourceRelativePath: String?
     /// `true` for clips that live under `history/`, `false` for pinned clips and Snippets.
     public var isHistoryClip: Bool
+    /// Encoded image for Image Clips; written instead of `text` when present.
+    public var imagePNGData: Data?
 
-    public init(text: String, sourceRelativePath: String?, isHistoryClip: Bool) {
+    public init(text: String, sourceRelativePath: String?, isHistoryClip: Bool, imagePNGData: Data? = nil) {
         self.text = text
         self.sourceRelativePath = sourceRelativePath
         self.isHistoryClip = isHistoryClip
+        self.imagePNGData = imagePNGData
     }
 }
 
@@ -209,7 +212,12 @@ public final class AutoPasteService: AutoPasteControlling {
     }
 
     private func writeAndRegister(_ request: AutoPasteRequest) -> Int {
-        let changeCount = clipboard.write(text: request.text, markingInternal: true)
+        let changeCount: Int
+        if let pngData = request.imagePNGData {
+            changeCount = clipboard.write(pngData: pngData, markingInternal: true)
+        } else {
+            changeCount = clipboard.write(text: request.text, markingInternal: true)
+        }
         selfWrites.register(changeCount: changeCount)
         return changeCount
     }

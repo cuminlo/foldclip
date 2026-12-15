@@ -144,4 +144,65 @@ enum TestFixtures {
         }
         return files
     }
+
+    // MARK: - FFI summaries (panel state tests)
+
+    static func clip(
+        _ rank: Int,
+        zone: ClipZone = .history,
+        kind: ClipKind = .text,
+        preview: String? = nil
+    ) -> ClipSummary {
+        ClipSummary(
+            id: "clip-\(rank)",
+            zone: zone,
+            kind: kind,
+            hash: "hash-\(rank)",
+            createdAtMs: Int64(10_000 - rank),
+            previewText: preview ?? "clip \(rank)",
+            byteSize: UInt64(rank + 1),
+            relativePath: "2026/12/16/clip-\(rank).txt",
+            sourceApp: "com.example.editor",
+            sourceAppName: "Editor",
+            device: "Mac",
+            imageWidth: nil,
+            imageHeight: nil,
+            thumbnailPath: nil
+        )
+    }
+
+    static func foldGroup(_ index: UInt32, startRank: UInt32, size: UInt32 = 10) -> FoldGroup {
+        FoldGroup(index: index, startRank: startRank, endRank: startRank + size - 1, count: size)
+    }
+
+    static func overview(
+        pinned: [ClipSummary] = [],
+        visible: [ClipSummary],
+        groups: [FoldGroup] = []
+    ) -> HistoryOverview {
+        let folded = groups.reduce(UInt32(0)) { $0 + $1.count }
+        return HistoryOverview(
+            pinned: pinned,
+            visibleHistory: visible,
+            foldGroups: groups,
+            totalHistoryCount: UInt32(pinned.count + visible.count) + folded
+        )
+    }
+
+    static func snippetGroup(_ id: String, name: String, count: UInt32 = 1) -> SnippetGroup {
+        SnippetGroup(id: id, name: name, dirName: id, order: 0, enabled: true, snippetCount: count)
+    }
+
+    static func snippet(_ id: String, group: SnippetGroup, title: String, order: Int32 = 0) -> SnippetSummary {
+        SnippetSummary(
+            id: id,
+            groupId: group.id,
+            groupName: group.name,
+            title: title,
+            order: order,
+            enabled: true,
+            relativePath: "Snippets/\(group.dirName)/\(id).md",
+            hasConflict: false
+        )
+    }
 }
