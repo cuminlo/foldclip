@@ -38,6 +38,7 @@ Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** + **
 - 领域词汇：[`GLOSSARY.md`](GLOSSARY.md)
 - 审查与判断标准：[`CODING_STANDARDS.md`](CODING_STANDARDS.md)
 - 架构决策：[`docs/adr/`](docs/adr/)
+- 核心模块导航：[`docs/core-architecture.md`](docs/core-architecture.md)
 - 磁盘布局与同步安全：[`docs/storage-protocol.md`](docs/storage-protocol.md)
 - UX 与平台规范：[`docs/product-spec.md`](docs/product-spec.md)
 
