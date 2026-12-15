@@ -14,8 +14,8 @@ use foldclip_core::{
     read_snippet, scan_snippets, unpin_clip, write_image_history_clip, write_text_history_clip,
     ClipKind, ClipSummary, ClipWriteOutcome, ClipZone, ConfigLoadResult, CreateSnippetGroupRequest,
     CreateSnippetRequest, DisplayConfig, HistoryOverview, LocalCache, MovedClip, ReconcileReport,
-    SearchOptions, SearchScope, SnippetGroup, SnippetSummary, SyncConfig, SyncFolder,
-    WriteClipOptions, INDEX_DB_FILE_NAME, UNCATEGORIZED_GROUP_ID,
+    SearchOptions, SearchScope, SnippetSummary, SyncConfig, SyncFolder, WriteClipOptions,
+    INDEX_DB_FILE_NAME, UNCATEGORIZED_GROUP_ID,
 };
 
 use crate::Command;

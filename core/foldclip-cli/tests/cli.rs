@@ -76,6 +76,19 @@ impl Fixture {
         failure(self.run(args))
     }
 
+    /// Runs the binary expecting a write and returns the relative path it reports.
+    fn written(&self, args: &[&str]) -> String {
+        written_path(&self.ok(args)).to_owned()
+    }
+
+    /// Runs `pin`/`unpin` and returns the destination relative path it reports.
+    fn moved(&self, args: &[&str]) -> String {
+        self.ok(args)
+            .split_once(" -> ")
+            .map(|(_, target)| target.trim_end().to_owned())
+            .expect("move output")
+    }
+
     /// Writes `config.toml` inside the `Sync Folder`.
     fn write_config(&self, contents: &str) {
         fs::write(self.sync.join("config.toml"), contents).expect("write config.toml");
@@ -103,6 +116,13 @@ impl Fixture {
 
 fn utf8(path: &Path) -> &str {
     path.to_str().expect("utf-8 path")
+}
+
+/// Prepends the `--cache-dir` flag so a sandboxed run never touches the real user cache.
+fn with_cache<'a>(cache: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut all = vec!["--cache-dir", cache];
+    all.extend_from_slice(args);
+    all
 }
 
 /// Builds a `foldclip-cli` command from `(flag, value)` pairs and positional arguments with every
@@ -183,11 +203,11 @@ impl SandboxHome {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout).expect("utf-8 stdout")
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr).expect("utf-8 stderr")
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn success(output: Output) -> String {
@@ -425,7 +445,7 @@ fn add_text_keeps_control_characters_on_one_line_and_honours_double_dash() {
 fn add_file_requires_a_readable_utf8_text_file() {
     let fixture = Fixture::initialized();
     let source = fixture.write_aux_file("note.md", b"from a file");
-    let path = written_path(&fixture.ok(&["add", "file", &source]));
+    let path = fixture.written(&["add", "file", &source]);
     assert_eq!(
         fs::read_to_string(fixture.sync.join(path)).expect("read clip"),
         "from a file"
@@ -556,12 +576,8 @@ fn list_renders_pinned_visible_and_fold_groups_with_expand() {
     for index in 1..=9 {
         fixture.ok(&["add", "text", &format!("clip {index:02}")]);
     }
-    let pinned_source = written_path(&fixture.ok(&["add", "text", "pinned clip"]));
-    let out = fixture.ok(&["pin", pinned_source]);
-    let pinned_path = out
-        .split_once(" -> ")
-        .map(|(_, target)| target.trim_end())
-        .expect("pin output");
+    let pinned_source = fixture.written(&["add", "text", "pinned clip"]);
+    let pinned_path = fixture.moved(&["pin", &pinned_source]);
 
     let list = fixture.ok(&["list"]);
     let mut lines = list.lines();
@@ -891,13 +907,13 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
     let home = SandboxHome::new();
     fs::create_dir_all(home.path().join("home")).expect("create home");
     let path = |name: &str| home.path().join(name);
-    let (flag, env_folder, positional) = (path("flag"), path("env"), path("positional"));
-    let cache = utf8(&path("cache"));
-    let with_cache = |args: &[&str]| -> Vec<&str> { [&["--cache-dir", cache][..], args].concat() };
+    let (flag, env_folder, positional, cache_dir) =
+        (path("flag"), path("env"), path("positional"), path("cache"));
+    let cache = utf8(&cache_dir);
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &with_cache(&["--sync-folder", utf8(&flag), "init"]),
+        &with_cache(cache, &["--sync-folder", utf8(&flag), "init"]),
     );
     assert!(
         flag.join("history").is_dir() && !env_folder.exists(),
@@ -906,7 +922,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &with_cache(&["init"]),
+        &with_cache(cache, &["init"]),
     );
     assert!(
         env_folder.join("history").is_dir(),
@@ -915,7 +931,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &with_cache(&["init", utf8(&positional)]),
+        &with_cache(cache, &["init", utf8(&positional)]),
     );
     assert!(
         positional.join("history").is_dir(),
@@ -924,7 +940,10 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     let err = home.fails(
         &[],
-        &with_cache(&["--sync-folder", utf8(&flag), "init", utf8(&positional)]),
+        &with_cache(
+            cache,
+            &["--sync-folder", utf8(&flag), "init", utf8(&positional)],
+        ),
     );
     assert!(
         err.contains(&format!(
@@ -935,7 +954,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
         "{err}"
     );
 
-    home.ok(&[], &with_cache(&["init"]));
+    home.ok(&[], &with_cache(cache, &["init"]));
     assert!(
         home.path().join("home/.config/foldclip/history").is_dir(),
         "default is $HOME/.config/foldclip"
@@ -1022,15 +1041,11 @@ fn relative_and_absolute_sync_folder_spellings_share_one_cache() {
 #[test]
 fn sync_folder_stays_pure_across_the_full_lifecycle() {
     let fixture = Fixture::initialized();
-    let clip = written_path(&fixture.ok(&["add", "text", "purity clip"]));
+    let clip = fixture.written(&["add", "text", "purity clip"]);
     let png = fixture.write_aux_file("dot.png", PNG_1X1);
     fixture.ok(&["add", "image", &png]);
-    let pinned = fixture.ok(&["pin", clip]);
-    let pinned_path = pinned
-        .split_once(" -> ")
-        .map(|(_, target)| target.trim_end())
-        .expect("pin output");
-    fixture.ok(&["unpin", pinned_path]);
+    let pinned_path = fixture.moved(&["pin", &clip]);
+    fixture.ok(&["unpin", &pinned_path]);
     fixture.ok(&["snippets", "group-add", "Work"]);
     fixture.ok(&["snippets", "add", "Greeting", "hi", "--group", "Work"]);
     for args in [
