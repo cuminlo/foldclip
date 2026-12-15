@@ -807,11 +807,10 @@ fn snippets_lifecycle_covers_groups_add_list_show_and_selectors() {
         "Created Snippet Group: Work\n  id: snippets/05_Work\n"
     );
     assert!(fixture.sync.join("snippets/05_Work").is_dir());
-    assert!(
-        fixture
-            .fails(&["snippets", "group-add", "Work"])
-            .starts_with("Error: "),
-        "duplicate group"
+    assert_eq!(
+        fixture.fails(&["snippets", "group-add", "Work", "--order", "5"]),
+        "Error: resource already exists: snippet group directory already exists: 05_Work\nRun 'foldclip-cli --help' for usage.\n",
+        "duplicate group directory"
     );
 
     let out = fixture.ok(&[
