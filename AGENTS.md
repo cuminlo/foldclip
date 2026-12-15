@@ -1,56 +1,56 @@
 # AGENTS.md
 
-## Project Overview
+## 项目概览
 
-Foldclip is a cross-platform native clipboard and snippet manager (**macOS** + **Android**) built around the **Folder-as-Database** model.
+Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** + **Android**），围绕**文件夹即数据库**（Folder-as-Database）模型构建。
 
-- **Shared Core**: Rust (`core/`: `foldclip-core`, `foldclip-ffi`, `foldclip-cli`) with Mozilla UniFFI bindings
-- **macOS Client**: Native Swift / SwiftUI / AppKit (`apps/macos/`)
-- **Android Client**: Native Kotlin / Jetpack Compose (`apps/android/`)
+- **共享核心**：Rust（`core/`：`foldclip-core`、`foldclip-ffi`、`foldclip-cli`），使用 Mozilla UniFFI 绑定
+- **macOS 客户端**：原生 Swift / SwiftUI / AppKit（`apps/macos/`）
+- **Android 客户端**：原生 Kotlin / Jetpack Compose（`apps/android/`）
 
-## Architectural Invariants
+## 架构不变量
 
-1. **Core-Only Business Logic**: File naming, deduplication, frontmatter parsing, search ranking, file watching, GC, and **Reconcile** live 100% in `foldclip-core`. Native UIs must never scan or parse the **Sync Folder** directly or implement their own search.
-2. **Pure Sync Folder**: **Local Cache** (`index.db`, WAL/SHM files, cached thumbnails) and device-local preferences (shortcuts, app blacklists, window placement) must never be written into the **Sync Folder**.
-3. **Unidirectional Event Flow**: All mutations (local clipboard capture, UI edits, or external file changes) flow through `foldclip-core`, which updates disk and **Local Cache** and notifies UIs via `CoreEventListener`.
+1. **业务逻辑仅存在于核心**：文件命名、去重、frontmatter 解析、搜索排序、文件监听、GC 与**对账**（Reconcile）100% 位于 `foldclip-core` 中。原生 UI 绝不能直接扫描或解析**同步文件夹**（Sync Folder），也不得自行实现搜索。
+2. **同步文件夹必须纯净**：**本机缓存**（Local Cache，包括 `index.db`、WAL/SHM 文件、缓存缩略图）与设备本地偏好（快捷键、应用黑名单、窗口位置）绝不能写入**同步文件夹**。
+3. **单向事件流**：所有变更（本地剪贴板捕获、UI 编辑或外部文件变更）都经过 `foldclip-core` 流转，由它更新磁盘与**本机缓存**，并通过 `CoreEventListener` 通知 UI。
 
-## Performance & Memory Budget (< 200 MB)
+## 性能与内存预算（< 200 MB）
 
-- **Target Footprint**: 40–80 MB idle, ≤ 150 MB peak (hard ceiling: 200 MB).
-- **Mandatory Constraints**:
-  1. List queries return lightweight summaries only (`preview_text`); full text payloads and original images load lazily on demand.
-  2. Text **Clip** > 2 MB is saved in full on disk, but FTS5 indexes only the first 64 KB.
-  3. Lists render only downsampled disk-cached thumbnails; full images decode only when explicitly previewed and release on panel close.
-  4. File Watcher debounces bursts with a 300 ms sliding window and batches **Local Cache** updates inside a single SQLite transaction.
-  5. Inactive clients trim image caches and run `PRAGMA shrink_memory` when hidden > 15s or on `onTrimMemory`.
+- **目标占用**：空闲 40–80 MB，峰值 ≤ 150 MB（硬上限：200 MB）。
+- **强制约束**：
+  1. 列表查询只返回轻量摘要（`preview_text`）；完整文本载荷与原始图片按需惰性加载。
+  2. 超过 2 MB 的文本**剪贴条目**（Clip）会完整保存到磁盘，但 FTS5 只索引前 64 KB。
+  3. 列表只渲染降采样后的磁盘缓存缩略图；完整图片仅在显式预览时解码，并在面板关闭时释放。
+  4. 文件监听器（File Watcher）使用 300 ms 滑动窗口对突发变更做防抖，并在单个 SQLite 事务中批量更新**本机缓存**。
+  5. 客户端处于非活跃状态时，若隐藏超过 15 秒或收到 `onTrimMemory`，会裁剪图片缓存并执行 `PRAGMA shrink_memory`。
 
-## Build & CI Workflow (Low Local Disk)
+## 构建与 CI 流程（节省本地磁盘）
 
-1. **CI-First Rust Workflow**: All Rust compilation, tests, `clippy`, and benchmarks run on GitHub Actions (`.github/workflows/ci.yml`). Do **not** run `cargo build`, `cargo test`, or `cargo clippy` locally, and do **not** keep `core/target/` on the local machine. Running `rustfmt --edition 2021 <files>` locally before committing is allowed and recommended because it does not compile or create `core/target/`. A throwaway pre-push typecheck is allowed: `tmp=$(mktemp -d); (cd core && CARGO_TARGET_DIR="$tmp" cargo check --locked --workspace --all-targets); rm -rf "$tmp"` (delete the temp target dir afterwards).
-2. **Lockfile Sync**: After adding or updating Rust dependencies in `Cargo.toml`, run `gh workflow run update-lockfile.yml --ref <branch>` to regenerate `core/Cargo.lock` on GitHub Actions. Because `GITHUB_TOKEN` pushes do not trigger `on: push` CI runs, run `gh workflow run ci.yml --ref <branch>` after pulling if you need immediate CI verification.
-3. **Android Cloud Build**: Full Android builds (`cargo-ndk` compiling `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`) run on GitHub Actions and upload APK artifacts. Do not install Android Studio, NDK, Gradle, or emulators locally; test on device via `gh run download` + `adb install -r`.
-4. **macOS FFI Artifacts**: `foldclip-ffi` binaries and Swift bindings for macOS are built on GitHub Actions. Local development consumes only the lightweight prebuilt artifacts or downloads the CI-built `.app`.
-5. **Git Branch & Push Convention**: Feature branches may be pushed directly (`git push`) to trigger CI and checked via `gh run watch` / `gh run view --log-failed`. Merging into `main` and closing GitHub Issues still require explicit user confirmation.
-6. **CI Failure Excerpts**: Run `scripts/ci-failure.sh [run-id]` to wait for the current branch's latest CI run and print concise failure excerpts instead of raw logs.
+1. **CI 优先的 Rust 流程**：所有 Rust 编译、测试、`clippy` 与基准测试都在 GitHub Actions 上运行（`.github/workflows/ci.yml`）。**不要**在本地运行 `cargo build`、`cargo test` 或 `cargo clippy`，也**不要**在本地保留 `core/target/`。提交前在本地运行 `rustfmt --edition 2021 <files>` 是允许且推荐的，因为它不会编译或生成 `core/target/`。允许在推送前做一次临时类型检查：`tmp=$(mktemp -d); (cd core && CARGO_TARGET_DIR="$tmp" cargo check --locked --workspace --all-targets); rm -rf "$tmp"`（之后请删除该临时 target 目录）。
+2. **Lockfile 同步**：在 `Cargo.toml` 中添加或更新 Rust 依赖后，运行 `gh workflow run update-lockfile.yml --ref <branch>` 在 GitHub Actions 上重新生成 `core/Cargo.lock`。由于 `GITHUB_TOKEN` 推送不会触发 `on: push` CI 运行，如需立即进行 CI 验证，请在拉取后运行 `gh workflow run ci.yml --ref <branch>`。
+3. **Android 云端构建**：完整的 Android 构建（`cargo-ndk` 编译 `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`）在 GitHub Actions 上运行并上传 APK 产物。不要在本地安装 Android Studio、NDK、Gradle 或模拟器；通过 `gh run download` + `adb install -r` 在真机上测试。
+4. **macOS FFI 产物**：`foldclip-ffi` 二进制文件与 macOS Swift 绑定在 GitHub Actions 上构建。本地开发仅使用轻量预构建产物，或下载 CI 构建的 `.app`。
+5. **Git 分支与推送约定**：功能分支可以直接推送（`git push`）以触发 CI，并通过 `gh run watch` / `gh run view --log-failed` 检查结果。合并到 `main` 以及关闭 GitHub Issues 仍需用户明确确认。
+6. **CI 失败摘录**：运行 `scripts/ci-failure.sh [run-id]` 等待当前分支最近一次 CI 运行，并输出简洁的失败摘录，而不是原始日志。
 
-## Key Docs
+## 关键文档
 
-- Domain vocabulary: [`GLOSSARY.md`](GLOSSARY.md)
-- Review & judgement-call standards: [`CODING_STANDARDS.md`](CODING_STANDARDS.md)
-- Architecture decisions: [`docs/adr/`](docs/adr/)
-- Disk layout & sync safety: [`docs/storage-protocol.md`](docs/storage-protocol.md)
-- UX & platform specs: [`docs/product-spec.md`](docs/product-spec.md)
+- 领域词汇：[`GLOSSARY.md`](GLOSSARY.md)
+- 审查与判断标准：[`CODING_STANDARDS.md`](CODING_STANDARDS.md)
+- 架构决策：[`docs/adr/`](docs/adr/)
+- 磁盘布局与同步安全：[`docs/storage-protocol.md`](docs/storage-protocol.md)
+- UX 与平台规范：[`docs/product-spec.md`](docs/product-spec.md)
 
-## Agent skills
+## Agent 技能
 
-### Issue tracker
+### Issue 跟踪
 
-Issues and specs for this repo are tracked in GitHub Issues (`cuminlo/foldclip`). See `docs/agents/issue-tracker.md`.
+本仓库的 Issues 与规格通过 GitHub Issues（`cuminlo/foldclip`）跟踪。参见 `docs/agents/issue-tracker.md`。
 
-### Triage labels
+### 分诊标签
 
-Uses the five default triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+使用五个默认分诊标签（`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。参见 `docs/agents/triage-labels.md`。
 
-### Domain docs
+### 领域文档
 
-Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+单上下文布局（`GLOSSARY.md` 与 `docs/adr/` 位于仓库根目录）。参见 `docs/agents/domain.md`。
