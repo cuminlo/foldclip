@@ -1757,8 +1757,11 @@ mod tests {
             sidecar,
         };
         match write_text_history_clip(folder, config, text, &opts).expect("write history clip") {
-            ClipWriteOutcome::Written(w) | ClipWriteOutcome::Deduplicated(w) => w.relative_path,
-            ClipWriteOutcome::SkippedAlreadyPinned(p) => p.relative_path,
+            ClipWriteOutcome::Written(w) => w.relative_path,
+            ClipWriteOutcome::SkippedPinned {
+                existing_relative_path,
+                ..
+            } => existing_relative_path,
         }
     }
 
@@ -2003,7 +2006,7 @@ mod tests {
             BASE_TS_MS + 1000,
             SidecarOption::Disabled,
         );
-        pin_clip(&folder, &to_pin).expect("pin clip");
+        pin_clip(&folder, &config, Path::new(&to_pin)).expect("pin clip");
 
         let group = create_snippet_group(
             &folder,
@@ -2120,7 +2123,7 @@ mod tests {
                 BASE_TS_MS + i * 1000,
                 SidecarOption::Disabled,
             );
-            pin_clip(&folder, &rel).expect("pin clip");
+            pin_clip(&folder, &config, Path::new(&rel)).expect("pin clip");
         }
 
         for i in 0..25i64 {
@@ -2233,7 +2236,7 @@ mod tests {
             BASE_TS_MS + 2000,
             SidecarOption::Disabled,
         );
-        pin_clip(&folder, &pinned_rel).expect("pin clip");
+        pin_clip(&folder, &config, Path::new(&pinned_rel)).expect("pin clip");
 
         let group = create_snippet_group(
             &folder,
