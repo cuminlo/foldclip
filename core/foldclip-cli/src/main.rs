@@ -166,7 +166,7 @@ fn parse_args(args: &[OsString]) -> Result<Option<ParsedArgs>, String> {
         return Ok(None);
     }
 
-    let Some(name) = rest.first().and_then(OsString::to_str) else {
+    let Some(name) = rest.first().and_then(|token| token.to_str()) else {
         return Err("missing command".to_owned());
     };
     let tokens = rest.get(1..).unwrap_or(&[]);
@@ -500,7 +500,7 @@ fn sync_only(tokens: &[OsString], command: &str) -> Result<Option<PathBuf>, Stri
 }
 
 fn parse_add(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> {
-    let Some(kind) = tokens.first().and_then(OsString::to_str) else {
+    let Some(kind) = tokens.first().and_then(|token| token.to_str()) else {
         return Err("usage: foldclip-cli add <text|file|image> <value> [sync-folder]".to_owned());
     };
     let rest = tokens.get(1..).unwrap_or(&[]);
@@ -557,7 +557,7 @@ fn parse_add(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> 
 }
 
 fn parse_snippets(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> {
-    let sub = tokens.first().and_then(OsString::to_str);
+    let sub = tokens.first().and_then(|token| token.to_str());
     let rest = tokens.get(1..).unwrap_or(&[]);
     match sub {
         None | Some("list") => {
@@ -876,17 +876,16 @@ mod tests {
 
     #[test]
     fn help_requests_yield_no_command() {
-        for values in [
-            ["--help"],
-            ["-h"],
-            ["help"],
-            ["list", "--help"],
-            ["--help", "stats"],
-        ] {
+        let cases: &[&[&str]] = &[
+            &["--help"],
+            &["-h"],
+            &["help"],
+            &["list", "--help"],
+            &["--help", "stats"],
+        ];
+        for values in cases {
             assert!(
-                parse_args(&args(&values))
-                    .expect("parse succeeds")
-                    .is_none(),
+                parse_args(&args(values)).expect("parse succeeds").is_none(),
                 "{values:?}"
             );
         }

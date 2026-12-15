@@ -356,9 +356,9 @@ fn config_prints_defaults_then_toml_values_and_warns_on_bad_fields() {
     );
     let err = stderr(&output);
     assert!(
-        err.starts_with("warning [history.max_items]: ")
-            && err.ends_with('\n')
-            && err.lines().count() == 1,
+        err.starts_with(
+            "warning [history.max_items]: expected integer, got string; using default 1000\n"
+        ),
         "{err}"
     );
     assert!(stdout(&output).contains("history.max_items = 1000\n"));
@@ -892,11 +892,12 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
     fs::create_dir_all(home.path().join("home")).expect("create home");
     let path = |name: &str| home.path().join(name);
     let (flag, env_folder, positional) = (path("flag"), path("env"), path("positional"));
-    let cache = ["--cache-dir", utf8(&path("cache"))];
+    let cache = utf8(&path("cache"));
+    let with_cache = |args: &[&str]| -> Vec<&str> { [&["--cache-dir", cache][..], args].concat() };
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &[&cache[..], &["--sync-folder", utf8(&flag), "init"]].concat(),
+        &with_cache(&["--sync-folder", utf8(&flag), "init"]),
     );
     assert!(
         flag.join("history").is_dir() && !env_folder.exists(),
@@ -905,7 +906,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &[&cache[..], &["init"]].concat(),
+        &with_cache(&["init"]),
     );
     assert!(
         env_folder.join("history").is_dir(),
@@ -914,7 +915,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     home.ok(
         &[("FOLDCLIP_SYNC_FOLDER", utf8(&env_folder))],
-        &[&cache[..], &["init", utf8(&positional)]].concat(),
+        &with_cache(&["init", utf8(&positional)]),
     );
     assert!(
         positional.join("history").is_dir(),
@@ -923,11 +924,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
 
     let err = home.fails(
         &[],
-        &[
-            &cache[..],
-            &["--sync-folder", utf8(&flag), "init", utf8(&positional)],
-        ]
-        .concat(),
+        &with_cache(&["--sync-folder", utf8(&flag), "init", utf8(&positional)]),
     );
     assert!(
         err.contains(&format!(
@@ -938,7 +935,7 @@ fn sync_folder_resolution_honours_flag_env_positional_and_default() {
         "{err}"
     );
 
-    home.ok(&[], &[&cache[..], &["init"]].concat());
+    home.ok(&[], &with_cache(&["init"]));
     assert!(
         home.path().join("home/.config/foldclip/history").is_dir(),
         "default is $HOME/.config/foldclip"
@@ -953,7 +950,7 @@ fn cache_dir_defaults_outside_sync_folder_and_honours_overrides() {
     let cache_root = home.default_cache_root().join("foldclip-cli");
 
     home.ok(&[], &["init", utf8(&sync)]);
-    let mut entries: Vec<PathBuf> = fs::read_dir(&cache_root)
+    let entries: Vec<PathBuf> = fs::read_dir(&cache_root)
         .expect("default cache root")
         .map(|entry| entry.expect("dir entry").path())
         .collect();
@@ -1037,14 +1034,14 @@ fn sync_folder_stays_pure_across_the_full_lifecycle() {
     fixture.ok(&["snippets", "group-add", "Work"]);
     fixture.ok(&["snippets", "add", "Greeting", "hi", "--group", "Work"]);
     for args in [
-        ["list"],
-        ["search", "purity"],
-        ["snippets", "list"],
-        ["reconcile", "--full"],
-        ["stats"],
-        ["config"],
+        &["list"][..],
+        &["search", "purity"][..],
+        &["snippets", "list"][..],
+        &["reconcile", "--full"][..],
+        &["stats"][..],
+        &["config"][..],
     ] {
-        fixture.ok(&args);
+        fixture.ok(args);
     }
     let files = files_under(&fixture.sync);
     assert!(

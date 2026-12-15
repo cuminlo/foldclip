@@ -392,11 +392,13 @@ fn list(sync_folder: &Path, cache_dir: Option<&Path>, expand: Option<usize>) -> 
         let overview = cache
             .query_history_overview(&config.display)
             .map_err(|err| err.to_string())?;
-        if matches!(expand, Some(index) if index >= overview.fold_groups.len()) {
+        if let Some(index) = expand {
             let count = overview.fold_groups.len();
-            return Err(format!(
-                "fold group index {index} does not exist ({count} fold group(s); valid range 0..{count})"
-            ));
+            if index >= count {
+                return Err(format!(
+                    "fold group index {index} does not exist ({count} fold group(s); valid range 0..{count})"
+                ));
+            }
         }
         println!("Sync Folder: {}", folder.root().display());
         print_overview(&overview);
