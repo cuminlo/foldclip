@@ -25,7 +25,7 @@ jobs:
 
       - name: Commit and push updated Cargo.lock
         run: |
-          if git diff --quiet core/Cargo.lock; then
+          if [ -z "$(git status --porcelain core/Cargo.lock)" ]; then
             echo "core/Cargo.lock is already up to date."
             exit 0
           fi

@@ -7,7 +7,6 @@
 # Rust
 /target/
 **/target/
-Cargo.lock
 
 # Xcode / Swift
 DerivedData/
