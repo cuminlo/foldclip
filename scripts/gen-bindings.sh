@@ -7,8 +7,9 @@
 # match the Rust scaffolding. Honours an existing CARGO_TARGET_DIR; otherwise builds into a
 # temporary directory that is removed on exit.
 #
-# Output (default: build/bindings/<language>/ at the repository root):
-#   swift   → foldclip-ffi.swift, foldclip-ffiFFI.h, foldclip-ffiFFI.modulemap
+# Output (default: build/bindings/<language>/ at the repository root); the module name is the
+# library stem `foldclip_ffi`:
+#   swift   → foldclip_ffi.swift, foldclip_ffiFFI.h, foldclip_ffi.modulemap
 #   kotlin  → uniffi/foldclip_ffi/foldclip_ffi.kt
 set -euo pipefail
 

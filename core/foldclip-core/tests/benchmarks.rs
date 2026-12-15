@@ -22,6 +22,8 @@ const CLIP_COUNT: usize = 1_000;
 /// Payload per clip; large enough to make preview and search work realistic, small enough to
 /// stay fully indexed by FTS5.
 const CLIP_BYTES: usize = 4 * 1024;
+/// Filler words for the payload; the `clip <n>` prefix keeps every clip searchable and unique.
+const FILLER: &str = "lorem ipsum dolor sit amet ";
 /// `AGENTS.md` budget for a no-change `Reconcile` of 1000 files.
 const RECONCILE_BUDGET: Duration = Duration::from_millis(50);
 /// `AGENTS.md` hard cap for resident memory.
@@ -33,11 +35,12 @@ fn benchmark_folder(clip_count: usize) -> (TempDir, TempDir, SyncFolder) {
     let sync = TempDir::new().expect("sync temp dir");
     let cache = TempDir::new().expect("cache temp dir");
     let folder = SyncFolder::init(sync.path()).expect("init sync folder");
-    let filler = "lorem ipsum dolor sit amet ".repeat(CLIP_BYTES / 28 + 1);
+    let filler = FILLER.repeat(CLIP_BYTES / FILLER.len() + 1);
     for index in 0..clip_count {
         let mut text = format!("clip {index} ");
         text.push_str(&filler);
         text.truncate(CLIP_BYTES);
+        assert_eq!(text.len(), CLIP_BYTES);
         let relative = history_relative_path(
             BASE_MS + index as i64 * 1_000,
             &blake3_hex(text.as_bytes()),

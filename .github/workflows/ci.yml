@@ -118,8 +118,8 @@ jobs:
         run: |
           scripts/gen-bindings.sh swift
           scripts/gen-bindings.sh kotlin
-          test -f build/bindings/swift/foldclip-ffi.swift
-          test -f build/bindings/swift/foldclip-ffiFFI.h
+          test -f build/bindings/swift/foldclip_ffi.swift
+          test -f build/bindings/swift/foldclip_ffiFFI.h
           test -f build/bindings/kotlin/uniffi/foldclip_ffi/foldclip_ffi.kt
 
       - name: Upload bindings

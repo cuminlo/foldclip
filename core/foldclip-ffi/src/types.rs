@@ -369,18 +369,13 @@ impl From<ClipOrigin> for core::ClipOrigin {
 }
 
 /// Whether a written clip gets a `Sidecar`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Enum)]
 pub enum SidecarOption {
     /// No `Sidecar`.
+    #[default]
     Disabled,
     /// Write a `Sidecar` with the given provenance.
     Enabled(ClipOrigin),
-}
-
-impl Default for SidecarOption {
-    fn default() -> Self {
-        Self::Disabled
-    }
 }
 
 impl From<SidecarOption> for core::SidecarOption {
