@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 use common::sample_png_bytes;
 use foldclip_core::sidecar::{sidecar_path_for, write_sidecar};
 use foldclip_core::{
-    atomic_write, blake3_hex, create_snippet, create_snippet_group, delete_snippet,
-    delete_snippet_group, pin_clip, update_snippet, update_snippet_group, write_text_history_clip,
-    ClipKind, ClipOrigin, ClipWriteOutcome, ClipZone, CreateSnippetGroupRequest,
-    CreateSnippetRequest, DisplayConfig, FoldGroup, FoldclipError, LocalCache, OrderUpdate,
-    ReconcileWarningKind, SearchOptions, SearchScope, SidecarMetadata, SidecarOption, SyncConfig,
-    SyncFolder, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
-    INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES,
+    atomic_write, blake3_hex, create_snippet, create_snippet_group, delete_clip, delete_snippet,
+    delete_snippet_group, pin_clip, update_snippet, update_snippet_group, write_image_history_clip,
+    write_text_history_clip, ClipKind, ClipOrigin, ClipWriteOutcome, ClipZone,
+    CreateSnippetGroupRequest, CreateSnippetRequest, DisplayConfig, FoldGroup, FoldclipError,
+    LocalCache, OrderUpdate, ReconcileWarningKind, SearchOptions, SearchScope, SidecarMetadata,
+    SidecarOption, SyncConfig, SyncFolder, UpdateSnippetGroupRequest, UpdateSnippetRequest,
+    WriteClipOptions, INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES,
+    MAX_LARGE_TEXT_INDEX_BYTES,
 };
 use tempfile::TempDir;
 

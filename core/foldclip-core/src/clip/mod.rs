@@ -6,6 +6,7 @@ mod naming;
 mod pin;
 mod write;
 
+pub use delete::delete_clip;
 pub(crate) use naming::{
     blake3_file_hex, current_utc_millis, is_ignorable_sync_entry, to_posix_relative_path,
 };

@@ -16,6 +16,18 @@ use tempfile::TempDir;
 /// Base fixture timestamp (2023-11-14T22:13:20Z); fixtures step by one second.
 const BASE_MS: i64 = 1_700_000_000_000;
 
+const SAMPLE_PNG_A: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
+    0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 184, 163, 161, 1, 0, 3, 16,
+    1, 45, 46, 142, 37, 218, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+const SAMPLE_PNG_B: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
+    0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 208, 168, 184, 3, 0, 2, 72,
+    1, 125, 154, 169, 43, 191, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 #[derive(Default)]
 struct RecordingListener {
     events: Mutex<Vec<CoreEvent>>,
@@ -640,4 +652,228 @@ fn config_round_trip_warns_and_close_is_idempotent() {
             .history_count,
         0
     );
+}
+
+fn wait_for_thumbnail(engine: &CoreEngine, hash: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(path) = engine
+            .thumbnail_path(hash.to_owned())
+            .expect("thumbnail path")
+        {
+            return path;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for thumbnail {hash}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn image_summaries_expose_absolute_thumbnails_and_load_delete_roundtrip() {
+    let harness = open_engine();
+    let mut config = harness.engine.config().expect("config").config;
+    config.display.default_visible_history = 1;
+    config.display.fold_group_size = 10;
+    harness
+        .engine
+        .update_config(config)
+        .expect("update display config");
+    harness.listener.take();
+
+    let first = harness
+        .engine
+        .write_image_clip(
+            SAMPLE_PNG_A.to_vec(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: None,
+                    source_app_name: Some("CameraApp".into()),
+                    device: None,
+                }),
+            },
+        )
+        .expect("write first image");
+    let ClipWriteOutcome::Written(first) = first else {
+        panic!("first image must be written");
+    };
+    let second = harness
+        .engine
+        .write_image_clip(
+            SAMPLE_PNG_B.to_vec(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write second image");
+    let ClipWriteOutcome::Written(second) = second else {
+        panic!("second image must be written");
+    };
+
+    let first_thumbnail = wait_for_thumbnail(&harness.engine, &first.hash);
+    let second_thumbnail = wait_for_thumbnail(&harness.engine, &second.hash);
+    let cache_dir = Path::new(&harness.engine.cache_dir_path()).to_path_buf();
+    assert_eq!(
+        Path::new(&first_thumbnail),
+        cache_dir
+            .join("thumbnails")
+            .join(format!("{}.webp", first.hash))
+    );
+    assert_eq!(
+        Path::new(&second_thumbnail),
+        cache_dir
+            .join("thumbnails")
+            .join(format!("{}.webp", second.hash))
+    );
+    assert!(Path::new(&first_thumbnail).is_absolute());
+    assert!(Path::new(&first_thumbnail).is_file());
+
+    let overview = harness.engine.history_overview().expect("overview");
+    assert_eq!(overview.visible_history.len(), 1);
+    assert_eq!(
+        overview.visible_history[0].relative_path,
+        second.relative_path
+    );
+    assert_eq!(
+        overview.visible_history[0].thumbnail_path.as_deref(),
+        Some(second_thumbnail.as_str())
+    );
+    let group = harness.engine.fold_group_clips(0).expect("fold group");
+    assert_eq!(group.len(), 1);
+    assert_eq!(group[0].relative_path, first.relative_path);
+    assert_eq!(
+        group[0].thumbnail_path.as_deref(),
+        Some(first_thumbnail.as_str())
+    );
+
+    let search = harness
+        .engine
+        .search("CameraApp".into(), SearchScope::ClipsOnly, 10)
+        .expect("search");
+    assert_eq!(search.clips.len(), 1);
+    assert_eq!(search.clips[0].relative_path, first.relative_path);
+    assert_eq!(
+        search.clips[0].thumbnail_path.as_deref(),
+        Some(first_thumbnail.as_str())
+    );
+
+    assert_eq!(
+        harness
+            .engine
+            .load_clip_image(first.relative_path.clone())
+            .expect("load image"),
+        SAMPLE_PNG_A
+    );
+    let text_rel = write_external_clip(&harness.folder, 5, "not an image");
+    harness.engine.reconcile().expect("reconcile text");
+    assert!(matches!(
+        harness.engine.load_clip_image(text_rel),
+        Err(CoreError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        harness
+            .engine
+            .load_clip_image("history/2099/01/01/missing.png".into()),
+        Err(CoreError::NotFound { .. })
+    ));
+
+    harness.listener.take();
+    harness
+        .engine
+        .delete_clip(first.relative_path.clone())
+        .expect("delete first image");
+    assert!(!harness.folder.root().join(&first.relative_path).exists());
+    assert!(!Path::new(&first_thumbnail).exists());
+    assert_eq!(
+        harness
+            .engine
+            .thumbnail_path(first.hash.clone())
+            .expect("thumbnail path"),
+        None
+    );
+    let events = harness.listener.take();
+    assert_eq!(
+        count_matches(&events, |event| matches!(
+            event,
+            CoreEvent::HistoryChanged { removed: 1, .. }
+        )),
+        1
+    );
+    assert!(matches!(
+        harness.engine.load_clip_image(first.relative_path.clone()),
+        Err(CoreError::NotFound { .. })
+    ));
+    assert!(matches!(
+        harness.engine.delete_clip(first.relative_path),
+        Err(CoreError::NotFound { .. })
+    ));
+    assert!(matches!(
+        harness
+            .engine
+            .delete_clip("history/../pinned/secret.txt".into()),
+        Err(CoreError::InvalidPath { .. })
+    ));
+}
+
+#[test]
+fn delete_clip_removes_sidecar_and_emits_single_removal() {
+    let harness = open_engine();
+    harness.listener.take();
+    let outcome = harness
+        .engine
+        .write_text_clip(
+            "delete with sidecar".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: Some("com.example.app".into()),
+                    source_app_name: Some("Example".into()),
+                    device: None,
+                }),
+            },
+        )
+        .expect("write text with sidecar");
+    let ClipWriteOutcome::Written(written) = outcome else {
+        panic!("text clip must be written");
+    };
+    let sidecar = written
+        .sidecar_relative_path
+        .clone()
+        .expect("sidecar must be written");
+    assert!(harness.folder.root().join(&written.relative_path).is_file());
+    assert!(harness.folder.root().join(&sidecar).is_file());
+    harness.listener.take();
+
+    harness
+        .engine
+        .delete_clip(written.relative_path.clone())
+        .expect("delete clip");
+    assert!(!harness.folder.root().join(&written.relative_path).exists());
+    assert!(!harness.folder.root().join(&sidecar).exists());
+    assert_eq!(harness.engine.stats().expect("stats").history_count, 0);
+    let events = harness.listener.take();
+    assert_eq!(
+        count_matches(&events, |event| matches!(
+            event,
+            CoreEvent::HistoryChanged { removed: 1, .. }
+        )),
+        1
+    );
+
+    assert!(matches!(
+        harness.engine.delete_clip(written.relative_path),
+        Err(CoreError::NotFound { .. })
+    ));
+    assert!(matches!(
+        harness.engine.delete_clip(sidecar),
+        Err(CoreError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        harness.engine.delete_clip("snippets/group/note.md".into()),
+        Err(CoreError::InvalidPath { .. })
+    ));
 }

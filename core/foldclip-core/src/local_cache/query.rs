@@ -10,8 +10,11 @@ use super::{
     HistoryOverview, LocalCache, SearchOptions, SearchResults, SearchScope,
     MINIMUM_TRIGRAM_TERM_CHARS,
 };
-use crate::clip::{is_supported_text_extension, to_posix_relative_path, BYTES_PER_MIB};
-use crate::clip_scan::validate_clip_zone_relative_path;
+use crate::clip::{
+    is_supported_image_extension, is_supported_text_extension, to_posix_relative_path,
+    BYTES_PER_MIB,
+};
+use crate::clip_scan::{matches_image_extension, validate_clip_zone_relative_path};
 use crate::config::{DisplayConfig, SyncConfig};
 use crate::error::FoldclipError;
 use crate::image_meta::inspect_image;
@@ -434,6 +437,77 @@ impl LocalCache {
         }
         Ok(snippets)
     }
+}
+
+fn read_clip_file(
+    folder: &SyncFolder,
+    config: &SyncConfig,
+    relative_path: &str,
+    kind: ClipKind,
+) -> Result<(PathBuf, String, Vec<u8>), FoldclipError> {
+    let (_zone, normalized_rel) = validate_clip_zone_relative_path(Path::new(relative_path))?;
+    let posix_rel = to_posix_relative_path(&normalized_rel);
+    let abs_path = folder.root().join(&normalized_rel);
+
+    let metadata = match fs::symlink_metadata(&abs_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Err(FoldclipError::NotFound(format!("clip file {posix_rel}")));
+        }
+        Err(err) => return Err(FoldclipError::Io(err)),
+    };
+    if !metadata.is_file() {
+        return Err(FoldclipError::InvalidPath(format!(
+            "clip path is not a regular file: {posix_rel}"
+        )));
+    }
+
+    let ext = normalized_rel
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let supported = match kind {
+        ClipKind::Text => is_supported_text_extension(ext),
+        ClipKind::Image => is_supported_image_extension(ext),
+    };
+    if !supported {
+        let label = match kind {
+            ClipKind::Text => "text",
+            ClipKind::Image => "image",
+        };
+        return Err(FoldclipError::InvalidPath(format!(
+            "clip is not a supported {label} file: {posix_rel}"
+        )));
+    }
+
+    let max_mb = match kind {
+        ClipKind::Text => config.history.max_text_size_mb,
+        ClipKind::Image => config.history.max_image_size_mb,
+    };
+    let max_bytes = u64::from(max_mb).saturating_mul(BYTES_PER_MIB);
+    let byte_size = metadata.len();
+    if byte_size > max_bytes {
+        return Err(FoldclipError::PayloadTooLarge {
+            kind,
+            byte_size,
+            max_bytes,
+        });
+    }
+
+    let capacity = usize::try_from(byte_size).unwrap_or(0);
+    let mut file = File::open(&abs_path)?;
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(FoldclipError::PayloadTooLarge {
+            kind,
+            byte_size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            max_bytes,
+        });
+    }
+
+    Ok((normalized_rel, posix_rel, bytes))
 }
 
 fn build_fts_match_query(terms: &[&str]) -> String {
