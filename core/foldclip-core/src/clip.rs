@@ -1,14 +1,16 @@
-//! UTC clip path naming, streaming BLAKE3 hashing, deduplication, and `History Clip` writers.
+//! UTC clip path naming, streaming BLAKE3 hashing, deduplication, and `History Clip` / `Pinned Clip`
+//! disk operations.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::clip_scan::{inspect_clip_file, validate_clip_zone_relative_path};
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::image_meta::inspect_image;
-use crate::model::{ClipKind, SidecarMetadata};
+use crate::model::{ClipKind, ClipZone, SidecarMetadata};
 use crate::sidecar::{is_sidecar_path, sidecar_path_for, write_sidecar};
 use crate::sync_folder::{
     atomic_write, is_syncthing_conflict, should_ignore_path, SyncFolder, HISTORY_DIR_NAME,
@@ -18,8 +20,8 @@ use crate::sync_folder::{
 /// Number of lowercase hexadecimal characters used in clip filenames.
 pub const HASH_PREFIX_LEN: usize = 8;
 
-const BYTES_PER_MIB: u64 = 1024 * 1024;
-const HASH_READ_BUFFER_SIZE: usize = 64 * 1024;
+pub(crate) const BYTES_PER_MIB: u64 = 1024 * 1024;
+pub(crate) const HASH_READ_BUFFER_SIZE: usize = 64 * 1024;
 const MS_PER_DAY: i64 = 86_400_000;
 const MIN_YEAR: i64 = 1970;
 const MAX_YEAR: i64 = 9999;
@@ -47,7 +49,7 @@ impl ClipOrigin {
     }
 }
 
-fn non_empty_trimmed(value: &Option<String>) -> Option<String> {
+pub(crate) fn non_empty_trimmed(value: &Option<String>) -> Option<String> {
     value
         .as_deref()
         .map(str::trim)
@@ -109,6 +111,29 @@ pub enum ClipWriteOutcome {
         /// Full 64-character lowercase BLAKE3 hex digest.
         hash: String,
     },
+}
+
+/// Result of atomically moving a `Clip` (and optional `Sidecar`) between `history/` and `pinned/`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MovedClip {
+    /// Original path relative to the `Sync Folder` root (POSIX `/` separators).
+    pub from_relative_path: String,
+    /// Destination path relative to the `Sync Folder` root (POSIX `/` separators).
+    pub to_relative_path: String,
+    /// Original relative path of the paired `.meta.toml` `Sidecar`, if one existed.
+    pub from_sidecar_relative_path: Option<String>,
+    /// Destination relative path of the moved `.meta.toml` `Sidecar`, if one existed.
+    pub to_sidecar_relative_path: Option<String>,
+    /// Destination storage zone (`ClipZone::Pinned` or `ClipZone::History`).
+    pub zone: ClipZone,
+    /// Text or image payload kind.
+    pub kind: ClipKind,
+    /// Full 64-character lowercase BLAKE3 hex digest.
+    pub hash: String,
+    /// UTC creation timestamp in milliseconds since the Unix epoch.
+    pub created_at_ms: i64,
+    /// Payload size in bytes on disk.
+    pub byte_size: u64,
 }
 
 /// Components parsed from a standard `history/YYYY-MM-DD/<HHMMSSmmm>_<hash8>.<ext>` path.
@@ -214,6 +239,35 @@ pub fn history_relative_path(
     full_hash: &str,
     ext: &str,
 ) -> Result<PathBuf, FoldclipError> {
+    let (clean_ext, hash8) = validate_clip_extension_and_hash8(full_hash, ext)?;
+    let (date_str, time_str) = format_utc_date_and_time(created_at_ms)?;
+    let file_name = format!("{time_str}_{hash8}.{clean_ext}");
+    Ok(Path::new(HISTORY_DIR_NAME).join(date_str).join(file_name))
+}
+
+/// Builds the standard relative path `pinned/<YYYYMMDDTHHMMSSmmmZ>_<hash8>.<ext>`.
+///
+/// # Errors
+///
+/// Returns [`FoldclipError::InvalidTimestamp`] when `created_at_ms` is invalid, or
+/// [`FoldclipError::InvalidPath`] when `ext` is empty/non-alphanumeric or `full_hash` does not
+/// begin with 8 lowercase hexadecimal characters.
+pub fn pinned_relative_path(
+    created_at_ms: i64,
+    full_hash: &str,
+    ext: &str,
+) -> Result<PathBuf, FoldclipError> {
+    let (clean_ext, hash8) = validate_clip_extension_and_hash8(full_hash, ext)?;
+    let (date_str, time_str) = format_utc_date_and_time(created_at_ms)?;
+    let compact_date = format!("{}{}{}", &date_str[0..4], &date_str[5..7], &date_str[8..10]);
+    let file_name = format!("{compact_date}T{time_str}Z_{hash8}.{clean_ext}");
+    Ok(Path::new(PINNED_DIR_NAME).join(file_name))
+}
+
+fn validate_clip_extension_and_hash8<'a>(
+    full_hash: &'a str,
+    ext: &'a str,
+) -> Result<(&'a str, &'a str), FoldclipError> {
     let clean_ext = ext.trim_start_matches('.');
     if clean_ext.is_empty() || !clean_ext.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return Err(FoldclipError::InvalidPath(format!(
@@ -228,9 +282,7 @@ pub fn history_relative_path(
         )));
     }
 
-    let (date_str, time_str) = format_utc_date_and_time(created_at_ms)?;
-    let file_name = format!("{time_str}_{hash8}.{clean_ext}");
-    Ok(Path::new(HISTORY_DIR_NAME).join(date_str).join(file_name))
+    Ok((clean_ext, hash8))
 }
 
 /// Parses a relative path matching `history/YYYY-MM-DD/<HHMMSSmmm>_<hash8>.<ext>`.
@@ -294,6 +346,188 @@ pub fn parse_pinned_filename(file_name: &str) -> Option<ParsedPinnedFilename> {
         hash8: hash8.to_owned(),
         extension: extension.to_owned(),
     })
+}
+
+/// Parses a relative path matching `pinned/<YYYYMMDDTHHMMSSmmmZ>_<hash8>.<ext>`.
+pub fn parse_pinned_relative_path(rel_path: &Path) -> Option<ParsedPinnedFilename> {
+    let mut parts = Vec::with_capacity(2);
+    for component in rel_path.components() {
+        match component {
+            Component::Normal(segment) => parts.push(segment.to_str()?),
+            _ => return None,
+        }
+    }
+    if parts.len() != 2 || parts[0] != PINNED_DIR_NAME {
+        return None;
+    }
+    parse_pinned_filename(parts[1])
+}
+
+/// Atomically pins a `History Clip` (and its optional `Sidecar`) from `history/` to
+/// `pinned/<YYYYMMDDTHHMMSSmmmZ>_<hash8>.<ext>`.
+///
+/// # Errors
+///
+/// Returns [`FoldclipError::InvalidPath`] if `relative_path` does not point to a valid clip under
+/// `history/`, [`FoldclipError::NotFound`] if the source file is missing,
+/// [`FoldclipError::AlreadyExists`] if the target path already exists in `pinned/`,
+/// [`FoldclipError::PayloadTooLarge`]/[`FoldclipError::InvalidUtf8`]/[`FoldclipError::InvalidImage`]
+/// if the clip fails validation, or [`FoldclipError::Io`] if renaming fails.
+pub fn pin_clip(
+    folder: &SyncFolder,
+    config: &SyncConfig,
+    relative_path: &Path,
+) -> Result<MovedClip, FoldclipError> {
+    move_clip_between_zones(
+        folder,
+        config,
+        relative_path,
+        ClipZone::History,
+        ClipZone::Pinned,
+    )
+}
+
+/// Atomically unpins a `Pinned Clip` (and its optional `Sidecar`) from `pinned/` back into its
+/// corresponding UTC date folder `history/YYYY-MM-DD/<HHMMSSmmm>_<hash8>.<ext>`.
+///
+/// # Errors
+///
+/// Returns [`FoldclipError::InvalidPath`] if `relative_path` does not point to a valid clip under
+/// `pinned/`, [`FoldclipError::NotFound`] if the source file is missing,
+/// [`FoldclipError::AlreadyExists`] if the target path already exists in `history/`,
+/// [`FoldclipError::PayloadTooLarge`]/[`FoldclipError::InvalidUtf8`]/[`FoldclipError::InvalidImage`]
+/// if the clip fails validation, or [`FoldclipError::Io`] if renaming fails.
+pub fn unpin_clip(
+    folder: &SyncFolder,
+    config: &SyncConfig,
+    relative_path: &Path,
+) -> Result<MovedClip, FoldclipError> {
+    move_clip_between_zones(
+        folder,
+        config,
+        relative_path,
+        ClipZone::Pinned,
+        ClipZone::History,
+    )
+}
+
+fn move_clip_between_zones(
+    folder: &SyncFolder,
+    config: &SyncConfig,
+    relative_path: &Path,
+    expected_src_zone: ClipZone,
+    target_zone: ClipZone,
+) -> Result<MovedClip, FoldclipError> {
+    let (src_zone, normalized_rel) = validate_clip_zone_relative_path(relative_path)?;
+    if src_zone != expected_src_zone {
+        let expected_dir = match expected_src_zone {
+            ClipZone::History => HISTORY_DIR_NAME,
+            ClipZone::Pinned => PINNED_DIR_NAME,
+        };
+        return Err(FoldclipError::InvalidPath(format!(
+            "clip path must be under '{expected_dir}/': {}",
+            to_posix_relative_path(&normalized_rel)
+        )));
+    }
+
+    let parsed = inspect_clip_file(folder, config, &normalized_rel)?;
+    let ext = normalized_rel
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            FoldclipError::InvalidPath(format!(
+                "clip path has no file extension: {}",
+                parsed.relative_path
+            ))
+        })?;
+
+    let dst_rel = match target_zone {
+        ClipZone::Pinned => pinned_relative_path(parsed.created_at_ms, &parsed.hash, &ext)?,
+        ClipZone::History => history_relative_path(parsed.created_at_ms, &parsed.hash, &ext)?,
+    };
+    let dst_posix = to_posix_relative_path(&dst_rel);
+
+    let src_abs = folder.root().join(&normalized_rel);
+    let dst_abs = folder.root().join(&dst_rel);
+    if fs::symlink_metadata(&dst_abs).is_ok() {
+        return Err(FoldclipError::AlreadyExists(format!(
+            "clip target {dst_posix}"
+        )));
+    }
+
+    let src_sidecar_abs = sidecar_path_for(&src_abs)
+        .ok()
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()));
+    let dst_sidecar_abs = sidecar_path_for(&dst_abs)?;
+
+    let from_sidecar_relative_path = src_sidecar_abs
+        .as_deref()
+        .and_then(|path| path.strip_prefix(folder.root()).ok())
+        .map(to_posix_relative_path);
+    let to_sidecar_relative_path = if src_sidecar_abs.is_some() {
+        let rel = dst_sidecar_abs.strip_prefix(folder.root()).map_err(|_| {
+            FoldclipError::InvalidPath(format!(
+                "sidecar path escaped sync folder: {}",
+                dst_sidecar_abs.display()
+            ))
+        })?;
+        Some(to_posix_relative_path(rel))
+    } else {
+        None
+    };
+
+    let dst_parent = dst_abs.parent().ok_or_else(|| {
+        FoldclipError::InvalidPath(format!(
+            "destination clip path has no parent directory: {}",
+            dst_abs.display()
+        ))
+    })?;
+    fs::create_dir_all(dst_parent)?;
+    fs::rename(&src_abs, &dst_abs)?;
+
+    if let Some(src_sc) = &src_sidecar_abs {
+        if let Err(err) = fs::rename(src_sc, &dst_sidecar_abs) {
+            let _ = fs::rename(&dst_abs, &src_abs);
+            let _ = fs::remove_dir(dst_parent);
+            return Err(FoldclipError::Io(err));
+        }
+    } else if let Err(err) = remove_file_if_exists(&dst_sidecar_abs) {
+        let _ = fs::rename(&dst_abs, &src_abs);
+        let _ = fs::remove_dir(dst_parent);
+        return Err(err);
+    }
+
+    cleanup_empty_zone_parents(&src_abs, folder, expected_src_zone);
+
+    Ok(MovedClip {
+        from_relative_path: parsed.relative_path,
+        to_relative_path: dst_posix,
+        from_sidecar_relative_path,
+        to_sidecar_relative_path,
+        zone: target_zone,
+        kind: parsed.kind,
+        hash: parsed.hash,
+        created_at_ms: parsed.created_at_ms,
+        byte_size: parsed.byte_size,
+    })
+}
+
+fn cleanup_empty_zone_parents(src_abs: &Path, folder: &SyncFolder, zone: ClipZone) {
+    let zone_root = match zone {
+        ClipZone::History => folder.history_dir(),
+        ClipZone::Pinned => folder.pinned_dir(),
+    };
+    let mut cursor = src_abs.parent();
+    while let Some(dir) = cursor {
+        if dir == zone_root || dir == folder.root() {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cursor = dir.parent();
+    }
 }
 
 /// Writes a plain-text `History Clip` as exact UTF-8 bytes without BOM, applying deduplication and
@@ -567,11 +801,11 @@ fn find_matching_history_clips(
     Ok(matches)
 }
 
-fn is_ignorable_sync_entry(rel_path: &Path) -> bool {
+pub(crate) fn is_ignorable_sync_entry(rel_path: &Path) -> bool {
     should_ignore_path(rel_path) || is_sidecar_path(rel_path) || is_syncthing_conflict(rel_path)
 }
 
-fn blake3_file_hex(path: &Path) -> Result<String, FoldclipError> {
+pub(crate) fn blake3_file_hex(path: &Path) -> Result<String, FoldclipError> {
     let mut file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; HASH_READ_BUFFER_SIZE];
@@ -585,7 +819,7 @@ fn blake3_file_hex(path: &Path) -> Result<String, FoldclipError> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn remove_file_if_exists(path: &Path) -> Result<(), FoldclipError> {
+pub(crate) fn remove_file_if_exists(path: &Path) -> Result<(), FoldclipError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
@@ -593,7 +827,7 @@ fn remove_file_if_exists(path: &Path) -> Result<(), FoldclipError> {
     }
 }
 
-fn to_posix_relative_path(rel_path: &Path) -> String {
+pub(crate) fn to_posix_relative_path(rel_path: &Path) -> String {
     let mut segments = Vec::new();
     for component in rel_path.components() {
         if let Component::Normal(segment) = component {
@@ -603,7 +837,7 @@ fn to_posix_relative_path(rel_path: &Path) -> String {
     segments.join("/")
 }
 
-fn current_utc_millis() -> Result<i64, FoldclipError> {
+pub(crate) fn current_utc_millis() -> Result<i64, FoldclipError> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| FoldclipError::InvalidTimestamp(-1))?;
@@ -1256,6 +1490,275 @@ mod tests {
         ));
         assert!(matches!(
             history_relative_path(1_797_299_581_842, "short", "txt"),
+            Err(FoldclipError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn pinned_relative_path_and_parse_roundtrip() {
+        let ts = 1_797_299_581_842; // 2026-12-15T01:53:01.842Z
+        let hash = blake3_hex(b"pinned roundtrip");
+        let rel = pinned_relative_path(ts, &hash, "png").expect("build pinned path");
+        assert_eq!(
+            to_posix_relative_path(&rel),
+            format!("pinned/20261215T015301842Z_{}.png", &hash[..8])
+        );
+
+        let parsed = parse_pinned_relative_path(&rel).expect("parse pinned path");
+        assert_eq!(parsed.created_at_ms, ts);
+        assert_eq!(parsed.hash8, hash[..8]);
+        assert_eq!(parsed.extension, "png");
+
+        assert!(parse_pinned_relative_path(Path::new(
+            "pinned/nested/20261215T015301842Z_a1b2c3d4.txt"
+        ))
+        .is_none());
+        assert!(
+            parse_pinned_relative_path(Path::new("history/20261215T015301842Z_a1b2c3d4.txt"))
+                .is_none()
+        );
+        assert!(matches!(
+            pinned_relative_path(ts, &hash, "../bad"),
+            Err(FoldclipError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn pin_and_unpin_standard_clip_with_sidecar_roundtrip_and_cleanup() {
+        let temp = TempDir::new().expect("create temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let config = SyncConfig::default();
+
+        // 2026-12-15T01:53:01.842Z
+        let ts = 1_797_299_581_842;
+        let payload = "important command to pin";
+        let outcome = write_text_history_clip(
+            &folder,
+            &config,
+            payload,
+            &WriteClipOptions {
+                created_at_ms: Some(ts),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: Some("com.apple.Terminal".to_owned()),
+                    source_app_name: Some("Terminal".to_owned()),
+                    device: Some("MacBook-Pro".to_owned()),
+                }),
+            },
+        )
+        .expect("write history clip");
+        let ClipWriteOutcome::Written(written) = outcome else {
+            panic!("expected Written");
+        };
+
+        let history_rel = Path::new(&written.relative_path);
+        let history_sidecar_rel = written
+            .sidecar_relative_path
+            .as_deref()
+            .expect("expected sidecar");
+
+        let pinned = pin_clip(&folder, &config, history_rel).expect("pin clip");
+        let expected_pinned_rel = format!(
+            "pinned/20261215T015301842Z_{}.txt",
+            &written.hash[..HASH_PREFIX_LEN]
+        );
+        let expected_pinned_sidecar = format!(
+            "pinned/20261215T015301842Z_{}.meta.toml",
+            &written.hash[..HASH_PREFIX_LEN]
+        );
+
+        assert_eq!(pinned.from_relative_path, written.relative_path);
+        assert_eq!(pinned.to_relative_path, expected_pinned_rel);
+        assert_eq!(
+            pinned.from_sidecar_relative_path.as_deref(),
+            Some(history_sidecar_rel)
+        );
+        assert_eq!(
+            pinned.to_sidecar_relative_path.as_deref(),
+            Some(expected_pinned_sidecar.as_str())
+        );
+        assert_eq!(pinned.zone, ClipZone::Pinned);
+        assert_eq!(pinned.kind, ClipKind::Text);
+        assert_eq!(pinned.hash, written.hash);
+        assert_eq!(pinned.created_at_ms, ts);
+
+        assert!(!folder.root().join(&written.relative_path).exists());
+        assert!(!folder.root().join(history_sidecar_rel).exists());
+        assert!(!folder.history_dir().join("2026-12-15").exists());
+        assert_eq!(
+            fs::read_to_string(folder.root().join(&pinned.to_relative_path)).expect("read pinned"),
+            payload
+        );
+        let moved_meta = read_sidecar(&folder.root().join(&expected_pinned_sidecar))
+            .expect("read pinned sidecar");
+        assert_eq!(moved_meta.source_app.as_deref(), Some("com.apple.Terminal"));
+        assert_eq!(moved_meta.device.as_deref(), Some("MacBook-Pro"));
+
+        // Unpin back to history/YYYY-MM-DD/.
+        let unpinned =
+            unpin_clip(&folder, &config, Path::new(&pinned.to_relative_path)).expect("unpin clip");
+        assert_eq!(unpinned.from_relative_path, expected_pinned_rel);
+        assert_eq!(unpinned.to_relative_path, written.relative_path);
+        assert_eq!(
+            unpinned.from_sidecar_relative_path.as_deref(),
+            Some(expected_pinned_sidecar.as_str())
+        );
+        assert_eq!(
+            unpinned.to_sidecar_relative_path.as_deref(),
+            Some(history_sidecar_rel)
+        );
+        assert_eq!(unpinned.zone, ClipZone::History);
+        assert!(!folder.root().join(&expected_pinned_rel).exists());
+        assert!(!folder.root().join(&expected_pinned_sidecar).exists());
+        assert_eq!(
+            fs::read_to_string(folder.root().join(&written.relative_path)).expect("read unpinned"),
+            payload
+        );
+        assert!(folder.root().join(history_sidecar_rel).exists());
+    }
+
+    #[test]
+    fn pin_image_without_sidecar_keeps_non_empty_date_dir_and_unpins_across_utc_day() {
+        let temp = TempDir::new().expect("create temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let config = SyncConfig::default();
+
+        let png = sample_png_bytes(320, 240);
+        // 2026-12-14T23:59:59.500Z
+        let ts = 1_797_292_799_500;
+        let first = write_image_history_clip(
+            &folder,
+            &config,
+            &png,
+            &WriteClipOptions {
+                created_at_ms: Some(ts),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write png");
+        let ClipWriteOutcome::Written(img_written) = first else {
+            panic!("expected Written");
+        };
+
+        // Sibling clip in the same UTC date directory must prevent removing 2026-12-14/.
+        let sibling = write_text_history_clip(
+            &folder,
+            &config,
+            "sibling stays in date dir",
+            &WriteClipOptions {
+                created_at_ms: Some(ts - 10_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write sibling");
+        let ClipWriteOutcome::Written(sibling_written) = sibling else {
+            panic!("expected Written");
+        };
+
+        let pinned =
+            pin_clip(&folder, &config, Path::new(&img_written.relative_path)).expect("pin png");
+        assert_eq!(pinned.from_sidecar_relative_path, None);
+        assert_eq!(pinned.to_sidecar_relative_path, None);
+        assert_eq!(
+            pinned.to_relative_path,
+            format!("pinned/20261214T235959500Z_{}.png", &img_written.hash[..8])
+        );
+        assert!(folder.history_dir().join("2026-12-14").is_dir());
+        assert!(folder.root().join(&sibling_written.relative_path).exists());
+
+        let unpinned =
+            unpin_clip(&folder, &config, Path::new(&pinned.to_relative_path)).expect("unpin png");
+        assert_eq!(unpinned.to_relative_path, img_written.relative_path);
+        assert_eq!(
+            fs::read(folder.root().join(&unpinned.to_relative_path)).expect("read unpinned png"),
+            png
+        );
+    }
+
+    #[test]
+    fn pin_and_unpin_manual_files_and_reject_conflicts_or_invalid_paths() {
+        let temp = TempDir::new().expect("create temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let config = SyncConfig::default();
+
+        // Manual markdown file in history/ with paired sidecar timestamp.
+        let manual_hist = folder.history_dir().join("notes/todo.MD");
+        let manual_body = b"- [x] verify manual pin";
+        atomic_write(&manual_hist, manual_body).expect("write manual md");
+        let manual_ts = 1_797_299_581_842; // 2026-12-15T01:53:01.842Z
+        write_sidecar(
+            &manual_hist,
+            &SidecarMetadata {
+                schema: SidecarMetadata::CURRENT_SCHEMA,
+                created_at_ms: manual_ts,
+                source_app: None,
+                source_app_name: Some("Finder".to_owned()),
+                device: None,
+            },
+        )
+        .expect("write manual sidecar");
+
+        let hash = blake3_hex(manual_body);
+        let pinned =
+            pin_clip(&folder, &config, Path::new("history/notes/todo.MD")).expect("pin manual md");
+        assert_eq!(
+            pinned.to_relative_path,
+            format!("pinned/20261215T015301842Z_{}.md", &hash[..8])
+        );
+        assert!(!folder.history_dir().join("notes").exists());
+
+        // Attempting to unpin when target in history/ already exists returns AlreadyExists and keeps pinned file.
+        let conflict_target = folder
+            .root()
+            .join(format!("history/2026-12-15/015301842_{}.md", &hash[..8]));
+        atomic_write(&conflict_target, manual_body).expect("write conflicting target");
+        let err = unpin_clip(&folder, &config, Path::new(&pinned.to_relative_path))
+            .expect_err("expected AlreadyExists");
+        assert!(matches!(err, FoldclipError::AlreadyExists(_)));
+        assert!(folder.root().join(&pinned.to_relative_path).exists());
+
+        // Manual file dropped directly in pinned/ can be unpinned cleanly.
+        let manual_pinned = folder.pinned_dir().join("readme.txt");
+        atomic_write(&manual_pinned, b"manual pinned body").expect("write manual pinned");
+        let unpinned_manual =
+            unpin_clip(&folder, &config, Path::new("pinned/readme.txt")).expect("unpin manual");
+        assert_eq!(unpinned_manual.zone, ClipZone::History);
+        assert!(!manual_pinned.exists());
+        assert!(folder
+            .root()
+            .join(&unpinned_manual.to_relative_path)
+            .exists());
+
+        // Invalid path / wrong zone / sidecar / missing file rejections.
+        assert!(matches!(
+            pin_clip(&folder, &config, Path::new("pinned/anything.txt")),
+            Err(FoldclipError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            unpin_clip(
+                &folder,
+                &config,
+                Path::new("history/2026-12-15/anything.txt")
+            ),
+            Err(FoldclipError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            pin_clip(&folder, &config, Path::new("history/../pinned/secret.txt")),
+            Err(FoldclipError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            pin_clip(
+                &folder,
+                &config,
+                Path::new("history/2026-12-15/missing.txt")
+            ),
+            Err(FoldclipError::NotFound(_))
+        ));
+        assert!(matches!(
+            pin_clip(
+                &folder,
+                &config,
+                Path::new("history/2026-12-15/015301842_a1b2c3d4.meta.toml")
+            ),
             Err(FoldclipError::InvalidPath(_))
         ));
     }

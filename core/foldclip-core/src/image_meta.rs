@@ -1,5 +1,9 @@
 //! Magic-header validation and dimension inspection for supported image payloads.
 
+use std::fs::File;
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::path::Path;
+
 use crate::error::FoldclipError;
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -82,13 +86,57 @@ pub fn inspect_image(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
         ));
     };
 
+    validate_dimensions(metadata)
+}
+
+/// Inspects an image file on disk without reading the entire payload into memory.
+///
+/// Reads only the leading header bytes for PNG/GIF/WebP and streams JPEG markers until the
+/// Start-Of-Frame (SOF) segment.
+///
+/// # Errors
+///
+/// Returns [`FoldclipError::Io`] if opening or reading `path` fails, or
+/// [`FoldclipError::InvalidImage`] if the file does not start with a recognized PNG, JPEG, WebP,
+/// or GIF signature, is truncated before the dimension header, or reports a zero width or height.
+pub fn inspect_image_file(path: &Path) -> Result<ImageMetadata, FoldclipError> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len == 0 {
+        return Err(FoldclipError::InvalidImage(
+            "image payload is empty".to_owned(),
+        ));
+    }
+
+    let header_len = usize::try_from(file_len.min(32)).unwrap_or(32);
+    let mut header = [0u8; 32];
+    file.read_exact(&mut header[..header_len])?;
+    let head = &header[..header_len];
+
+    let metadata = if head.starts_with(PNG_MAGIC) {
+        parse_png(head)?
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        parse_gif(head)?
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+        parse_webp(head)?
+    } else if head.starts_with(&[0xFF, 0xD8]) {
+        parse_jpeg_file(&mut file, file_len)?
+    } else {
+        return Err(FoldclipError::InvalidImage(
+            "unrecognized image magic header".to_owned(),
+        ));
+    };
+
+    validate_dimensions(metadata)
+}
+
+fn validate_dimensions(metadata: ImageMetadata) -> Result<ImageMetadata, FoldclipError> {
     if metadata.width == 0 || metadata.height == 0 {
         return Err(FoldclipError::InvalidImage(format!(
             "image dimensions must be non-zero, got {}x{}",
             metadata.width, metadata.height
         )));
     }
-
     Ok(metadata)
 }
 
@@ -262,6 +310,118 @@ fn parse_jpeg(bytes: &[u8]) -> Result<ImageMetadata, FoldclipError> {
     Err(FoldclipError::InvalidImage(
         "JPEG missing Start-Of-Frame (SOF) header".to_owned(),
     ))
+}
+
+fn parse_jpeg_file(file: &mut File, file_len: u64) -> Result<ImageMetadata, FoldclipError> {
+    file.seek(SeekFrom::Start(2))?;
+    let mut reader = BufReader::new(file);
+    let mut pos = 2u64;
+
+    while pos < file_len {
+        let prefix = read_jpeg_u8(
+            &mut reader,
+            &mut pos,
+            file_len,
+            "malformed JPEG marker stream",
+        )?;
+        if prefix != JPEG_MARKER_PREFIX {
+            return Err(FoldclipError::InvalidImage(
+                "malformed JPEG marker stream".to_owned(),
+            ));
+        }
+
+        let mut marker = read_jpeg_u8(&mut reader, &mut pos, file_len, "truncated JPEG marker")?;
+        while marker == JPEG_MARKER_PREFIX {
+            marker = read_jpeg_u8(&mut reader, &mut pos, file_len, "truncated JPEG marker")?;
+        }
+
+        if marker == JPEG_MARKER_EOI || marker == JPEG_MARKER_SOS {
+            break;
+        }
+
+        // Standalone markers without a segment length field.
+        if marker == JPEG_MARKER_TEM
+            || (JPEG_MARKER_RST_START..=JPEG_MARKER_RST_END).contains(&marker)
+        {
+            continue;
+        }
+
+        let seg_len_bytes =
+            read_jpeg_exact::<2>(&mut reader, &mut pos, file_len, "truncated JPEG segment")?;
+        let seg_len = u16::from_be_bytes(seg_len_bytes);
+        if seg_len < 2 {
+            return Err(FoldclipError::InvalidImage(
+                "invalid JPEG segment length".to_owned(),
+            ));
+        }
+
+        let is_sof = (JPEG_MARKER_SOF_START..=JPEG_MARKER_SOF_END).contains(&marker)
+            && !matches!(marker, JPEG_MARKER_DHT | JPEG_MARKER_JPG | JPEG_MARKER_DAC);
+        if is_sof {
+            if seg_len < 7 {
+                return Err(FoldclipError::InvalidImage(
+                    "invalid JPEG SOF segment length".to_owned(),
+                ));
+            }
+            let sof = read_jpeg_exact::<5>(
+                &mut reader,
+                &mut pos,
+                file_len,
+                "truncated JPEG SOF dimensions",
+            )?;
+            let height = u16::from_be_bytes([sof[1], sof[2]]);
+            let width = u16::from_be_bytes([sof[3], sof[4]]);
+            return Ok(ImageMetadata {
+                format: ImageFormat::Jpeg,
+                width: u32::from(width),
+                height: u32::from(height),
+            });
+        }
+
+        let skip_len = u64::from(seg_len - 2);
+        let next_pos = pos
+            .checked_add(skip_len)
+            .filter(|&next| next <= file_len)
+            .ok_or_else(|| FoldclipError::InvalidImage("truncated JPEG segment body".to_owned()))?;
+        reader.seek_relative(i64::from(seg_len - 2))?;
+        pos = next_pos;
+    }
+
+    Err(FoldclipError::InvalidImage(
+        "JPEG missing Start-Of-Frame (SOF) header".to_owned(),
+    ))
+}
+
+fn read_jpeg_u8(
+    reader: &mut BufReader<&mut File>,
+    pos: &mut u64,
+    file_len: u64,
+    truncated_msg: &str,
+) -> Result<u8, FoldclipError> {
+    let [byte] = read_jpeg_exact::<1>(reader, pos, file_len, truncated_msg)?;
+    Ok(byte)
+}
+
+fn read_jpeg_exact<const N: usize>(
+    reader: &mut BufReader<&mut File>,
+    pos: &mut u64,
+    file_len: u64,
+    truncated_msg: &str,
+) -> Result<[u8; N], FoldclipError> {
+    let n_u64 = u64::try_from(N).unwrap_or(u64::MAX);
+    let next_pos = pos
+        .checked_add(n_u64)
+        .filter(|&next| next <= file_len)
+        .ok_or_else(|| FoldclipError::InvalidImage(truncated_msg.to_owned()))?;
+    let mut buf = [0u8; N];
+    if let Err(err) = reader.read_exact(&mut buf) {
+        if err.kind() == ErrorKind::UnexpectedEof {
+            return Err(FoldclipError::InvalidImage(truncated_msg.to_owned()));
+        }
+        return Err(FoldclipError::Io(err));
+    }
+    *pos = next_pos;
+    Ok(buf)
 }
 
 fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
@@ -441,6 +601,125 @@ mod tests {
         ));
         assert!(matches!(
             inspect_image(&sample_gif(10, 0)),
+            Err(FoldclipError::InvalidImage(_))
+        ));
+    }
+
+    #[test]
+    fn inspect_image_file_matches_in_memory_validation_and_streams_jpeg() {
+        let temp = tempfile::TempDir::new().expect("create temp dir");
+        let cases: &[(&str, Vec<u8>, ImageMetadata)] = &[
+            (
+                "sample.png",
+                sample_png(640, 480),
+                ImageMetadata {
+                    format: ImageFormat::Png,
+                    width: 640,
+                    height: 480,
+                },
+            ),
+            (
+                "sample.jpg",
+                sample_jpeg(1920, 1080),
+                ImageMetadata {
+                    format: ImageFormat::Jpeg,
+                    width: 1920,
+                    height: 1080,
+                },
+            ),
+            (
+                "sample_vp8.webp",
+                sample_webp_vp8(640, 360),
+                ImageMetadata {
+                    format: ImageFormat::Webp,
+                    width: 640,
+                    height: 360,
+                },
+            ),
+            (
+                "sample_vp8l.webp",
+                sample_webp_vp8l(320, 240),
+                ImageMetadata {
+                    format: ImageFormat::Webp,
+                    width: 320,
+                    height: 240,
+                },
+            ),
+            (
+                "sample_vp8x.webp",
+                sample_webp_vp8x(800, 600),
+                ImageMetadata {
+                    format: ImageFormat::Webp,
+                    width: 800,
+                    height: 600,
+                },
+            ),
+            (
+                "sample.gif",
+                sample_gif(128, 64),
+                ImageMetadata {
+                    format: ImageFormat::Gif,
+                    width: 128,
+                    height: 64,
+                },
+            ),
+        ];
+
+        for (name, bytes, expected) in cases {
+            let path = temp.path().join(name);
+            std::fs::write(&path, bytes).expect("write test image");
+            assert_eq!(
+                inspect_image_file(&path).expect("inspect image file"),
+                *expected,
+                "image file {name}"
+            );
+        }
+
+        // JPEG with a large APP1 padding segment before SOF.
+        let mut padded_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        padded_jpeg.extend_from_slice(&4096u16.to_be_bytes());
+        padded_jpeg.extend_from_slice(&[0xAA; 4094]);
+        padded_jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+        padded_jpeg.extend_from_slice(&720u16.to_be_bytes());
+        padded_jpeg.extend_from_slice(&1280u16.to_be_bytes());
+        padded_jpeg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+        let padded_path = temp.path().join("padded.jpg");
+        std::fs::write(&padded_path, &padded_jpeg).expect("write padded jpeg");
+        assert_eq!(
+            inspect_image_file(&padded_path).expect("inspect padded jpeg"),
+            ImageMetadata {
+                format: ImageFormat::Jpeg,
+                width: 1280,
+                height: 720,
+            }
+        );
+
+        let empty_path = temp.path().join("empty.png");
+        std::fs::write(&empty_path, b"").expect("write empty");
+        assert!(matches!(
+            inspect_image_file(&empty_path),
+            Err(FoldclipError::InvalidImage(_))
+        ));
+
+        let forged_path = temp.path().join("forged.png");
+        std::fs::write(&forged_path, b"not an image").expect("write forged");
+        assert!(matches!(
+            inspect_image_file(&forged_path),
+            Err(FoldclipError::InvalidImage(_))
+        ));
+
+        let truncated_jpeg_path = temp.path().join("truncated.jpg");
+        let full_jpeg = sample_jpeg(640, 480);
+        std::fs::write(&truncated_jpeg_path, &full_jpeg[..8]).expect("write truncated jpeg");
+        assert!(matches!(
+            inspect_image_file(&truncated_jpeg_path),
+            Err(FoldclipError::InvalidImage(_))
+        ));
+
+        let zero_dim_path = temp.path().join("zero.png");
+        std::fs::write(&zero_dim_path, sample_png(0, 100)).expect("write zero dim");
+        assert!(matches!(
+            inspect_image_file(&zero_dim_path),
             Err(FoldclipError::InvalidImage(_))
         ));
     }
