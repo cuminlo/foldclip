@@ -709,7 +709,7 @@ fn hybrid_cjk_and_english_search_covers_short_long_mixed_and_snippets() {
     assert_eq!(stats.snippet_group_count, 1);
     assert_eq!(stats.snippet_count, 2);
     assert!(stats.total_bytes > 0);
-    cache.shrink_memory().expect("shrink memory");
+    cache.trim_memory().expect("trim memory");
 }
 
 #[test]

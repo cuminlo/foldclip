@@ -91,7 +91,6 @@ impl LocalCache {
                 removed_tracked_paths.push(sidecar_rel_str);
             }
 
-            report.thumbnails_removed += self.remove_thumbnails_for(clip)?;
         }
 
         for orphan_rel in collect_orphan_history_sidecars(folder)? {
@@ -111,16 +110,22 @@ impl LocalCache {
 
         let tx = self.conn.transaction().map_err(sqlite_err)?;
         for clip in &clips_to_remove {
-            delete_clip_row(&tx, &clip.relative_path)?;
+            let _ = delete_clip_row(&tx, &clip.relative_path)?;
         }
         sync_tracked_files(&tx, &tracked, &next_tracked)?;
         tx.commit().map_err(sqlite_err)?;
+
+        for clip in &clips_to_remove {
+            if !self.has_image_clip_with_hash(&clip.hash)? {
+                report.thumbnails_removed += self.remove_thumbnails_for(clip)?;
+            }
+        }
 
         Ok(report)
     }
 
     fn remove_thumbnails_for(&self, clip: &ParsedClip) -> Result<usize, FoldclipError> {
-        let thumbnail_dir = self.cache_dir.join("thumbnails");
+        let thumbnail_dir = self.cache_dir.join(super::THUMBNAILS_DIR_NAME);
         if !thumbnail_dir.is_dir() {
             return Ok(0);
         }

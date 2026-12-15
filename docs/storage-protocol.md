@@ -42,7 +42,7 @@ Foldclip 开箱即用并提供双端默认 **Sync Folder** 路径，同时支持
 
 以下数据必须存放在各操作系统的本机应用目录，严禁写入 **Sync Folder**：
 
-- **Local Cache**（`index.db`、`index.db-wal`、`index.db-shm`、`thumbnails/*.webp`）：
+- **Local Cache**（`index.db`、`index.db-wal`、`index.db-shm`、`thumbnails/<hash>.webp`；缩略图按最长边 ≤ 512 px 降采样为 WebP，仅由后台队列生成）：
   - macOS：`~/Library/Caches/com.foldclip.app/`
   - Android：`context.cacheDir/foldclip/`
 - **本机偏好设置**（同步文件夹路径、本机全局快捷键、自动粘贴开关、弹窗位置、本机应用黑名单、Shizuku 开关、暂停录制状态）：
