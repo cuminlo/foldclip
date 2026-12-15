@@ -158,7 +158,12 @@ impl LocalCache {
             }
         }
 
+        let first_thumbnail_sync = !self.thumbnails_backfilled;
         if pending_clips.is_empty() && clips_to_remove.is_empty() && !snippets_dirty {
+            if first_thumbnail_sync {
+                self.backfill_missing_thumbnails(folder, config)?;
+                self.thumbnails_backfilled = true;
+            }
             return Ok(report);
         }
 
@@ -331,8 +336,13 @@ impl LocalCache {
         for hash in thumbnail_hashes_to_prune {
             self.prune_thumbnail_if_unreferenced(&hash)?;
         }
-        for (source_path, hash) in thumbnails_to_generate {
-            self.enqueue_thumbnail(&source_path, &hash)?;
+        if first_thumbnail_sync {
+            self.backfill_missing_thumbnails(folder, config)?;
+            self.thumbnails_backfilled = true;
+        } else {
+            for (source_path, hash) in thumbnails_to_generate {
+                self.enqueue_thumbnail(&source_path, &hash, config)?;
+            }
         }
 
         Ok(report)

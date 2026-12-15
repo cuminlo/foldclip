@@ -276,7 +276,7 @@ fn thumbnail_errors_are_isolated_and_trim_memory_succeeds() {
     fs::write(&bad_source, b"not a real image").expect("write bad image source");
     let bad_hash = "b".repeat(64);
     cache
-        .enqueue_thumbnail(&bad_source, &bad_hash)
+        .enqueue_thumbnail(&bad_source, &bad_hash, &config)
         .expect("enqueue invalid image");
     cache
         .flush_thumbnails()
@@ -299,8 +299,91 @@ fn thumbnail_errors_are_isolated_and_trim_memory_succeeds() {
         .expect("reconcile valid clip");
     cache.flush_thumbnails().expect("flush after bad job");
     let generated = cache
-        .generate_thumbnail(&folder.root().join(&written.relative_path), &written.hash)
+        .generate_thumbnail(
+            &folder.root().join(&written.relative_path),
+            &written.hash,
+            &config,
+        )
         .expect("synchronous thumbnail generation");
     assert!(generated.is_file());
     assert!(cache.thumbnail_path(&written.hash).expect("path").is_file());
+}
+
+#[test]
+fn generate_thumbnail_rejects_sources_over_configured_limit() {
+    let (_sync_temp, folder, _cache_temp, cache, mut config) = setup_env();
+    config.history.max_image_size_mb = 1;
+    let source = folder.root().join("oversized.png");
+    let bytes = vec![0u8; 2 * 1024 * 1024];
+    fs::write(&source, &bytes).expect("write oversized source");
+
+    let hash = "c".repeat(64);
+    assert!(matches!(
+        cache.generate_thumbnail(&source, &hash, &config),
+        Err(FoldclipError::PayloadTooLarge { .. })
+    ));
+    assert!(!cache.thumbnail_path(&hash).expect("path").exists());
+}
+
+#[test]
+fn stale_thumbnail_job_is_skipped_after_source_changes() {
+    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+    let bytes = encode_format(&TestFormat::Png, 64, 64);
+    let written = match write_image_history_clip(
+        &folder,
+        &config,
+        &bytes,
+        &WriteClipOptions {
+            created_at_ms: Some(BASE_TS_MS),
+            ..WriteClipOptions::default()
+        },
+    )
+    .expect("write image clip")
+    {
+        ClipWriteOutcome::Written(written) => written,
+        ClipWriteOutcome::SkippedPinned { .. } => panic!("unexpected pinned dedup hit"),
+    };
+    cache
+        .reconcile(&folder, &config)
+        .expect("reconcile image clip");
+
+    let source = folder.root().join(&written.relative_path);
+    let replacement = encode_format(&TestFormat::Png, 32, 32);
+    fs::write(&source, &replacement).expect("replace source before flush");
+
+    cache.flush_thumbnails().expect("flush stale job");
+    assert!(!cache.thumbnail_path(&written.hash).expect("path").exists());
+}
+
+#[test]
+fn opening_an_existing_cache_backfills_missing_thumbnails() {
+    let (_sync_temp, folder, cache_temp, mut cache, config) = setup_env();
+    let bytes = encode_format(&TestFormat::Png, 48, 48);
+    let written = match write_image_history_clip(
+        &folder,
+        &config,
+        &bytes,
+        &WriteClipOptions {
+            created_at_ms: Some(BASE_TS_MS),
+            ..WriteClipOptions::default()
+        },
+    )
+    .expect("write image clip")
+    {
+        ClipWriteOutcome::Written(written) => written,
+        ClipWriteOutcome::SkippedPinned { .. } => panic!("unexpected pinned dedup hit"),
+    };
+    cache
+        .reconcile(&folder, &config)
+        .expect("initial reconcile");
+    cache.flush_thumbnails().expect("initial flush");
+    let thumbnail = cache.thumbnail_path(&written.hash).expect("thumbnail path");
+    fs::remove_file(&thumbnail).expect("remove thumbnail");
+
+    let mut reopened = LocalCache::open(&folder, cache_temp.path()).expect("reopen cache");
+    reopened
+        .reconcile(&folder, &config)
+        .expect("reconcile without changes");
+    reopened.flush_thumbnails().expect("backfill flush");
+    assert!(thumbnail.is_file());
 }

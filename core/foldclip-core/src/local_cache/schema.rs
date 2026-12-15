@@ -80,6 +80,7 @@ impl LocalCache {
             cache_dir: cache_path.to_path_buf(),
             db_path,
             thumbnails: super::thumbnails::ThumbnailQueue::start()?,
+            thumbnails_backfilled: false,
         };
         cache.ensure_schema()?;
         Ok(cache)

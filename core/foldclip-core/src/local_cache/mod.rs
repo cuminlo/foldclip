@@ -177,4 +177,5 @@ pub struct LocalCache {
     pub(super) cache_dir: PathBuf,
     pub(super) db_path: PathBuf,
     pub(super) thumbnails: ThumbnailQueue,
+    pub(super) thumbnails_backfilled: bool,
 }
