@@ -422,6 +422,13 @@ fn generate_thumbnail_file(
     atomic_write(dest_path, &encoded)
 }
 
+fn map_image_error(err: image::ImageError) -> FoldclipError {
+    match err {
+        image::ImageError::IoError(io_err) => FoldclipError::Io(io_err),
+        other => FoldclipError::InvalidImage(format!("image decode failed: {other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,12 +455,5 @@ mod tests {
         fs::remove_file(&path).expect("remove source");
 
         assert!(!stamp.matches(&path));
-    }
-}
-
-fn map_image_error(err: image::ImageError) -> FoldclipError {
-    match err {
-        image::ImageError::IoError(io_err) => FoldclipError::Io(io_err),
-        other => FoldclipError::InvalidImage(format!("image decode failed: {other}")),
     }
 }
