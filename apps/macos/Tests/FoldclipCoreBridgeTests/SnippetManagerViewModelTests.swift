@@ -1,0 +1,322 @@
+import Foundation
+import Testing
+import FoldclipCoreBridge
+
+@MainActor
+@Suite("SnippetManagerViewModel")
+struct SnippetManagerViewModelTests {
+    private struct Fixture {
+        let root: URL
+        let folder: URL
+        let cache: URL
+        let suiteName: String
+        let defaults: UserDefaults
+        let preferences: LocalPreferencesStore
+    }
+
+    private func makeFixture() throws -> Fixture {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        let folder = root.appendingPathComponent("sync", isDirectory: true)
+        let cache = root.appendingPathComponent("cache", isDirectory: true)
+        let suite = TestFixtures.makeUserDefaults()
+        let preferences = LocalPreferencesStore(defaults: suite.defaults)
+        preferences.setCustomSyncFolderPath(folder.path)
+        return Fixture(root: root, folder: folder, cache: cache, suiteName: suite.suiteName, defaults: suite.defaults, preferences: preferences)
+    }
+
+    private func makeStore(_ fixture: Fixture) throws -> FoldclipStore {
+        try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache)
+    }
+
+    private func cleanUp(_ fixture: Fixture, _ store: FoldclipStore?) {
+        store?.shutdown()
+        UserDefaults(suiteName: fixture.suiteName)?.removePersistentDomain(forName: fixture.suiteName)
+        try? FileManager.default.removeItem(at: fixture.root)
+    }
+
+    private func fileData(_ store: FoldclipStore, _ relativePath: String) throws -> String {
+        let url = try #require(store.snippetFileURL(relativePath: relativePath))
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// Observation callbacks run in a fresh MainActor task; give them a chance to fire.
+    private func settle() async {
+        for _ in 0..<50 {
+            await Task.yield()
+        }
+    }
+
+    // MARK: - Groups
+
+    @Test("Groups can be created, renamed, toggled, reordered and deleted")
+    func groupLifecycle() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+
+        #expect(throws: SnippetManagerError.blankName) {
+            try model.createGroup(named: "   ")
+        }
+        let alpha = try model.createGroup(named: "  Alpha  ")
+        let beta = try model.createGroup(named: "Beta")
+        let gamma = try model.createGroup(named: "Gamma")
+        #expect(alpha.name == "Alpha")
+        // New groups carry the core's default sort order and tie-break by name.
+        #expect(model.groups.map(\.name) == ["Alpha", "Beta", "Gamma"])
+        #expect(model.lastError == nil)
+
+        try model.renameGroup(groupID: beta.id, to: "Bravo")
+        #expect(model.groups.map(\.name) == ["Alpha", "Bravo", "Gamma"])
+        #expect(throws: SnippetManagerError.blankName) {
+            try model.renameGroup(groupID: beta.id, to: "")
+        }
+        #expect(model.groups.first(where: { $0.id == beta.id })?.name == "Bravo")
+
+        try model.setGroupEnabled(false, groupID: beta.id)
+        #expect(model.groups.first(where: { $0.id == beta.id })?.enabled == false)
+        try model.setGroupEnabled(true, groupID: beta.id)
+        #expect(model.groups.first(where: { $0.id == beta.id })?.enabled == true)
+
+        // Moving Alpha down swaps it with Bravo and writes explicit orders for the whole list.
+        try model.moveGroup(groupID: alpha.id, by: 1)
+        #expect(model.groups.map(\.id) == [beta.id, alpha.id, gamma.id])
+        #expect(model.groups.map(\.order) == [0, 1, 2])
+        try model.moveGroup(groupID: alpha.id, by: 1)
+        #expect(model.groups.map(\.id) == [beta.id, gamma.id, alpha.id])
+        #expect(model.groups.map(\.order) == [0, 1, 2])
+        // Out-of-range moves are no-ops.
+        try model.moveGroup(groupID: alpha.id, by: 1)
+        #expect(model.groups.map(\.id) == [beta.id, gamma.id, alpha.id])
+        try model.moveGroup(groupID: alpha.id, by: -1)
+        #expect(model.groups.map(\.id) == [beta.id, alpha.id, gamma.id])
+        try model.moveGroup(groupID: beta.id, by: -1)
+        #expect(model.groups.map(\.id) == [beta.id, alpha.id, gamma.id])
+
+        model.selectGroup(alpha.id)
+        try model.deleteGroup(groupID: alpha.id)
+        #expect(model.groups.map(\.id) == [beta.id, gamma.id])
+        #expect(model.selectedGroupID == beta.id)
+        #expect(!model.isDirty)
+    }
+
+    // MARK: - Snippets
+
+    @Test("Creating, editing, saving, toggling, reordering and deleting snippets keeps disk and store in sync")
+    func snippetLifecycle() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+        let group = try model.createGroup(named: "Work")
+        model.selectGroup(group.id)
+
+        #expect(throws: SnippetManagerError.blankTitle) {
+            try model.createSnippet(inGroup: group.id, title: "  ")
+        }
+        let first = try model.createSnippet(inGroup: group.id, title: "Greeting")
+        #expect(model.selectedGroupID == group.id)
+        #expect(model.selectedRelativePath == first.summary.relativePath)
+        #expect(model.snippetsInSelectedGroup.map(\.summary.id) == [first.summary.id])
+        #expect(!model.isDirty)
+        let fileURL = try #require(store.snippetFileURL(relativePath: first.summary.relativePath))
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Edits mark the draft dirty; a blank title cannot be saved and leaves the file untouched.
+        let before = try fileData(store, first.summary.relativePath)
+        model.setTitle("   ")
+        model.setBody("ignored")
+        #expect(model.isDirty)
+        #expect(!model.canSave)
+        #expect(throws: SnippetManagerError.blankTitle) {
+            try model.saveDraft()
+        }
+        #expect(try fileData(store, first.summary.relativePath) == before)
+
+        // A valid title saves through update_snippet → .md on disk, then clears the dirty flag.
+        let body = "Hello from Foldclip\nLine two\n- item"
+        model.setTitle("Greeting v2")
+        model.setBody(body)
+        #expect(model.canSave)
+        let saved = try model.saveDraft()
+        #expect(saved?.summary.title == "Greeting v2")
+        #expect(!model.isDirty)
+        #expect(model.lastError == nil)
+        #expect(model.lastSavedPath == first.summary.relativePath)
+        #expect(model.draftTitle == "Greeting v2")
+        #expect(model.draftBody == body)
+        let onDisk = try fileData(store, first.summary.relativePath)
+        #expect(onDisk.contains("Greeting v2"))
+        #expect(onDisk.contains(body))
+        #expect(store.snippets.first(where: { $0.summary.id == first.summary.id })?.body == body)
+
+        // Enable/disable goes through update_snippet.
+        try model.setSnippetEnabled(false, relativePath: first.summary.relativePath)
+        #expect(store.snippets.first(where: { $0.summary.id == first.summary.id })?.summary.enabled == false)
+        try model.setSnippetEnabled(true, relativePath: first.summary.relativePath)
+        #expect(store.snippets.first(where: { $0.summary.id == first.summary.id })?.summary.enabled == true)
+
+        // Ordering inside the group.
+        let second = try model.createSnippet(inGroup: group.id, title: "Second")
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [first.summary.relativePath, second.summary.relativePath])
+        try model.moveSnippet(relativePath: second.summary.relativePath, by: -1)
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [second.summary.relativePath, first.summary.relativePath])
+        try model.moveSnippet(relativePath: second.summary.relativePath, by: -1)
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [second.summary.relativePath, first.summary.relativePath])
+
+        // Deleting the selected snippet falls back to its sibling and removes the file.
+        let secondURL = try #require(store.snippetFileURL(relativePath: second.summary.relativePath))
+        model.selectSnippet(relativePath: second.summary.relativePath)
+        try model.deleteSnippet(relativePath: second.summary.relativePath)
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [first.summary.relativePath])
+        #expect(model.selectedRelativePath == first.summary.relativePath)
+        #expect(!FileManager.default.fileExists(atPath: secondURL.path))
+
+        try model.deleteSnippet(relativePath: first.summary.relativePath)
+        #expect(model.snippetsInSelectedGroup.isEmpty)
+        #expect(model.selectedRelativePath == nil)
+        #expect(model.selectedSnippet == nil)
+    }
+
+    @Test("Switching snippet or group saves the pending draft first; blank titles are reported, not written")
+    func switchingSelectionAutoSaves() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+        let work = try model.createGroup(named: "Work")
+        let other = try model.createGroup(named: "Other")
+        model.selectGroup(work.id)
+        let first = try model.createSnippet(inGroup: work.id, title: "First")
+        let second = try model.createSnippet(inGroup: work.id, title: "Second")
+        model.selectSnippet(relativePath: first.summary.relativePath)
+
+        model.setTitle("First edited")
+        model.setBody("autosaved body")
+        #expect(model.isDirty)
+        model.selectSnippet(relativePath: second.summary.relativePath)
+        #expect(!model.isDirty)
+        #expect(model.lastError == nil)
+        #expect(model.draftTitle == "Second")
+        #expect(try fileData(store, first.summary.relativePath).contains("autosaved body"))
+        #expect(store.snippets.first(where: { $0.summary.relativePath == first.summary.relativePath })?.summary.title == "First edited")
+
+        // Selecting back loads the saved values.
+        model.selectSnippet(relativePath: first.summary.relativePath)
+        #expect(model.draftTitle == "First edited")
+        #expect(model.draftBody == "autosaved body")
+
+        // A dirty draft with a blank title is not written when the selection moves on.
+        model.setTitle("   ")
+        model.setBody("never written")
+        model.selectGroup(other.id)
+        #expect(model.lastError != nil)
+        #expect(try fileData(store, first.summary.relativePath).contains("autosaved body"))
+        #expect(!(try fileData(store, first.summary.relativePath).contains("never written")))
+        let storedTitle = store.snippets.first(where: { $0.summary.relativePath == first.summary.relativePath })?.summary.title
+        #expect(storedTitle == "First edited")
+
+        // Moving between groups with a valid draft autosaves too.
+        model.selectSnippet(relativePath: second.summary.relativePath)
+        model.setBody("second edited")
+        model.selectGroup(other.id)
+        #expect(model.lastError == nil)
+        #expect(try fileData(store, second.summary.relativePath).contains("second edited"))
+    }
+
+    @Test("Monospace editor preference persists without marking the draft dirty")
+    func monospacePreference() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+        #expect(!model.usesMonospaceEditor)
+        model.setUsesMonospaceEditor(true)
+        #expect(model.usesMonospaceEditor)
+        #expect(fixture.preferences.preferences.snippetEditorUsesMonospace)
+        #expect(!model.isDirty)
+        let reloaded = LocalPreferencesStore(defaults: fixture.defaults)
+        #expect(reloaded.preferences.snippetEditorUsesMonospace)
+        model.setUsesMonospaceEditor(false)
+        #expect(!model.usesMonospaceEditor)
+    }
+
+    // MARK: - SnippetsChanged (store reload from another device / Reconcile)
+
+    @Test("A store reload refreshes groups and reloads an unedited selection; a pending draft is preserved")
+    func externalChangesRefreshAndPreserveDraft() async throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+        let work = try model.createGroup(named: "Work")
+        model.selectGroup(work.id)
+        let first = try model.createSnippet(inGroup: work.id, title: "First")
+        model.selectSnippet(relativePath: first.summary.relativePath)
+
+        // Another device adds a group and updates the selected snippet.
+        let synced = try store.createSnippetGroup(CreateSnippetGroupRequest(name: "Synced", order: nil, enabled: true))
+        _ = try store.updateSnippet(
+            relativePath: first.summary.relativePath,
+            request: UpdateSnippetRequest(title: "First from sync", body: "remote body", order: .keep, enabled: nil)
+        )
+        store.refresh()
+        await settle()
+        #expect(model.groups.map(\.id).contains(synced.id))
+        #expect(model.selectedRelativePath == first.summary.relativePath)
+        #expect(model.draftTitle == "First from sync")
+        #expect(model.draftBody == "remote body")
+        #expect(!model.isDirty)
+
+        // Local pending edits are never overwritten by a reload.
+        model.setBody("local unsaved draft")
+        #expect(model.isDirty)
+        _ = try store.updateSnippet(
+            relativePath: first.summary.relativePath,
+            request: UpdateSnippetRequest(title: "First again", body: "remote body 2", order: .keep, enabled: nil)
+        )
+        store.refresh()
+        await settle()
+        #expect(model.draftBody == "local unsaved draft")
+        #expect(model.isDirty)
+
+        // Saving after the external change wins with the local draft.
+        try model.saveDraft()
+        #expect(store.snippets.first(where: { $0.summary.relativePath == first.summary.relativePath })?.body == "local unsaved draft")
+        #expect(!model.isDirty)
+
+        // Another device deletes the selected snippet → the selection clears (group has no others).
+        try store.deleteSnippet(relativePath: first.summary.relativePath)
+        store.refresh()
+        await settle()
+        #expect(model.selectedRelativePath == nil)
+        #expect(model.selectedSnippet == nil)
+        #expect(model.draftTitle == "")
+
+        // Another device deletes the selected group → selection falls back or clears.
+        try store.deleteSnippetGroup(groupId: work.id)
+        store.refresh()
+        await settle()
+        #expect(!model.groups.map(\.id).contains(work.id))
+        #expect(model.selectedGroupID != work.id)
+    }
+
+    @Test("A pending snippet created elsewhere is selected automatically when its group reloads")
+    func externalNewSnippetRefreshesEmptySelection() async throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+        let group = try model.createGroup(named: "Work")
+        model.selectGroup(group.id)
+        #expect(model.selectedSnippet == nil)
+
+        // Simulate the Sync Folder gaining a snippet while the group is selected.
+        _ = try store.createSnippet(CreateSnippetRequest(groupId: group.id, title: "From sync", body: "external body", order: nil, enabled: true))
+        store.refresh()
+        await settle()
+        #expect(model.selectedSnippet?.summary.title == "From sync")
+        #expect(model.draftTitle == "From sync")
+        #expect(model.draftBody == "external body")
+    }
+}

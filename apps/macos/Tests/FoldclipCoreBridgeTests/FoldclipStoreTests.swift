@@ -334,8 +334,8 @@ struct ArchitectureGuardTests {
 
         // The Swift side must not build Sync Folder paths or know the clip metadata format.
         let forbiddenLiterals = ["\"history/", "\"pinned/", "\"snippets/", ".meta.toml", "created_at_ms", "schema = 1"]
-        // File system access is only allowed where the Local Cache is wiped or its location resolved.
-        let allowedDeclarations: Set<String> = ["wipeLocalCache", "defaultCacheDirectory"]
+        // File system access is only allowed where the Local Cache is wiped, measured or its location resolved.
+        let allowedDeclarations: Set<String> = ["wipeLocalCache", "defaultCacheDirectory", "localCacheByteCount"]
 
         for file in sourceFiles {
             let source = try String(contentsOf: file, encoding: .utf8)

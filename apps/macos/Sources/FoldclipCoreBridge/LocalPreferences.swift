@@ -102,6 +102,8 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public var blockedBundleIdentifiers: [String] = LocalPreferences.builtInBlockedBundleIdentifiers
     public var recordSourceApplication: Bool = true
     public var recordDeviceName: Bool = true
+    /// Show the Snippet Manager editor in a monospace font.
+    public var snippetEditorUsesMonospace: Bool = false
 
     public init() {}
 
@@ -110,6 +112,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         case autoPasteEnabled, promoteOnPaste, includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
         case showShortcutHints, skipClearHistoryConfirmation
         case theme, respectSensitiveMarkers, blockedBundleIdentifiers, recordSourceApplication, recordDeviceName
+        case snippetEditorUsesMonospace
     }
 
     public init(from decoder: Decoder) throws {
@@ -163,6 +166,9 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         }
         if let recordDevice: Bool = value(.recordDeviceName) {
             recordDeviceName = recordDevice
+        }
+        if let monospace: Bool = value(.snippetEditorUsesMonospace) {
+            snippetEditorUsesMonospace = monospace
         }
     }
 
@@ -234,6 +240,14 @@ public final class LocalPreferencesStore {
 
     public func setCustomSyncFolderPath(_ path: String?) {
         update { $0.customSyncFolderPath = LocalPreferences.normalizeSyncFolderPath(path) }
+    }
+
+    public func setTheme(_ theme: Theme) {
+        update { $0.theme = theme }
+    }
+
+    public func setSnippetEditorUsesMonospace(_ enabled: Bool) {
+        update { $0.snippetEditorUsesMonospace = enabled }
     }
 
     public func addBlockedBundleIdentifier(_ bundleIdentifier: String) {

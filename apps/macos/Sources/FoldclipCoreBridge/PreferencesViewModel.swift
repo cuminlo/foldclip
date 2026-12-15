@@ -1,0 +1,385 @@
+import AppKit
+import ApplicationServices
+import Observation
+import ServiceManagement
+
+/// The five tabs of the Preferences window.
+public enum PreferencesTab: String, CaseIterable, Hashable, Sendable {
+    case general
+    case history
+    case shortcuts
+    case privacy
+    case sync
+
+    public var title: String {
+        switch self {
+        case .general: "General"
+        case .history: "History & Display"
+        case .shortcuts: "Shortcuts"
+        case .privacy: "Privacy"
+        case .sync: "Sync & Storage"
+        }
+    }
+}
+
+/// `SMAppService.mainApp` behind a protocol so the view model is testable without a bundle.
+public protocol LaunchAtLoginControlling: AnyObject {
+    var isEnabled: Bool { get }
+    func enable() throws
+    func disable() throws
+}
+
+public final class SystemLaunchAtLoginController: LaunchAtLoginControlling {
+    public init() {}
+
+    public var isEnabled: Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    public func enable() throws {
+        try SMAppService.mainApp.register()
+    }
+
+    public func disable() throws {
+        try SMAppService.mainApp.unregister()
+    }
+}
+
+/// A recorded combination already belongs to another hotkey group.
+public struct ShortcutConflict: Error, Equatable, LocalizedError {
+    public let action: HotkeyAction
+    public let other: HotkeyAction
+    public let shortcut: HotkeyShortcut
+
+    public var errorDescription: String? {
+        "\(other.title) already uses \(shortcut.displayString)."
+    }
+}
+
+/// Backing state of the Preferences window. Shared limits go through
+/// `FoldclipStore.updateConfig` (which writes `config.toml`); device-local toggles go through
+/// `LocalPreferencesStore` (UserDefaults). Everything the window shows is derived from the
+/// store so an external change to `config.toml` is picked up on the next `load`.
+@MainActor
+@Observable
+public final class PreferencesViewModel {
+    public static let accessibilitySettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    )!
+
+    public let store: FoldclipStore
+    public let preferences: LocalPreferencesStore
+    /// Key-down monitor used by the Shortcuts tab while a combination is being recorded.
+    public let recorder = ShortcutRecorderMonitor()
+
+    @ObservationIgnored private let launchAtLoginController: LaunchAtLoginControlling
+    @ObservationIgnored private let isAccessibilityTrusted: () -> Bool
+    @ObservationIgnored private let openURL: (URL) -> Void
+    @ObservationIgnored private let copyToPasteboard: (String) -> Void
+    /// Called after every shortcut change so `GlobalHotKeyManager` re-registers right away
+    /// instead of waiting for its preference observer.
+    @ObservationIgnored private let notifyShortcutsChanged: () -> Void
+
+    /// Text fields being edited; `appliedConfig` is what `config.toml` last held.
+    public var configForm = SharedConfigForm()
+    public private(set) var appliedConfig: SyncConfig?
+    public private(set) var configWarnings: [ConfigWarning] = []
+    public private(set) var localCacheBytes: Int64 = 0
+    public private(set) var launchAtLoginEnabled = false
+    public private(set) var accessibilityTrusted = false
+    /// Transient feedback for the tab the user just acted on.
+    public private(set) var statusMessage: String?
+    /// Why the previous Sync Folder switch left data behind, shown until the next switch.
+    public private(set) var syncFolderNotice: String?
+    public var lastError: String?
+    /// The group whose last recording collided with another group's shortcut.
+    public private(set) var shortcutConflict: ShortcutConflict?
+    /// The group currently being recorded by `ShortcutRecorderControl`.
+    public var recordingAction: HotkeyAction?
+
+    public init(
+        store: FoldclipStore,
+        preferences: LocalPreferencesStore,
+        launchAtLogin: LaunchAtLoginControlling = SystemLaunchAtLoginController(),
+        isAccessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
+        openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+        copyToPasteboard: ((String) -> Void)? = nil,
+        notifyShortcutsChanged: @escaping () -> Void = {}
+    ) {
+        self.store = store
+        self.preferences = preferences
+        self.launchAtLoginController = launchAtLogin
+        self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.openURL = openURL
+        self.copyToPasteboard = copyToPasteboard ?? { NSPasteboard.general.copyString($0) }
+        self.notifyShortcutsChanged = notifyShortcutsChanged
+    }
+
+    // MARK: - Lifecycle
+
+    /// Reloads everything the window shows; safe to call every time the window is reopened.
+    public func load() {
+        loadConfig()
+        refreshStorage()
+        refreshAccessibilityStatus()
+        launchAtLoginEnabled = launchAtLoginController.isEnabled
+    }
+
+    public func loadConfig() {
+        do {
+            let snapshot = try store.config()
+            configForm = SharedConfigForm(config: snapshot.config)
+            appliedConfig = snapshot.config
+            configWarnings = snapshot.warnings
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public var stats: SyncFolderStats? {
+        store.stats
+    }
+
+    public func refreshStorage() {
+        localCacheBytes = store.localCacheByteCount()
+    }
+
+    // MARK: - Shared config (config.toml)
+
+    public var isConfigDirty: Bool {
+        guard let appliedConfig else { return false }
+        return configForm != SharedConfigForm(config: appliedConfig)
+    }
+
+    public func updateField(_ field: SharedConfigField, _ text: String) {
+        configForm[field] = text
+    }
+
+    public func issue(for field: SharedConfigField) -> SharedConfigFormError.Reason? {
+        configForm.issues[field]
+    }
+
+    /// Validates the form and writes it through `CoreEngine.updateConfig`; the returned
+    /// snapshot (including the reloaded `config.toml` warnings) becomes the applied state.
+    public func applySharedConfig() throws {
+        if appliedConfig == nil {
+            loadConfig()
+        }
+        guard let base = appliedConfig else {
+            throw FoldclipStoreError.engineNotOpen
+        }
+        let snapshot = try store.updateConfig(try configForm.syncConfig(base: base))
+        appliedConfig = snapshot.config
+        configForm = SharedConfigForm(config: snapshot.config)
+        configWarnings = snapshot.warnings
+        statusMessage = "Shared settings saved to config.toml."
+    }
+
+    public func revertSharedConfig() {
+        guard let base = appliedConfig else { return }
+        configForm = SharedConfigForm(config: base)
+    }
+
+    // MARK: - General
+
+    public var syncFolderPath: String? {
+        store.syncFolderPath
+    }
+
+    public var cacheDirectoryPath: String {
+        store.cacheDirectory.path
+    }
+
+    /// Switches the Sync Folder; the previous folder is never touched, which the notice spells out.
+    public func switchSyncFolder(to url: URL) {
+        let previous = store.syncFolderPath
+        do {
+            try store.switchSyncFolder(to: url.path)
+            syncFolderNotice = Self.syncFolderSwitchedNotice(
+                to: store.syncFolderPath ?? url.path,
+                previous: previous
+            )
+            statusMessage = nil
+            loadConfig()
+            refreshStorage()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public static func syncFolderSwitchedNotice(to new: String, previous: String?) -> String {
+        var notice = "Switched the Sync Folder to \(new)."
+        if let previous {
+            notice += " The previous folder (\(previous)) was left untouched — copy its files"
+                + " into the new folder by hand if you want to merge them."
+        }
+        return notice
+    }
+
+    /// Uses the core default again (frees the custom path preference).
+    public func useDefaultSyncFolder() {
+        let previous = store.syncFolderPath
+        do {
+            try store.switchSyncFolder(to: nil)
+            syncFolderNotice = Self.syncFolderSwitchedNotice(
+                to: store.syncFolderPath ?? "",
+                previous: previous
+            )
+            loadConfig()
+            refreshStorage()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func reconcileNow() throws {
+        try store.reconcile()
+        store.refresh()
+        loadConfig()
+        refreshStorage()
+        statusMessage = "Reconciled with the Sync Folder."
+    }
+
+    public func revealSyncFolderInFinder() {
+        guard let url = store.syncFolderURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try launchAtLoginController.enable()
+            } else {
+                try launchAtLoginController.disable()
+            }
+        } catch {
+            lastError = error.localizedDescription
+        }
+        launchAtLoginEnabled = launchAtLoginController.isEnabled
+    }
+
+    public func refreshAccessibilityStatus() {
+        accessibilityTrusted = isAccessibilityTrusted()
+    }
+
+    public func openAccessibilitySettings() {
+        openURL(Self.accessibilitySettingsURL)
+    }
+
+    public func setTheme(_ theme: Theme) {
+        preferences.setTheme(theme)
+        theme.applyToApplication()
+    }
+
+    // MARK: - Shortcuts
+
+    public func shortcut(for action: HotkeyAction) -> HotkeyShortcut? {
+        preferences.preferences.hotkeys.shortcut(for: action)
+    }
+
+    /// The other group already bound to `shortcut`, if any.
+    public func shortcutConflicting(with shortcut: HotkeyShortcut, for action: HotkeyAction) -> HotkeyAction? {
+        HotkeyAction.allCases.first { candidate in
+            candidate != action && preferences.preferences.hotkeys.shortcut(for: candidate) == shortcut
+        }
+    }
+
+    /// Binds `shortcut` to `action`, refusing a combination another group uses.
+    /// Throws `ShortcutConflict` and leaves the bindings untouched when another group uses it.
+    public func assignShortcut(_ shortcut: HotkeyShortcut, to action: HotkeyAction) throws {
+        if let other = shortcutConflicting(with: shortcut, for: action) {
+            let conflict = ShortcutConflict(action: action, other: other, shortcut: shortcut)
+            shortcutConflict = conflict
+            throw conflict
+        }
+        shortcutConflict = nil
+        preferences.update { $0.hotkeys.setShortcut(shortcut, for: action) }
+        notifyShortcutsChanged()
+    }
+
+    public func clearShortcut(for action: HotkeyAction) {
+        shortcutConflict = nil
+        preferences.update { $0.hotkeys.setShortcut(nil, for: action) }
+        notifyShortcutsChanged()
+    }
+
+    public func restoreDefaultShortcuts() {
+        shortcutConflict = nil
+        preferences.update { $0.hotkeys = HotkeyBindings() }
+        notifyShortcutsChanged()
+    }
+
+    // MARK: - Privacy
+
+    public var blockedBundleIdentifiers: [String] {
+        preferences.preferences.blockedBundleIdentifiers
+    }
+
+    /// Adds one bundle identifier; `false` when it was blank or already blocked.
+    @discardableResult
+    public func addBlockedBundleIdentifier(_ bundleIdentifier: String) -> Bool {
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !preferences.isBlocked(bundleIdentifier: trimmed) else {
+            return false
+        }
+        preferences.addBlockedBundleIdentifier(trimmed)
+        return true
+    }
+
+    public func removeBlockedBundleIdentifier(_ bundleIdentifier: String) {
+        preferences.removeBlockedBundleIdentifier(bundleIdentifier)
+    }
+
+    /// Blocks the applications at `urls` (as picked from an `NSOpenPanel`); returns the
+    /// identifiers that were actually added, skipping non-bundles and duplicates.
+    @discardableResult
+    public func addBlockedApplications(at urls: [URL]) -> [String] {
+        var added: [String] = []
+        for url in urls {
+            guard let identifier = Bundle(url: url)?.bundleIdentifier,
+                  addBlockedBundleIdentifier(identifier) else {
+                continue
+            }
+            added.append(identifier)
+        }
+        return added
+    }
+
+    // MARK: - Sync & Storage
+
+    public func rebuildLocalCache() throws {
+        try store.rebuildLocalCache()
+        loadConfig()
+        refreshStorage()
+        statusMessage = "Local Cache rebuilt from the Sync Folder."
+    }
+
+    public func copyGitignoreTemplate() {
+        copyToPasteboard(SyncIgnoreTemplates.gitignore)
+        statusMessage = ".gitignore template copied."
+    }
+
+    public func copyStignoreTemplate() {
+        copyToPasteboard(SyncIgnoreTemplates.stignore)
+        statusMessage = ".stignore template copied."
+    }
+}
+
+extension Theme {
+    /// Applies the theme to every Foldclip window; `.system` follows the macOS appearance.
+    @MainActor
+    public func applyToApplication() {
+        switch self {
+        case .system: NSApplication.shared.appearance = nil
+        case .light: NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+extension NSPasteboard {
+    fileprivate func copyString(_ text: String) {
+        clearContents()
+        setString(text, forType: .string)
+    }
+}

@@ -1,0 +1,416 @@
+import AppKit
+import Foundation
+import Testing
+import FoldclipCoreBridge
+
+@MainActor
+@Suite("PreferencesViewModel")
+struct PreferencesViewModelTests {
+    private struct Fixture {
+        let root: URL
+        let folderA: URL
+        let folderB: URL
+        let cache: URL
+        let preferences: LocalPreferencesStore
+        let defaults: UserDefaults
+        let suiteName: String
+    }
+
+    private func makeFixture() throws -> Fixture {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        let folderA = root.appendingPathComponent("sync-a", isDirectory: true)
+        let folderB = root.appendingPathComponent("sync-b", isDirectory: true)
+        let cache = root.appendingPathComponent("cache", isDirectory: true)
+        let suite = TestFixtures.makeUserDefaults()
+        let preferences = LocalPreferencesStore(defaults: suite.defaults)
+        preferences.setCustomSyncFolderPath(folderA.path)
+        return Fixture(root: root, folderA: folderA, folderB: folderB, cache: cache, preferences: preferences, defaults: suite.defaults, suiteName: suite.suiteName)
+    }
+
+    private func cleanUp(_ fixture: Fixture, _ store: FoldclipStore?) {
+        store?.shutdown()
+        UserDefaults(suiteName: fixture.suiteName)?.removePersistentDomain(forName: fixture.suiteName)
+        try? FileManager.default.removeItem(at: fixture.root)
+    }
+
+    private func makeStore(_ fixture: Fixture) throws -> FoldclipStore {
+        try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache)
+    }
+
+    // MARK: - Shared config (config.toml via CoreEngine.update_config)
+
+    @Test("Shared config fields enforce the core bounds: positive limits, 0 only for the two unlimited fields")
+    func sharedConfigBoundaryValidation() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+
+        // Every limit refuses 0 except history.max_items and history.max_age_days.
+        model.updateField(.defaultVisibleHistory, "0")
+        model.updateField(.foldGroupSize, "0")
+        model.updateField(.maxImageSizeMb, "0")
+        model.updateField(.maxTextSizeMb, "0")
+        model.updateField(.maxItems, "0")
+        model.updateField(.maxAgeDays, "0")
+        #expect(model.issue(for: .defaultVisibleHistory) == .mustBePositive)
+        #expect(model.issue(for: .foldGroupSize) == .mustBePositive)
+        #expect(model.issue(for: .maxImageSizeMb) == .mustBePositive)
+        #expect(model.issue(for: .maxTextSizeMb) == .mustBePositive)
+        #expect(model.issue(for: .maxItems) == nil)
+        #expect(model.issue(for: .maxAgeDays) == nil)
+
+        // Non-integers, negatives and the upper bound.
+        model.updateField(.defaultVisibleHistory, "abc")
+        #expect(model.issue(for: .defaultVisibleHistory) == .notAnInteger)
+        model.updateField(.defaultVisibleHistory, "-3")
+        #expect(model.issue(for: .defaultVisibleHistory) == .notAnInteger)
+        model.updateField(.defaultVisibleHistory, " 12 ")
+        #expect(model.issue(for: .defaultVisibleHistory) == nil)
+        model.updateField(.defaultVisibleHistory, "100001")
+        #expect(model.issue(for: .defaultVisibleHistory) == .tooLarge)
+        model.updateField(.defaultVisibleHistory, "100000")
+        #expect(model.issue(for: .defaultVisibleHistory) == nil)
+        model.updateField(.maxItems, "4294967296")
+        #expect(model.issue(for: .maxItems) == .notAnInteger)
+        model.updateField(.maxAgeDays, "36501")
+        #expect(model.issue(for: .maxAgeDays) == .tooLarge)
+        model.updateField(.maxImageSizeMb, "1024")
+        #expect(model.issue(for: .maxImageSizeMb) == nil)
+        model.updateField(.maxImageSizeMb, "1025")
+        #expect(model.issue(for: .maxImageSizeMb) == .tooLarge)
+    }
+
+    @Test("Applying an invalid form throws and leaves config.toml untouched; a valid apply persists through the core")
+    func applySharedConfig() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+        let configURL = try #require(store.syncFolderURL?.appendingPathComponent("config.toml"))
+        let before = try? Data(contentsOf: configURL)
+
+        model.updateField(.defaultVisibleHistory, "0")
+        #expect(model.isConfigDirty)
+        #expect(throws: SharedConfigFormError.self) {
+            try model.applySharedConfig()
+        }
+        #expect((try? Data(contentsOf: configURL)) == before)
+        let unchanged = try store.config().config
+        #expect(model.appliedConfig == unchanged)
+        #expect(model.statusMessage == nil)
+
+        model.updateField(.defaultVisibleHistory, "7")
+        model.updateField(.foldGroupSize, "5")
+        model.updateField(.maxItems, "250")
+        model.updateField(.maxAgeDays, "14")
+        model.updateField(.maxImageSizeMb, "8")
+        model.updateField(.maxTextSizeMb, "2")
+        #expect(model.isConfigDirty)
+        #expect(model.issue(for: .defaultVisibleHistory) == nil)
+        try model.applySharedConfig()
+
+        let snapshot = try store.config()
+        #expect(snapshot.config.display.defaultVisibleHistory == 7)
+        #expect(snapshot.config.display.foldGroupSize == 5)
+        #expect(snapshot.config.history.maxItems == 250)
+        #expect(snapshot.config.history.maxAgeDays == 14)
+        #expect(snapshot.config.history.maxImageSizeMb == 8)
+        #expect(snapshot.config.history.maxTextSizeMb == 2)
+        #expect(FileManager.default.fileExists(atPath: configURL.path))
+        #expect(model.appliedConfig == snapshot.config)
+        #expect(model.configForm == SharedConfigForm(config: snapshot.config))
+        #expect(!model.isConfigDirty)
+        #expect(model.configWarnings == snapshot.warnings)
+        #expect(model.statusMessage != nil)
+        // The same values survive a fresh load (read back from config.toml).
+        let reloaded = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        reloaded.load()
+        #expect(reloaded.configForm[.maxItems] == "250")
+        #expect(reloaded.configForm[.maxAgeDays] == "14")
+
+        // Revert restores the applied values.
+        model.updateField(.maxItems, "999")
+        #expect(model.isConfigDirty)
+        model.revertSharedConfig()
+        #expect(!model.isConfigDirty)
+        #expect(model.configForm[.maxItems] == "250")
+    }
+
+    @Test("0 stays valid for unlimited history limits and round-trips through update_config")
+    func unlimitedHistoryLimits() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+        model.updateField(.maxItems, "0")
+        model.updateField(.maxAgeDays, "0")
+        try model.applySharedConfig()
+        let snapshot = try store.config()
+        #expect(snapshot.config.history.maxItems == 0)
+        #expect(snapshot.config.history.maxAgeDays == 0)
+    }
+
+    // MARK: - Shortcuts
+
+    @Test("Recording a combination another group uses is refused and leaves bindings untouched")
+    func shortcutConflictDetection() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        var notified = 0
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences, notifyShortcutsChanged: { notified += 1 })
+
+        let defaultHistory = HotkeyShortcut.openHistoryDefault
+        #expect(model.shortcut(for: .openHistory) == defaultHistory)
+        #expect(model.shortcutConflicting(with: defaultHistory, for: .openSnippets) == .openHistory)
+        #expect(model.shortcutConflicting(with: defaultHistory, for: .openHistory) == nil)
+
+        #expect(throws: ShortcutConflict.self) {
+            try model.assignShortcut(defaultHistory, to: .openSnippets)
+        }
+        #expect(model.shortcutConflict?.action == .openSnippets)
+        #expect(model.shortcutConflict?.other == .openHistory)
+        #expect(model.shortcutConflict?.shortcut == defaultHistory)
+        #expect(model.shortcutConflict?.localizedDescription == "\(HotkeyAction.openHistory.title) already uses \(defaultHistory.displayString).")
+        #expect(model.shortcut(for: .openSnippets) == HotkeyShortcut.openSnippetsDefault)
+        #expect(fixture.preferences.preferences.hotkeys == HotkeyBindings())
+        #expect(notified == 0)
+    }
+
+    @Test("Assigning, clearing and restoring shortcuts persist to UserDefaults and notify the hotkey manager")
+    func shortcutEditingNotifies() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        var notified = 0
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences, notifyShortcutsChanged: { notified += 1 })
+
+        let custom = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option])
+        try model.assignShortcut(custom, to: .toggleRecording)
+        #expect(model.shortcut(for: .toggleRecording) == custom)
+        #expect(fixture.preferences.preferences.hotkeys.toggleRecording == custom)
+        #expect(model.shortcutConflict == nil)
+        #expect(notified == 1)
+
+        // A fresh store instance sees the persisted binding.
+        let reloaded = LocalPreferencesStore(defaults: fixture.defaults)
+        #expect(reloaded.preferences.hotkeys.toggleRecording == custom)
+
+        model.clearShortcut(for: .clearHistory)
+        #expect(model.shortcut(for: .clearHistory) == nil)
+        #expect(fixture.preferences.preferences.hotkeys.clearHistory == nil)
+        #expect(notified == 2)
+
+        // Re-assigning the same combination to the same group is not a conflict.
+        try model.assignShortcut(custom, to: .toggleRecording)
+        #expect(notified == 3)
+
+        model.restoreDefaultShortcuts()
+        #expect(fixture.preferences.preferences.hotkeys == HotkeyBindings())
+        #expect(model.shortcut(for: .clearHistory) == HotkeyBindings().clearHistory)
+        #expect(notified == 4)
+    }
+
+    @Test("Recorder events: modifiers-only keys are ignored, Esc cancels, a valid combination is captured")
+    func recorderOutcomes() throws {
+        func event(keyCode: UInt16, flags: NSEvent.ModifierFlags, characters: String = "v") throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: flags,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 53, flags: [])) == .cancelled)
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 53, flags: [.command])) == .captured(HotkeyShortcut(keyCode: 53, modifiers: [.command])))
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x09, flags: [])) == nil)
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x09, flags: [.shift])) == nil)
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x09, flags: [.control, .shift])) == .captured(HotkeyShortcut.openHistoryDefault))
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x0B, flags: [.control, .shift])) == .captured(HotkeyShortcut.openSnippetsDefault))
+
+        let monitor = ShortcutRecorderMonitor()
+        #expect(!monitor.isActive)
+        monitor.start(onCapture: { _ in }, onCancel: {})
+        #expect(monitor.isActive)
+        monitor.stop()
+        #expect(!monitor.isActive)
+    }
+
+    // MARK: - Privacy
+
+    @Test("Blocked bundle identifiers are trimmed, deduplicated and removable")
+    func blockedIdentifiersAddRemoveDedupe() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        let builtIns = LocalPreferences.builtInBlockedBundleIdentifiers
+
+        #expect(model.addBlockedBundleIdentifier("com.example.alpha"))
+        #expect(!model.addBlockedBundleIdentifier("com.example.alpha"))
+        #expect(!model.addBlockedBundleIdentifier("   "))
+        #expect(!model.addBlockedBundleIdentifier("\n"))
+        #expect(model.addBlockedBundleIdentifier("  com.example.beta  "))
+        #expect(model.blockedBundleIdentifiers == builtIns + ["com.example.alpha", "com.example.beta"])
+        #expect(fixture.preferences.isBlocked(bundleIdentifier: "com.example.alpha"))
+        #expect(fixture.preferences.preferences.blockedBundleIdentifiers == builtIns + ["com.example.alpha", "com.example.beta"])
+
+        model.removeBlockedBundleIdentifier("com.example.alpha")
+        #expect(model.blockedBundleIdentifiers == builtIns + ["com.example.beta"])
+        #expect(!fixture.preferences.isBlocked(bundleIdentifier: "com.example.alpha"))
+        model.removeBlockedBundleIdentifier("com.example.missing")
+        #expect(model.blockedBundleIdentifiers == builtIns + ["com.example.beta"])
+    }
+
+    @Test("Applications picked from NSOpenPanel are blocked by bundle identifier, skipping non-bundles and duplicates")
+    func blockedApplicationsFromBundleURLs() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+
+        func makeBundle(named name: String, identifier: String) throws -> URL {
+            let url = fixture.root.appendingPathComponent("\(name).app", isDirectory: true)
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let plist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>\(identifier)</string>
+            <key>CFBundleName</key><string>\(name)</string>
+            <key>CFBundleExecutable</key><string>\(name)</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            </dict></plist>
+            """
+            try Data(plist.utf8).write(to: contents.appendingPathComponent("Info.plist"))
+            return url
+        }
+
+        let first = try makeBundle(named: "Alpha", identifier: "com.example.panel.alpha")
+        let duplicate = try makeBundle(named: "AlphaCopy", identifier: "com.example.panel.alpha")
+        let second = try makeBundle(named: "Beta", identifier: "com.example.panel.beta")
+        let plainFile = fixture.root.appendingPathComponent("notes.txt")
+        try Data("not an app".utf8).write(to: plainFile)
+
+        let builtIns = LocalPreferences.builtInBlockedBundleIdentifiers
+        let added = model.addBlockedApplications(at: [first, duplicate, second, plainFile])
+        #expect(added == ["com.example.panel.alpha", "com.example.panel.beta"])
+        #expect(model.blockedBundleIdentifiers == builtIns + ["com.example.panel.alpha", "com.example.panel.beta"])
+        #expect(model.addBlockedApplications(at: [first, second]).isEmpty)
+    }
+
+    // MARK: - Sync Folder
+
+    @Test("Switching the Sync Folder keeps the old folder untouched, reconciles the new one and explains how to merge")
+    func switchSyncFolderKeepsOldFolderAndReconcilesNew() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+
+        try store.writeText("alpha")
+        let filesInOldFolder = try TestFixtures.relativeFiles(in: fixture.folderA)
+        #expect(!filesInOldFolder.isEmpty)
+
+        // A clip that arrived in the new folder before it was selected must be indexed by the
+        // Reconcile that runs when the folder is opened.
+        let external = fixture.folderB.appendingPathComponent("history/2026-01-02/030405000_deadbeef.txt")
+        try FileManager.default.createDirectory(at: external.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("already in the new folder".utf8).write(to: external)
+
+        model.switchSyncFolder(to: fixture.folderB)
+        #expect(model.lastError == nil)
+        #expect(store.syncFolderPath == fixture.folderB.path)
+        #expect(model.syncFolderPath == fixture.folderB.path)
+        #expect(fixture.preferences.preferences.customSyncFolderPath == fixture.folderB.path)
+        #expect(store.overview?.visibleHistory.map(\.relativePath) == ["history/2026-01-02/030405000_deadbeef.txt"])
+        #expect(try store.search("already").clips.count == 1)
+
+        // The old folder still holds every file it had (nothing deleted or moved).
+        #expect(try TestFixtures.relativeFiles(in: fixture.folderA) == filesInOldFolder)
+        #expect(try store.search("alpha").clips.isEmpty)
+
+        // The notice names both folders and tells the user to merge by hand.
+        let notice = try #require(model.syncFolderNotice)
+        #expect(notice.contains(fixture.folderB.path))
+        #expect(notice.contains(fixture.folderA.path))
+        #expect(notice.contains("left untouched"))
+        #expect(notice.contains("by hand"))
+        #expect(PreferencesViewModel.syncFolderSwitchedNotice(to: fixture.folderB.path, previous: fixture.folderA.path) == notice)
+
+        // Storage figures are refreshed for the new folder.
+        #expect(model.cacheDirectoryPath == fixture.cache.path)
+    }
+
+    @Test("Reconcile, cache rebuild, storage stats and ignore-template copy work from the Sync & Storage tab")
+    func syncAndStorageActions() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        var copied: [String] = []
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            copyToPasteboard: { copied.append($0) }
+        )
+        model.load()
+
+        model.refreshStorage()
+        #expect(model.localCacheBytes > 0)
+        #expect(model.stats?.historyCount == 0)
+
+        let external = fixture.folderA.appendingPathComponent("history/2026-01-03/040506000_cafebabe.txt")
+        try FileManager.default.createDirectory(at: external.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("reconciled clip".utf8).write(to: external)
+        try model.reconcileNow()
+        #expect(model.lastError == nil)
+        #expect(model.stats?.historyCount == 1)
+        #expect(try store.search("reconciled").clips.count == 1)
+        #expect(model.statusMessage != nil)
+
+        try model.rebuildLocalCache()
+        #expect(model.lastError == nil)
+        #expect(model.stats?.historyCount == 1)
+        #expect(FileManager.default.fileExists(atPath: fixture.cache.appendingPathComponent("index.db").path))
+        #expect(model.localCacheBytes > 0)
+
+        model.copyGitignoreTemplate()
+        model.copyStignoreTemplate()
+        #expect(copied == [SyncIgnoreTemplates.gitignore, SyncIgnoreTemplates.stignore])
+        #expect(SyncIgnoreTemplates.gitignore.contains(".foldclip-tmp-*"))
+        #expect(SyncIgnoreTemplates.stignore.contains(".stfolder/"))
+    }
+
+    @Test("Default location drops the custom path and themes persist to UserDefaults")
+    func defaultLocationAndTheme() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+
+        model.setTheme(.dark)
+        #expect(fixture.preferences.preferences.theme == .dark)
+        model.setTheme(.system)
+        #expect(fixture.preferences.preferences.theme == .system)
+
+        model.useDefaultSyncFolder()
+        #expect(fixture.preferences.preferences.customSyncFolderPath == nil)
+        #expect(store.syncFolderPath != fixture.folderA.path)
+        let notice = try #require(model.syncFolderNotice)
+        #expect(notice.contains(fixture.folderA.path))
+        #expect(notice.contains("left untouched"))
+    }
+}

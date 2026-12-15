@@ -528,6 +528,37 @@ public final class FoldclipStore {
         }
     }
 
+    /// Bytes used by every file under the Local Cache directory. Only the Local Cache (never the
+    /// Sync Folder) is enumerated; a missing directory counts as empty.
+    public func localCacheByteCount() -> Int64 {
+        let fileManager = FileManager.default
+        guard let enumerator = fileManager.enumerator(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            if values?.isRegularFile == true {
+                total += Int64(values?.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+
+    /// URL of the open Sync Folder, or `nil` while the engine is closed.
+    public var syncFolderURL: URL? {
+        engine.map { URL(fileURLWithPath: $0.syncFolderPath(), isDirectory: true) }
+    }
+
+    /// Absolute URL of a snippet file identified by its Sync-Folder-relative path.
+    public func snippetFileURL(relativePath: String) -> URL? {
+        syncFolderURL?.appendingPathComponent(relativePath)
+    }
+
     private func describe(_ error: Error) -> String {
         if let localized = error as? LocalizedError, let description = localized.errorDescription {
             return description

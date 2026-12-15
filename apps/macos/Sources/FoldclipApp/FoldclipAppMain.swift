@@ -16,8 +16,15 @@ final class FoldclipServices {
     let monitor: PasteboardMonitor
     let autoPaste: AutoPasteService
     let panel: FloatingPanelController
-    let status: StatusBarController
     let hotKeys: GlobalHotKeyManager
+    /// The Preferences and Snippet Manager windows are built on first use so launching stays cheap.
+    lazy var preferencesWindow = PreferencesWindowController(
+        store: store,
+        preferences: preferences,
+        notifyShortcutsChanged: { [hotKeys] in hotKeys.refresh() }
+    )
+    lazy var snippetManagerWindow = SnippetManagerWindowController(store: store, preferencesStore: preferences)
+    lazy var status = StatusBarController(preferences: preferences, store: store, actions: statusActions())
 
     convenience init() throws {
         try self.init(preferences: LocalPreferencesStore())
@@ -65,29 +72,23 @@ final class FoldclipServices {
                 focusRestorer: focusRestorer
             )
         )
-        status = StatusBarController(preferences: preferences, store: store, actions: Self.statusActions(store: store, preferences: preferences, panel: panel))
         hotKeys = GlobalHotKeyManager(preferences: preferences, handler: Self.handleHotKey(store: store, preferences: preferences, panel: panel))
     }
 
-    /// Menu actions. The Settings and Snippet Manager windows ship in #21; the hooks are
-    /// injected here and default to a notice.
-    private static func statusActions(
-        store: FoldclipStore,
-        preferences: LocalPreferencesStore,
-        panel: FloatingPanelController
-    ) -> StatusBarController.Actions {
-        let toggleRecording = {
+    /// Menu actions; both windows are singletons that are re-shown on every activation.
+    private func statusActions() -> StatusBarController.Actions {
+        let toggleRecording = { [preferences, panel] in
             preferences.setRecordingPaused(!preferences.preferences.recordingPaused)
             panel.showNotice(preferences.preferences.recordingPaused ? "Recording paused" : "Recording resumed")
         }
         return StatusBarController.Actions(
-            openHistory: { panel.show(mode: .history) },
-            openSnippets: { panel.show(mode: .snippets) },
+            openHistory: { [panel] in panel.show(mode: .history) },
+            openSnippets: { [panel] in panel.show(mode: .snippets) },
             toggleRecording: toggleRecording,
-            clearHistory: { panel.clearHistoryWithConfirmation() },
-            openSnippetManager: { panel.showNotice("Snippet Manager opens here (Foldclip #21)") },
-            openPreferences: { panel.showNotice("Preferences open here (Foldclip #21)") },
-            reconcile: {
+            clearHistory: { [panel] in panel.clearHistoryWithConfirmation() },
+            openSnippetManager: { [weak self] in self?.snippetManagerWindow.show() },
+            openPreferences: { [weak self] in self?.preferencesWindow.show() },
+            reconcile: { [store, panel] in
                 do {
                     try store.reconcile()
                     store.refresh()
@@ -96,7 +97,7 @@ final class FoldclipServices {
                     panel.showNotice(error.localizedDescription)
                 }
             },
-            dismissConflicts: { store.clearSnippetConflicts() },
+            dismissConflicts: { [store] in store.clearSnippetConflicts() },
             quit: { NSApplication.shared.terminate(nil) }
         )
     }
@@ -131,6 +132,7 @@ final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
         services.monitor.start()
         services.status.install()
         services.hotKeys.start()
+        services.preferences.preferences.theme.applyToApplication()
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
