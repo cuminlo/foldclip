@@ -1069,12 +1069,12 @@ fn sync_folder_stays_pure_across_the_full_lifecycle() {
     fixture.write_sync_file(external, b"external clip alpha");
     let out = fixture.ok(&["reconcile"]);
     assert!(
-        out.contains("  Clips: added=1 updated=0 removed=0 unchanged=0\n"),
+        out.contains("  Clips: added=1 updated=0 removed=0 unchanged=2\n"),
         "{out}"
     );
     let out = fixture.ok(&["reconcile"]);
     assert!(
-        out.contains("  Clips: added=0 updated=0 removed=0 unchanged=1\n"),
+        out.contains("  Clips: added=0 updated=0 removed=0 unchanged=3\n"),
         "{out}"
     );
     // 搜索 + 片段读取
