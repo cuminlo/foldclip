@@ -48,6 +48,11 @@ pub fn is_supported_image_extension(ext: &str) -> bool {
         .any(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
+/// Returns `true` if `ext` (without leading dot) is any supported text or image clip extension.
+pub(crate) fn is_supported_clip_extension(ext: &str) -> bool {
+    is_supported_text_extension(ext) || is_supported_image_extension(ext)
+}
+
 /// Formats `created_at_ms` (UTC milliseconds since Unix epoch) into `("YYYY-MM-DD", "HHMMSSmmm")`.
 ///
 /// # Errors

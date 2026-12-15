@@ -11,12 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foldclip_core::{
-    atomic_write, blake3_hex, create_snippet, create_snippet_group, pin_clip,
-    write_image_history_clip, write_text_history_clip, ClearHistoryReport, ClipOrigin,
-    ClipWriteOutcome, CoreEvent, CoreEventListener, CreateSnippetGroupRequest,
-    CreateSnippetRequest, FileWatcher, GcReport, LocalCache, SearchOptions, SearchScope,
-    SidecarOption, SyncConfig, SyncFolder, WriteClipOptions, WrittenClip,
-    GC_ADDED_HISTORY_THRESHOLD, GC_INITIAL_DELAY,
+    atomic_write, create_snippet, create_snippet_group, pin_clip, write_image_history_clip,
+    write_text_history_clip, ClearHistoryReport, ClipOrigin, ClipWriteOutcome, CoreEvent,
+    CoreEventListener, CreateSnippetGroupRequest, CreateSnippetRequest, FileWatcher, GcReport,
+    LocalCache, SearchOptions, SearchScope, SidecarOption, SyncConfig, SyncFolder,
+    WriteClipOptions, WrittenClip, GC_ADDED_HISTORY_THRESHOLD, GC_INITIAL_DELAY,
 };
 use tempfile::TempDir;
 
@@ -795,7 +794,4 @@ fn clear_history_removes_all_history_preserves_pinned_snippets_and_config_and_up
     let second_report = cache.clear_history(&folder).expect("second clear");
     assert_eq!(second_report, ClearHistoryReport::default());
     assert!(folder.history_dir().join(".DS_Store").is_file());
-
-    // Unused helper import check avoidance.
-    let _ = blake3_hex(b"");
 }

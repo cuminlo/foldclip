@@ -5,7 +5,8 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use super::naming::{
-    is_supported_image_extension, is_supported_text_extension, to_posix_relative_path,
+    is_supported_clip_extension, is_supported_image_extension, is_supported_text_extension,
+    to_posix_relative_path,
 };
 use super::BYTES_PER_MIB;
 use crate::clip_scan::{matches_image_extension, validate_clip_zone_relative_path};
@@ -43,7 +44,7 @@ pub(super) fn locate_clip_file(
         .ok_or_else(|| {
             FoldclipError::InvalidPath(format!("clip path has no file extension: {posix_relative}"))
         })?;
-    if !is_supported_text_extension(ext) && !is_supported_image_extension(ext) {
+    if !is_supported_clip_extension(ext) {
         return Err(FoldclipError::InvalidPath(format!(
             "unsupported clip extension '.{ext}': {posix_relative}"
         )));

@@ -15,12 +15,23 @@ pub use clear::ClearHistoryReport;
 pub use gc::GcReport;
 pub use thumbnails::{THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION};
 
-use std::path::PathBuf;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use crate::error::FoldclipError;
 use crate::model::{ClipSummary, FoldGroup, SnippetSummary};
 use thumbnails::ThumbnailQueue;
+
+pub(super) fn remove_file_if_present(path: &Path) -> Result<bool, FoldclipError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(FoldclipError::Io(err)),
+    }
+}
 
 /// SQLite index file name stored inside the `Local Cache` directory.
 pub const INDEX_DB_FILE_NAME: &str = "index.db";

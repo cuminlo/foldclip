@@ -8,12 +8,11 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use super::remove_file_if_present;
 use super::schema::sqlite_err;
 use super::store::delete_clip_row;
 use super::LocalCache;
-use crate::clip::{
-    is_supported_image_extension, is_supported_text_extension, to_posix_relative_path,
-};
+use crate::clip::{is_supported_clip_extension, to_posix_relative_path};
 use crate::error::FoldclipError;
 use crate::self_write_guard::SelfWriteGuard;
 use crate::sidecar::is_sidecar_path;
@@ -65,27 +64,24 @@ impl LocalCache {
         guard: Option<&SelfWriteGuard>,
     ) -> Result<(ClearHistoryReport, usize), FoldclipError> {
         let mut report = ClearHistoryReport::default();
+        let mut deleted_paths: Vec<String> = Vec::new();
 
         let history_dir = folder.history_dir();
         if history_dir.is_dir() {
             let mut plan = HistoryRemovalPlan::default();
             collect_history_removals(&history_dir, Path::new(HISTORY_DIR_NAME), &mut plan)?;
 
-            for (abs_path, rel_posix) in &plan.clips {
-                if remove_file_if_present(abs_path)? {
+            for (abs_path, rel_posix) in plan.clips {
+                if remove_file_if_present(&abs_path)? {
                     report.clips_removed += 1;
-                    if let Some(guard) = guard {
-                        guard.record_deletion(rel_posix);
-                    }
+                    deleted_paths.push(rel_posix);
                 }
             }
 
-            for (abs_path, rel_posix) in &plan.sidecars {
-                if remove_file_if_present(abs_path)? {
+            for (abs_path, rel_posix) in plan.sidecars {
+                if remove_file_if_present(&abs_path)? {
                     report.sidecars_removed += 1;
-                    if let Some(guard) = guard {
-                        guard.record_deletion(rel_posix);
-                    }
+                    deleted_paths.push(rel_posix);
                 }
             }
 
@@ -95,20 +91,23 @@ impl LocalCache {
                     to_posix_relative_path(rel),
                 )
             });
-            for (dir_abs, dir_rel) in &plan.subdirs {
-                if *dir_abs == history_dir {
+            for (dir_abs, dir_rel) in plan.subdirs {
+                if dir_abs == history_dir {
                     continue;
                 }
-                if remove_dir_if_empty(dir_abs)? {
+                if remove_dir_if_empty(&dir_abs)? {
                     report.empty_date_dirs_removed += 1;
-                    if let Some(guard) = guard {
-                        guard.record_deletion(&to_posix_relative_path(dir_rel));
-                    }
+                    deleted_paths.push(to_posix_relative_path(&dir_rel));
                 }
             }
         }
 
         let db_rows_removed = self.clear_history_rows()?;
+        if let Some(guard) = guard {
+            for rel_posix in &deleted_paths {
+                guard.record_deletion(rel_posix);
+            }
+        }
         report.thumbnails_removed = self.sweep_orphan_thumbnails()?;
 
         Ok((report, db_rows_removed))
@@ -180,20 +179,12 @@ fn collect_history_removals(
         let Some(ext) = rel_path.extension().and_then(|ext| ext.to_str()) else {
             continue;
         };
-        if is_supported_text_extension(ext) || is_supported_image_extension(ext) {
+        if is_supported_clip_extension(ext) {
             plan.clips
                 .push((entry.path(), to_posix_relative_path(&rel_path)));
         }
     }
     Ok(())
-}
-
-fn remove_file_if_present(path: &Path) -> Result<bool, FoldclipError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(FoldclipError::Io(err)),
-    }
 }
 
 fn remove_dir_if_empty(dir: &Path) -> Result<bool, FoldclipError> {

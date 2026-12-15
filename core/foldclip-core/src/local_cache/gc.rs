@@ -8,6 +8,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use super::remove_file_if_present;
 use super::schema::sqlite_err;
 use super::store::{delete_clip_row, sync_tracked_files};
 use super::LocalCache;
@@ -175,14 +176,6 @@ fn select_history_clips_to_remove(
         }
     }
     Ok(removals)
-}
-
-fn remove_file_if_present(path: &Path) -> Result<bool, FoldclipError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(FoldclipError::Io(err)),
-    }
 }
 
 fn collect_orphan_history_sidecars(folder: &SyncFolder) -> Result<Vec<String>, FoldclipError> {

@@ -10,7 +10,8 @@ mod write;
 
 pub use delete::delete_clip;
 pub(crate) use naming::{
-    blake3_file_hex, current_utc_millis, is_ignorable_sync_entry, to_posix_relative_path,
+    blake3_file_hex, current_utc_millis, is_ignorable_sync_entry, is_supported_clip_extension,
+    to_posix_relative_path,
 };
 pub use naming::{
     blake3_hex, format_utc_date_and_time, hash_prefix8, history_relative_path,

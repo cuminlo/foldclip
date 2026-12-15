@@ -5,11 +5,11 @@ use super::naming::{
     history_relative_path, pinned_relative_path, remove_file_if_exists, to_posix_relative_path,
 };
 use super::MovedClip;
-use crate::clip_scan::{inspect_clip_file, validate_clip_zone_relative_path};
+use crate::clip_scan::{inspect_clip_file, validate_clip_zone_relative_path, ParsedClip};
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::model::ClipZone;
-use crate::sidecar::sidecar_path_for;
+use crate::sidecar::{read_sidecar, sidecar_path_for, write_sidecar};
 use crate::sync_folder::{SyncFolder, HISTORY_DIR_NAME, PINNED_DIR_NAME};
 
 /// Atomically pins a `History Clip` (and its optional `Sidecar`) from `history/` to
@@ -80,25 +80,62 @@ fn move_clip_between_zones(
     }
 
     let parsed = inspect_clip_file(folder, config, &normalized_rel)?;
-    let ext = normalized_rel
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase)
-        .ok_or_else(|| {
-            FoldclipError::InvalidPath(format!(
-                "clip path has no file extension: {}",
-                parsed.relative_path
-            ))
-        })?;
+    let ext = lowercase_clip_extension(&normalized_rel, &parsed.relative_path)?;
 
     let dst_rel = match target_zone {
         ClipZone::Pinned => pinned_relative_path(parsed.created_at_ms, &parsed.hash, &ext)?,
         ClipZone::History => history_relative_path(parsed.created_at_ms, &parsed.hash, &ext)?,
     };
-    let dst_posix = to_posix_relative_path(&dst_rel);
+    let created_at_ms = parsed.created_at_ms;
+    move_clip_with_sidecar(
+        folder,
+        MoveClipRequest {
+            parsed,
+            src_rel: &normalized_rel,
+            dst_rel: &dst_rel,
+            src_zone: expected_src_zone,
+            dst_zone: target_zone,
+            created_at_ms,
+            sidecar_policy: SidecarMovePolicy::Preserve,
+        },
+    )
+}
 
-    let src_abs = folder.root().join(&normalized_rel);
-    let dst_abs = folder.root().join(&dst_rel);
+pub(super) enum SidecarMovePolicy {
+    Preserve,
+    UpdateCreatedAtMs(i64),
+}
+
+pub(super) struct MoveClipRequest<'a> {
+    pub(super) parsed: ParsedClip,
+    pub(super) src_rel: &'a Path,
+    pub(super) dst_rel: &'a Path,
+    pub(super) src_zone: ClipZone,
+    pub(super) dst_zone: ClipZone,
+    pub(super) created_at_ms: i64,
+    pub(super) sidecar_policy: SidecarMovePolicy,
+}
+
+pub(super) fn lowercase_clip_extension(
+    rel_path: &Path,
+    display_path: &str,
+) -> Result<String, FoldclipError> {
+    rel_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            FoldclipError::InvalidPath(format!("clip path has no file extension: {display_path}"))
+        })
+}
+
+pub(super) fn move_clip_with_sidecar(
+    folder: &SyncFolder,
+    request: MoveClipRequest<'_>,
+) -> Result<MovedClip, FoldclipError> {
+    let dst_posix = to_posix_relative_path(request.dst_rel);
+    let src_abs = folder.root().join(request.src_rel);
+    let dst_abs = folder.root().join(request.dst_rel);
     if fs::symlink_metadata(&dst_abs).is_ok() {
         return Err(FoldclipError::AlreadyExists(format!(
             "clip target {dst_posix}"
@@ -126,6 +163,21 @@ fn move_clip_between_zones(
         None
     };
 
+    let updated_sidecar = match (src_sidecar_abs.as_deref(), request.sidecar_policy) {
+        (Some(src_sc), SidecarMovePolicy::UpdateCreatedAtMs(new_ts)) => {
+            match read_sidecar(src_sc) {
+                Ok(mut meta) => {
+                    meta.created_at_ms = new_ts;
+                    Some(meta)
+                }
+                // Preserve unparseable sidecars verbatim rather than silently dropping user/sync files.
+                Err(FoldclipError::SidecarParse(_)) => None,
+                Err(err) => return Err(err),
+            }
+        }
+        _ => None,
+    };
+
     let dst_parent = dst_abs.parent().ok_or_else(|| {
         FoldclipError::InvalidPath(format!(
             "destination clip path has no parent directory: {}",
@@ -134,34 +186,54 @@ fn move_clip_between_zones(
     })?;
     fs::create_dir_all(dst_parent)?;
     if let Err(err) = fs::rename(&src_abs, &dst_abs) {
-        cleanup_empty_zone_parents(&dst_abs, folder, target_zone);
+        cleanup_empty_zone_parents(&dst_abs, folder, request.dst_zone);
         return Err(FoldclipError::Io(err));
     }
 
-    if let Some(src_sc) = &src_sidecar_abs {
-        if let Err(err) = fs::rename(src_sc, &dst_sidecar_abs) {
-            let _ = fs::rename(&dst_abs, &src_abs);
-            cleanup_empty_zone_parents(&dst_abs, folder, target_zone);
-            return Err(FoldclipError::Io(err));
+    match (src_sidecar_abs.as_deref(), updated_sidecar) {
+        (Some(src_sc), Some(meta)) => {
+            if let Err(err) = write_sidecar(&dst_abs, &meta) {
+                let _ = fs::rename(&dst_abs, &src_abs);
+                cleanup_empty_zone_parents(&dst_abs, folder, request.dst_zone);
+                return Err(err);
+            }
+            if src_sc != dst_sidecar_abs {
+                if let Err(err) = remove_file_if_exists(src_sc) {
+                    let _ = remove_file_if_exists(&dst_sidecar_abs);
+                    let _ = fs::rename(&dst_abs, &src_abs);
+                    cleanup_empty_zone_parents(&dst_abs, folder, request.dst_zone);
+                    return Err(err);
+                }
+            }
         }
-    } else if let Err(err) = remove_file_if_exists(&dst_sidecar_abs) {
-        let _ = fs::rename(&dst_abs, &src_abs);
-        cleanup_empty_zone_parents(&dst_abs, folder, target_zone);
-        return Err(err);
+        (Some(src_sc), None) => {
+            if let Err(err) = fs::rename(src_sc, &dst_sidecar_abs) {
+                let _ = fs::rename(&dst_abs, &src_abs);
+                cleanup_empty_zone_parents(&dst_abs, folder, request.dst_zone);
+                return Err(FoldclipError::Io(err));
+            }
+        }
+        (None, _) => {
+            if let Err(err) = remove_file_if_exists(&dst_sidecar_abs) {
+                let _ = fs::rename(&dst_abs, &src_abs);
+                cleanup_empty_zone_parents(&dst_abs, folder, request.dst_zone);
+                return Err(err);
+            }
+        }
     }
 
-    cleanup_empty_zone_parents(&src_abs, folder, expected_src_zone);
+    cleanup_empty_zone_parents(&src_abs, folder, request.src_zone);
 
     Ok(MovedClip {
-        from_relative_path: parsed.relative_path,
+        from_relative_path: request.parsed.relative_path,
         to_relative_path: dst_posix,
         from_sidecar_relative_path,
         to_sidecar_relative_path,
-        zone: target_zone,
-        kind: parsed.kind,
-        hash: parsed.hash,
-        created_at_ms: parsed.created_at_ms,
-        byte_size: parsed.byte_size,
+        zone: request.dst_zone,
+        kind: request.parsed.kind,
+        hash: request.parsed.hash,
+        created_at_ms: request.created_at_ms,
+        byte_size: request.parsed.byte_size,
     })
 }
 
