@@ -32,10 +32,11 @@ pub use snippet::{
     is_supported_snippet_extension, list_snippet_groups, list_snippets, parse_order_prefix,
     parse_snippet_content, read_folder_metadata, read_snippet, render_snippet_content,
     scan_snippets, update_snippet, update_snippet_group, write_folder_metadata,
-    CreateSnippetGroupRequest, CreateSnippetRequest, FolderMetadata, ParsedSnippetContent,
-    SnippetCatalog, SnippetFrontmatter, SnippetRenderInput, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest, CURRENT_FOLDER_META_SCHEMA, DEFAULT_SNIPPET_ORDER, FOLDER_META_FILE_NAME,
-    UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
+    CreateSnippetGroupRequest, CreateSnippetRequest, OrderUpdate, ParsedSnippetContent,
+    SnippetCatalog, SnippetFrontmatter, SnippetGroupMetadata, SnippetRenderInput,
+    SnippetScanWarning, SnippetWarningKind, UpdateSnippetGroupRequest, UpdateSnippetRequest,
+    CURRENT_FOLDER_META_SCHEMA, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID,
+    UNCATEGORIZED_GROUP_NAME,
 };
 pub use sync_folder::{
     atomic_write, is_syncthing_conflict, should_ignore_path, SyncFolder,

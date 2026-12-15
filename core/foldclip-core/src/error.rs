@@ -58,9 +58,23 @@ pub enum FoldclipError {
     #[error("resource already exists: {0}")]
     AlreadyExists(String),
 
-    /// Failed to serialize `_folder.toml` metadata into TOML.
-    #[error("failed to serialize folder metadata: {0}")]
-    FolderMetadataSerialize(#[source] toml::ser::Error),
+    /// Caller-supplied input violates a domain validation rule.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    /// File payload is not valid UTF-8.
+    #[error("invalid UTF-8 file at {}: {source}", path.display())]
+    InvalidUtf8 {
+        /// Path to the unreadable UTF-8 file.
+        path: PathBuf,
+        /// Underlying UTF-8 I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Failed to serialize `Snippet Group` `_folder.toml` metadata into TOML.
+    #[error("failed to serialize snippet group metadata: {0}")]
+    SnippetGroupMetadataSerialize(#[source] toml::ser::Error),
 
     /// Written clip failed post-write BLAKE3 verification.
     #[error(
