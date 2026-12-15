@@ -219,7 +219,21 @@ fn watcher_emits_pinned_and_snippets_events() {
 fn watcher_self_write_guard_suppresses_engine_writes_until_external_change() {
     let env = WatcherEnv::start();
 
-    let relative_path = write_history_clip(&env.folder, "engine self write", BASE_TS_MS);
+    let relative_path = write_history_clip(&env.folder, "external seed", BASE_TS_MS);
+    assert_eq!(
+        env.next_event(EVENT_TIMEOUT),
+        CoreEvent::HistoryChanged {
+            added: 1,
+            updated: 0,
+            removed: 0,
+        }
+    );
+
+    atomic_write(
+        &env.folder.root().join(&relative_path),
+        b"engine self write",
+    )
+    .expect("engine self write");
     env.watcher
         .record_self_write(&relative_path)
         .expect("record self write hash");
