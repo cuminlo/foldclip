@@ -272,6 +272,42 @@ fn gc_removes_orphan_history_sidecars_and_empty_date_dirs_only() {
 }
 
 #[test]
+fn gc_preserves_manually_placed_history_files_from_limits() {
+    let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
+    let now_ms = BASE_TS_MS + 10 * MS_PER_DAY;
+    set_limits(&mut config, 1, 1);
+
+    let fresh = write_clip(
+        &folder,
+        &config,
+        "fresh standard clip",
+        now_ms - 1000,
+        false,
+    );
+    let manual_old_dir = folder.history_dir().join("2020-02-02");
+    let manual_new_dir = folder.history_dir().join("2020-02-03");
+    fs::create_dir_all(&manual_old_dir).expect("create manual old date dir");
+    fs::create_dir_all(&manual_new_dir).expect("create manual new date dir");
+    let manual_old = manual_old_dir.join("manual-old.txt");
+    let manual_old_sidecar = manual_old_dir.join("manual-old.meta.toml");
+    let manual_new = manual_new_dir.join("manual-new.txt");
+    let manual_new_sidecar = manual_new_dir.join("manual-new.meta.toml");
+    fs::write(&manual_old, b"manual old").expect("write manual old clip");
+    fs::write(&manual_old_sidecar, b"schema = 1\n").expect("write manual old sidecar");
+    fs::write(&manual_new, b"manual new").expect("write manual new clip");
+    fs::write(&manual_new_sidecar, b"schema = 1\n").expect("write manual new sidecar");
+
+    let report = cache.run_gc_at(&folder, &config, now_ms).expect("run gc");
+
+    assert_eq!(report, GcReport::default());
+    assert!(folder.root().join(&fresh.relative_path).is_file());
+    assert!(manual_old.is_file());
+    assert!(manual_old_sidecar.is_file());
+    assert!(manual_new.is_file());
+    assert!(manual_new_sidecar.is_file());
+}
+
+#[test]
 fn gc_never_touches_pinned_or_snippets() {
     let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
     let now_ms = BASE_TS_MS + 10 * MS_PER_DAY;
@@ -483,4 +519,98 @@ fn watcher_gc_runs_after_cumulative_threshold_of_added_history_clips() {
         max_items,
         "gc should retain max_items after threshold trigger"
     );
+}
+
+#[test]
+fn watcher_gc_counts_history_clips_recorded_as_self_writes() {
+    let mut config = SyncConfig::default();
+    let max_items = GC_ADDED_HISTORY_THRESHOLD - 1;
+    set_limits(
+        &mut config,
+        u32::try_from(max_items).expect("threshold fits u32"),
+        0,
+    );
+    let env = WatcherEnv::start(&config);
+
+    for index in 0..GC_ADDED_HISTORY_THRESHOLD as i64 {
+        let clip = write_clip(
+            &env.folder,
+            &config,
+            &format!("self-write clip {index}"),
+            BASE_TS_MS + index,
+            false,
+        );
+        env.reconcile_cache(&config);
+        env.watcher
+            .record_self_write(&clip.relative_path)
+            .expect("record self write");
+    }
+
+    env.next_matching(|event| {
+        matches!(
+            event,
+            CoreEvent::HistoryChanged { removed, .. } if *removed > 0
+        )
+    });
+
+    assert_eq!(
+        history_file_count(&env.folder),
+        max_items,
+        "gc should retain max_items after self-write threshold trigger"
+    );
+}
+
+#[test]
+fn watcher_gc_runs_after_initial_delay() {
+    let mut config = SyncConfig::default();
+    set_limits(&mut config, 2, 0);
+
+    let sync_temp = TempDir::new().expect("create sync temp dir");
+    let cache_temp = TempDir::new().expect("create cache temp dir");
+    let folder = SyncFolder::init(sync_temp.path()).expect("init sync folder");
+    config.save_to_folder(folder.root()).expect("save config");
+    let first = write_clip(&folder, &config, "startup clip one", BASE_TS_MS, false);
+    let _second = write_clip(
+        &folder,
+        &config,
+        "startup clip two",
+        BASE_TS_MS + 1000,
+        false,
+    );
+    let _third = write_clip(
+        &folder,
+        &config,
+        "startup clip three",
+        BASE_TS_MS + 2000,
+        false,
+    );
+    let cache = LocalCache::open(&folder, cache_temp.path()).expect("open local cache");
+    let (tx, rx) = mpsc::channel();
+    let listener = Arc::new(RecordingListener { tx });
+
+    let started = Instant::now();
+    let watcher = FileWatcher::start(folder.clone(), cache, listener).expect("start file watcher");
+    assert_eq!(history_file_count(&folder), 3);
+
+    let deadline = started + GC_INITIAL_DELAY + EVENT_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for startup gc");
+        if let CoreEvent::HistoryChanged { removed, .. } = rx
+            .recv_timeout(remaining)
+            .expect("expected startup gc event")
+        {
+            if removed > 0 {
+                break;
+            }
+        }
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= GC_INITIAL_DELAY.saturating_sub(Duration::from_secs(1)),
+        "startup gc ran too early: {elapsed:?}"
+    );
+    assert_eq!(history_file_count(&folder), 2);
+    assert!(!folder.root().join(&first.relative_path).exists());
+    drop(watcher);
 }
