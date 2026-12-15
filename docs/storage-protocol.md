@@ -6,7 +6,12 @@
 
 ## 1. 顶层目录树规范
 
-用户可在各端自由指定任意本地文件夹作为 **Sync Folder**（例如 macOS 的 `~/Sync/Foldclip`，Android 的 `/storage/emulated/0/Sync/Foldclip`）：
+Foldclip 开箱即用并提供双端默认 **Sync Folder** 路径，同时支持用户在各端设置中自由指定任意本地文件夹作为 **Sync Folder**：
+
+- **macOS 默认路径**：`~/.config/foldclip`
+- **Android 默认路径**：`Documents/foldclip`（通过系统公共文档目录 `Environment.DIRECTORY_DOCUMENTS/foldclip` 解析）
+
+> 切换自定义 **Sync Folder** 路径时，核心引擎仅切换指向到新目录（初始化并切换/重建 **Local Cache** 后触发 **Reconcile**），保留原目录文件原封不动。
 
 ```text
 <Sync Folder>/
@@ -173,7 +178,7 @@ fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
 2. 写入完整字节并执行 `sync_all()`；
 3. 原子 `rename` 到最终目标文件名。
 
-文件监听与扫描器强制忽略以下路径：
+文件监听与扫描器强制忽略以下路径（注意：**以下忽略规则仅针对相对于 Sync Folder 根目录的相对路径生效**，绝不得将包含 `.config` 等隐藏祖先目录的绝对路径直接传入过滤）：
 - 所有以 `.` 开头的文件与目录（如 `.git/`、`.stfolder/`、`.foldclip-tmp-*`、`.DS_Store`、`.syncthing.*.tmp`）；
 - `Thumbs.db`、`desktop.ini`；
 - 匹配 `*.sync-conflict-*` 的 Syncthing 冲突文件：对于 `snippets/` 中出现的冲突文件，索引器保留读取并触发冲突提醒事件，提示用户在界面中比对合并。
