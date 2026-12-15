@@ -495,7 +495,7 @@ fn read_clip_file(
     }
 
     let capacity = usize::try_from(byte_size).unwrap_or(0);
-    let mut file = File::open(&abs_path)?;
+    let file = File::open(&abs_path)?;
     let mut bytes = Vec::with_capacity(capacity);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
