@@ -270,16 +270,6 @@ pub(super) fn allocate_unique_snippet_filename_with_ext(
     }
 }
 
-pub(super) fn path_to_posix(path: &Path) -> String {
-    path.components()
-        .filter_map(|comp| match comp {
-            Component::Normal(seg) => Some(seg.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

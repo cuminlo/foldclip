@@ -3,9 +3,9 @@
 mod common;
 
 use std::fs;
-use std::path::{Component, Path};
+use std::path::Path;
 
-use common::sample_png_bytes;
+use common::{sample_png_bytes, to_posix_path};
 use foldclip_core::sidecar::{read_sidecar, write_sidecar};
 use foldclip_core::{
     atomic_write, blake3_hex, history_relative_path, parse_history_relative_path,
@@ -15,16 +15,6 @@ use foldclip_core::{
     WriteClipOptions, HASH_PREFIX_LEN,
 };
 use tempfile::TempDir;
-
-fn to_posix_path(rel_path: &Path) -> String {
-    let mut segments = Vec::new();
-    for component in rel_path.components() {
-        if let Component::Normal(segment) = component {
-            segments.push(segment.to_string_lossy().into_owned());
-        }
-    }
-    segments.join("/")
-}
 
 #[test]
 fn utc_formatting_and_path_parsing_roundtrip() {

@@ -4,9 +4,9 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::Path;
 
-use common::sample_png_bytes;
+use common::{sample_png_bytes, to_posix_path};
 use foldclip_core::sidecar::write_sidecar;
 use foldclip_core::{
     atomic_write, blake3_hex, inspect_clip_file, scan_clips, scan_zone_clips,
@@ -46,16 +46,6 @@ fn sample_gif_bytes(width: u16, height: u16) -> Vec<u8> {
     out.extend_from_slice(&height.to_le_bytes());
     out.extend_from_slice(&[0, 0, 0]);
     out
-}
-
-fn to_posix_path(rel_path: &Path) -> String {
-    let mut segments = Vec::new();
-    for component in rel_path.components() {
-        if let Component::Normal(segment) = component {
-            segments.push(segment.to_string_lossy().into_owned());
-        }
-    }
-    segments.join("/")
 }
 
 fn snapshot_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {

@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use super::format::{is_supported_snippet_extension, parse_snippet_content, read_folder_metadata};
 use super::path::{
     default_group_order_and_name, normalize_snippet_relative_path, parse_snippet_filename,
-    path_to_posix, read_bounded_utf8_file, SNIPPET_READ_LIMIT_BYTES,
+    read_bounded_utf8_file, SNIPPET_READ_LIMIT_BYTES,
 };
 use super::{
     ParsedSnippetContent, SnippetCatalog, SnippetGroupMetadata, SnippetScanWarning,
     SnippetWarningKind, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID,
     UNCATEGORIZED_GROUP_NAME,
 };
+use crate::clip::to_posix_relative_path;
 use crate::error::FoldclipError;
 use crate::model::{ClipKind, Snippet, SnippetGroup, SnippetSummary};
 use crate::sync_folder::{
@@ -148,7 +149,7 @@ fn scan_directory(
         read_folder_metadata(current_dir).unwrap_or_else(|err| {
             let rel_meta = format!(
                 "{SNIPPETS_DIR_NAME}/{}/{}",
-                path_to_posix(dir_rel_under_snippets),
+                to_posix_relative_path(dir_rel_under_snippets),
                 FOLDER_META_FILE_NAME
             );
             catalog.warnings.push(SnippetScanWarning {
@@ -178,7 +179,7 @@ fn scan_directory(
             DEFAULT_SORT_ORDER,
         )
     } else {
-        let dir_rel_posix = path_to_posix(dir_rel_under_snippets);
+        let dir_rel_posix = to_posix_relative_path(dir_rel_under_snippets);
         let (default_order, default_name) = default_group_order_and_name(&dir_rel_posix);
         let name = folder_meta
             .as_ref()
