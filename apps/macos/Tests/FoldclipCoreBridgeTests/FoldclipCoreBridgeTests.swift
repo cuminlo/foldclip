@@ -1,5 +1,5 @@
 import Foundation
-import XCTest
+import Testing
 import FoldclipCoreBridge
 
 private final class RecordingEventListener: CoreEventListener, @unchecked Sendable {
@@ -19,20 +19,24 @@ private final class RecordingEventListener: CoreEventListener, @unchecked Sendab
     }
 }
 
-final class FoldclipCoreBridgeTests: XCTestCase {
-    func testCoreVersionAndConfigSchema() {
-        XCTAssertFalse(coreVersion().isEmpty)
-        XCTAssertEqual(coreVersion(), FoldclipBridgeInfo.coreVersionString)
-        XCTAssertGreaterThanOrEqual(coreConfigSchema(), 1)
-        XCTAssertEqual(coreConfigSchema(), FoldclipBridgeInfo.configSchemaVersion)
+@Suite("FoldclipCoreBridge Integration")
+struct FoldclipCoreBridgeTests {
+    @Test("Exposes non-empty core version and config schema")
+    func coreVersionAndConfigSchema() {
+        #expect(!coreVersion().isEmpty)
+        #expect(coreVersion() == FoldclipBridgeInfo.coreVersionString)
+        #expect(coreConfigSchema() >= 1)
+        #expect(coreConfigSchema() == FoldclipBridgeInfo.configSchemaVersion)
     }
 
-    func testResolveSyncFolderPathExplicit() throws {
+    @Test("Explicit sync folder path wins")
+    func resolveSyncFolderPathExplicit() throws {
         let resolved = try resolveSyncFolderPath(explicit: "/tmp/foldclip-explicit")
-        XCTAssertEqual(resolved, "/tmp/foldclip-explicit")
+        #expect(resolved == "/tmp/foldclip-explicit")
     }
 
-    func testOpenEngineWriteAndReadHistoryClip() throws {
+    @Test("Opens engine, writes a history clip, and reads it back")
+    func openEngineWriteAndReadHistoryClip() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("foldclip-swiftpm-test-\(UUID().uuidString)", isDirectory: true)
         let syncDir = tempRoot.appendingPathComponent("sync", isDirectory: true)
@@ -63,20 +67,20 @@ final class FoldclipCoreBridgeTests: XCTestCase {
         case .written(let clip):
             written = clip
         case .skippedPinned(let existingRelativePath, _):
-            XCTFail("Unexpected SkippedPinned at \(existingRelativePath)")
+            Issue.record("Unexpected SkippedPinned at \(existingRelativePath)")
             return
         }
 
-        XCTAssertFalse(written.relativePath.isEmpty)
-        XCTAssertFalse(written.hash.isEmpty)
+        #expect(!written.relativePath.isEmpty)
+        #expect(!written.hash.isEmpty)
 
         let overview = try engine.historyOverview()
-        XCTAssertEqual(overview.totalHistoryCount, 1)
-        XCTAssertEqual(overview.visibleHistory.count, 1)
-        XCTAssertTrue(overview.visibleHistory[0].previewText.contains(payload))
+        #expect(overview.totalHistoryCount == 1)
+        #expect(overview.visibleHistory.count == 1)
+        #expect(overview.visibleHistory[0].previewText.contains(payload))
 
         let loadedText = try engine.loadClipText(relativePath: written.relativePath)
-        XCTAssertEqual(loadedText, payload)
-        XCTAssertFalse(listener.recordedEvents().isEmpty)
+        #expect(loadedText == payload)
+        #expect(!listener.recordedEvents().isEmpty)
     }
 }

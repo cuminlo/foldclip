@@ -92,6 +92,10 @@ fi
 
 cd "$repo_root/core"
 
+# Match `Package.swift` (.macOS(.v14)) and `Info.plist` (LSMinimumSystemVersion = 14.0) so
+# Rust and bundled C crates (e.g. sqlite3, blake3) do not inherit the host macOS SDK version.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+
 # Build the arm64 staticlib + dylib for FoldclipFFI, plus the host `uniffi-bindgen` binary.
 CARGO_TARGET_DIR="$target_dir" cargo build --locked --release --target "$rust_target" \
   -p foldclip-ffi --lib
