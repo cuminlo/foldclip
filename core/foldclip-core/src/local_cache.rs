@@ -21,7 +21,7 @@ use crate::error::FoldclipError;
 use crate::model::{
     ClipKind, ClipSummary, ClipZone, FoldGroup, SnippetGroup, SnippetSummary, SyncFolderStats,
 };
-use crate::sidecar::is_sidecar_path;
+use crate::sidecar::{is_sidecar_path, sidecar_path_for};
 use crate::snippet::{
     is_supported_snippet_extension, scan_snippets, SnippetWarningKind, FOLDER_META_FILE_NAME,
 };
@@ -319,10 +319,14 @@ impl LocalCache {
         let mut updated_clip_count = 0usize;
 
         for (rel_path, disk_stat) in &snapshot.clips {
-            let sidecar_rel = format!("{rel_path}.meta.toml");
+            let sidecar_rel = sidecar_path_for(Path::new(rel_path))
+                .ok()
+                .map(|path| to_posix_relative_path(&path));
             let tracked_clip = tracked.get(rel_path);
-            let sidecar_disk = snapshot.sidecars.get(&sidecar_rel);
-            let sidecar_tracked = tracked.get(&sidecar_rel);
+            let sidecar_disk = sidecar_rel
+                .as_deref()
+                .and_then(|rel| snapshot.sidecars.get(rel));
+            let sidecar_tracked = sidecar_rel.as_deref().and_then(|rel| tracked.get(rel));
 
             let clip_unchanged = tracked_clip.is_some_and(|entry| {
                 entry.entry_kind == ENTRY_KIND_CLIP && entry.stat == *disk_stat
@@ -1866,7 +1870,8 @@ mod tests {
             b"first clip content updated with extra text",
         )
         .expect("modify clip1");
-        let clip2_sidecar = folder.root().join(format!("{clip2_rel}.meta.toml"));
+        let clip2_sidecar =
+            sidecar_path_for(&folder.root().join(&clip2_rel)).expect("derive clip2 sidecar");
         fs::remove_file(&clip2_sidecar).expect("remove clip2 sidecar");
 
         // Also update snippet body and add a second snippet.
@@ -1896,7 +1901,7 @@ mod tests {
 
         // Attach a new sidecar to clip1, disable group via _folder.toml, and delete manual_rel + snippet2.
         write_sidecar(
-            &folder.root().join(format!("{clip1_rel}.meta.toml")),
+            &folder.root().join(&clip1_rel),
             &SidecarMetadata {
                 schema: SidecarMetadata::CURRENT_SCHEMA,
                 created_at_ms: BASE_TS_MS,
