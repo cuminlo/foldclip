@@ -380,18 +380,19 @@ struct ArchitectureGuardTests {
 
         // The Swift side must not build Sync Folder paths or know the clip metadata format.
         let forbiddenLiterals = ["\"history/", "\"pinned/", "\"snippets/", ".meta.toml", "created_at_ms", "schema = 1"]
-        // File system access is only allowed where the Local Cache is wiped, measured or its location resolved.
-        let allowedDeclarations: Set<String> = ["wipeLocalCache", "defaultCacheDirectory", "localCacheByteCount"]
-        // The Maccy adapter only snapshots an external database the user selected or Maccy owns;
-        // it never builds Sync Folder paths (still checked by `forbiddenLiterals` below).
-        let maccyAdapterPath = sourcesDirectory
-            .appendingPathComponent("FoldclipCoreBridge/MaccyImport.swift")
-            .resolvingSymlinksInPath()
-            .path
+        // File system access is only allowed where the Local Cache is wiped, measured or its location
+        // resolved, or where the Maccy adapter probes/snapshots the user's external Maccy database.
+        let allowedDeclarations: Set<String> = [
+            "wipeLocalCache",
+            "defaultCacheDirectory",
+            "localCacheByteCount",
+            "defaultDatabaseURLs",
+            "detectDatabase",
+            "withSnapshot",
+        ]
 
         for file in sourceFiles {
             let source = try String(contentsOf: file, encoding: .utf8)
-            let allowsFileSystem = file.resolvingSymlinksInPath().path == maccyAdapterPath
             for literal in forbiddenLiterals where source.contains(literal) {
                 Issue.record("\(file.lastPathComponent) hard-codes Sync Folder layout: \(literal)")
             }
@@ -401,7 +402,7 @@ struct ArchitectureGuardTests {
                     currentDeclaration = name
                 }
                 let touchesFileSystem = line.contains("FileManager") || line.contains("enumerator(") || line.contains("contentsOfDirectory(")
-                if touchesFileSystem && !allowsFileSystem && !allowedDeclarations.contains(currentDeclaration) {
+                if touchesFileSystem && !allowedDeclarations.contains(currentDeclaration) {
                     Issue.record("\(file.lastPathComponent): `\(currentDeclaration)` touches the file system directly — \(line.trimmingCharacters(in: .whitespaces))")
                 }
             }

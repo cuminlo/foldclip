@@ -437,29 +437,10 @@ public final class PreferencesViewModel {
     }
 
     public static func resolveWorkspaceApplication(bundleIdentifier: String) -> ResolvedApplicationInfo {
-        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+        guard let appURL = WorkspaceApplicationResolver.applicationURL(forBundleIdentifier: bundleIdentifier) else {
             return ResolvedApplicationInfo(bundleIdentifier: bundleIdentifier, displayName: nil, icon: nil)
         }
-        let localizedName = (try? appURL.resourceValues(forKeys: [.localizedNameKey]))?.localizedName?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedLocalizedName: String? = localizedName.flatMap { name in
-            let stripped = name.hasSuffix(".app") ? String(name.dropLast(4)) : name
-            return stripped.isEmpty ? nil : stripped
-        }
-
-        let bundle = Bundle(url: appURL)
-        let bundleName = (bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
-            ?? (bundle?.localizedInfoDictionary?["CFBundleName"] as? String)
-            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-        let trimmedBundleName = bundleName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName: String? = if let cleanedLocalizedName {
-            cleanedLocalizedName
-        } else if let trimmedBundleName, !trimmedBundleName.isEmpty {
-            trimmedBundleName
-        } else {
-            appURL.deletingPathExtension().lastPathComponent
-        }
+        let resolvedName = WorkspaceApplicationResolver.displayName(forApplicationAt: appURL)
 
         let iconSize = NSSize(width: 18, height: 18)
         let rawIcon = NSWorkspace.shared.icon(forFile: appURL.path)
@@ -593,12 +574,8 @@ public final class PreferencesViewModel {
         let sourceURL = url ?? maccyDatabaseURL
         isImporting = true
         defer { isImporting = false }
-        importErrorMessage = nil
+        clearImportFeedback()
         lastError = nil
-        pendingMaccyImport = nil
-        lastImportReport = nil
-        lastMaccyImportResult = nil
-        importSummaryMessage = nil
 
         do {
             guard let sourceURL else {

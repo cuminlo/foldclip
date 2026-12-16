@@ -511,16 +511,31 @@ private struct SyncStorageTab: View {
         }
     }
 
-    private func chooseMaccyDatabaseFile() {
+    private func makeImportOpenPanel(
+        title: String,
+        prompt: String,
+        directoryURL: URL? = nil,
+        allowedContentTypes: [UTType]? = nil
+    ) -> NSOpenPanel {
         let panel = NSOpenPanel()
-        panel.title = "选择 Maccy Storage.sqlite"
-        panel.prompt = "选择"
+        panel.title = title
+        panel.prompt = prompt
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        if let url = model.maccyDatabaseURL {
-            panel.directoryURL = url.deletingLastPathComponent()
+        panel.directoryURL = directoryURL
+        if let allowedContentTypes {
+            panel.allowedContentTypes = allowedContentTypes
         }
+        return panel
+    }
+
+    private func chooseMaccyDatabaseFile() {
+        let panel = makeImportOpenPanel(
+            title: "选择 Maccy Storage.sqlite",
+            prompt: "选择",
+            directoryURL: model.maccyDatabaseURL?.deletingLastPathComponent()
+        )
         panel.begin { [model] response in
             guard response == .OK, let url = panel.url else { return }
             if (try? model.prepareMaccyImport(from: url)) != nil {
@@ -530,13 +545,11 @@ private struct SyncStorageTab: View {
     }
 
     private func chooseClipySnippetsFile() {
-        let panel = NSOpenPanel()
-        panel.title = "选择 Clipy snippets.xml"
-        panel.prompt = "导入"
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.xml]
+        let panel = makeImportOpenPanel(
+            title: "选择 Clipy snippets.xml",
+            prompt: "导入",
+            allowedContentTypes: [.xml]
+        )
         panel.begin { [model] response in
             guard response == .OK, let url = panel.url else { return }
             _ = try? model.importClipySnippetsXML(from: url)
