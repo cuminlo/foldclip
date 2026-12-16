@@ -681,9 +681,10 @@ public final class PreferencesViewModel {
                 report: report,
                 skippedUnsupported: extraction.skippedUnsupported
             )
-            importSummaryMessage = Self.formatMaccyImportSummary(
+            importSummaryMessage = Self.formatImportSummary(
                 report,
-                skippedUnsupported: extraction.skippedUnsupported
+                additionalSkippedCount: extraction.skippedUnsupported,
+                skippedLabel: "跳过"
             )
             refreshStorage()
             return report
@@ -759,9 +760,10 @@ public final class PreferencesViewModel {
                 report: report,
                 skippedUnsupported: extraction.skippedUnsupported
             )
-            importSummaryMessage = Self.formatClipyImportSummary(
+            importSummaryMessage = Self.formatImportSummary(
                 report,
-                skippedUnsupported: extraction.skippedUnsupported
+                additionalSkippedCount: extraction.skippedUnsupported,
+                skippedLabel: "跳过"
             )
             refreshStorage()
             return report
@@ -793,28 +795,6 @@ public final class PreferencesViewModel {
 
     public static func formatImportSummary(_ report: ExternalImportReport) -> String {
         formatImportSummary(report, additionalSkippedCount: 0, skippedLabel: "忽略无效")
-    }
-
-    static func formatMaccyImportSummary(
-        _ report: ExternalImportReport,
-        skippedUnsupported: Int
-    ) -> String {
-        formatImportSummary(
-            report,
-            additionalSkippedCount: skippedUnsupported,
-            skippedLabel: "跳过"
-        )
-    }
-
-    static func formatClipyImportSummary(
-        _ report: ExternalImportReport,
-        skippedUnsupported: Int
-    ) -> String {
-        formatImportSummary(
-            report,
-            additionalSkippedCount: skippedUnsupported,
-            skippedLabel: "跳过"
-        )
     }
 
     private static func formatImportSummary(

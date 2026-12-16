@@ -1312,7 +1312,7 @@ struct PreferencesViewModelTests {
         #expect(model.importSummaryMessage == "导入完成：未发现可导入的条目。")
     }
 
-    // MARK: - Maccy test helpers
+    // MARK: - Clipy test helpers
 
     private func makeClipyDatabase(
         at url: URL,
