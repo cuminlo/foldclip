@@ -43,3 +43,7 @@ _Avoid_: metadata file, frontmatter
 **Reconcile**（对账）:
 扫描 **Sync Folder** 并将磁盘实际状态增量同步到 **Local Cache** 的过程。
 _Avoid_: sync, refresh, reindex
+
+**External Import**（外部导入）:
+从第三方剪贴板工具（如 Maccy、Clipy）只读提取数据并转换为 **Clip**、**Snippet Group** 与 **Snippet** 写入 **Sync Folder** 的单向操作，不回写源数据库。
+_Avoid_: 同步, sync, 双向同步
