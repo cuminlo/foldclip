@@ -449,4 +449,79 @@ struct PreferencesViewModelTests {
         #expect(notice.contains(fixture.folderA.path))
         #expect(notice.contains("保持原样未动"))
     }
+
+    // MARK: - Redesign metadata & on-demand privacy app resolution
+
+    @Test("PreferencesTab exposes SF Symbols and SharedConfigField exposes compact unit labels")
+    func tabIconsAndConfigUnits() {
+        #expect(PreferencesTab.general.systemImage == "gearshape")
+        #expect(PreferencesTab.history.systemImage == "clock")
+        #expect(PreferencesTab.shortcuts.systemImage == "keyboard")
+        #expect(PreferencesTab.privacy.systemImage == "hand.raised")
+        #expect(PreferencesTab.sync.systemImage == "externaldrive")
+        for tab in PreferencesTab.allCases {
+            #expect(!tab.systemImage.isEmpty)
+        }
+
+        #expect(SharedConfigField.defaultVisibleHistory.unitLabel == "条")
+        #expect(SharedConfigField.foldGroupSize.unitLabel == "条")
+        #expect(SharedConfigField.maxItems.unitLabel == "条")
+        #expect(SharedConfigField.maxAgeDays.unitLabel == "天")
+        #expect(SharedConfigField.maxImageSizeMb.unitLabel == "MB")
+        #expect(SharedConfigField.maxTextSizeMb.unitLabel == "MB")
+    }
+
+    @Test("Privacy tab resolves blocked app info strictly on demand and clears cached icons on disappear")
+    func privacyAppResolutionOnDemand() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        var queriedIdentifiers: [String] = []
+        let stubIcon = NSImage(size: NSSize(width: 18, height: 18))
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            resolveApplication: { identifier in
+                queriedIdentifiers.append(identifier)
+                if identifier == "com.1password.1password" {
+                    return ResolvedApplicationInfo(bundleIdentifier: identifier, displayName: "1Password", icon: stubIcon)
+                }
+                if identifier == "com.example.live" {
+                    return ResolvedApplicationInfo(bundleIdentifier: identifier, displayName: "Live App", icon: stubIcon)
+                }
+                return ResolvedApplicationInfo(bundleIdentifier: identifier, displayName: nil, icon: nil)
+            }
+        )
+
+        // Initializing and calling load() must not resolve icons eagerly before Privacy opens.
+        #expect(model.resolvedBlockedApplications.isEmpty)
+        #expect(queriedIdentifiers.isEmpty)
+        model.load()
+        #expect(model.resolvedBlockedApplications.isEmpty)
+        #expect(queriedIdentifiers.isEmpty)
+
+        // Opening Privacy resolves current blocked identifiers on demand.
+        model.resolveBlockedApplications()
+        #expect(queriedIdentifiers.count == model.blockedBundleIdentifiers.count)
+        #expect(model.resolvedBlockedApplications["com.1password.1password"]?.displayName == "1Password")
+        #expect(model.resolvedBlockedApplications["com.1password.1password"]?.icon === stubIcon)
+        let bitwarden = try #require(model.resolvedBlockedApplications["com.bitwarden.desktop"])
+        #expect(bitwarden.displayName == nil)
+        #expect(bitwarden.icon == nil)
+
+        // Adding while Privacy is active resolves the new entry; removing drops it immediately.
+        #expect(model.addBlockedBundleIdentifier("com.example.live"))
+        #expect(model.resolvedBlockedApplications["com.example.live"]?.displayName == "Live App")
+        model.removeBlockedBundleIdentifier("com.example.live")
+        #expect(model.resolvedBlockedApplications["com.example.live"] == nil)
+
+        // Leaving Privacy clears all cached resolved info/bitmaps; adding afterwards stays lazy.
+        model.clearResolvedBlockedApplications()
+        #expect(model.resolvedBlockedApplications.isEmpty)
+        let countBeforeInactiveAdd = queriedIdentifiers.count
+        #expect(model.addBlockedBundleIdentifier("com.example.inactive"))
+        #expect(queriedIdentifiers.count == countBeforeInactiveAdd)
+        #expect(model.resolvedBlockedApplications.isEmpty)
+    }
 }

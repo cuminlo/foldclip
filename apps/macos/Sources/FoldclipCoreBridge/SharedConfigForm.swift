@@ -30,8 +30,16 @@ public enum SharedConfigField: String, CaseIterable, Hashable, Sendable {
         case .foldGroupSize: "每个折叠组条目数"
         case .maxItems: "历史条目保留上限"
         case .maxAgeDays: "历史条目保留天数"
-        case .maxImageSizeMb: "单张图片体积上限（MiB）"
-        case .maxTextSizeMb: "单条文本体积上限（MiB）"
+        case .maxImageSizeMb: "单张图片体积上限"
+        case .maxTextSizeMb: "单条文本体积上限"
+        }
+    }
+
+    public var unitLabel: String {
+        switch self {
+        case .defaultVisibleHistory, .foldGroupSize, .maxItems: "条"
+        case .maxAgeDays: "天"
+        case .maxImageSizeMb, .maxTextSizeMb: "MB"
         }
     }
 }

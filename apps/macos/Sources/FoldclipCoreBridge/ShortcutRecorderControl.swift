@@ -107,20 +107,28 @@ public struct ShortcutRecorderControl: View {
     }
 
     public var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: FoldclipTheme.Spacing.xs) {
             Button {
                 onRecord()
             } label: {
-                Text(isRecording ? "请按下快捷键…" : (shortcut.map { $0.displayString } ?? "录制快捷键"))
-                    .monospacedDigit()
-                    .frame(minWidth: 120)
+                KeycapBadge(
+                    isRecording ? "请按下快捷键…" : (shortcut?.displayString ?? "录制快捷键"),
+                    isHighlighted: isRecording,
+                    minWidth: 120,
+                    fontSize: 12,
+                    horizontalPadding: 10,
+                    verticalPadding: 4
+                )
+                .contentShape(RoundedRectangle(cornerRadius: FoldclipTheme.Radius.keycap, style: .continuous))
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("recordShortcut")
             if shortcut != nil {
                 Button {
                     onClear()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)

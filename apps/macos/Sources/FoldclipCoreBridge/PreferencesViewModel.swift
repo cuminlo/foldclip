@@ -20,6 +20,29 @@ public enum PreferencesTab: String, CaseIterable, Hashable, Sendable {
         case .sync: "同步与存储"
         }
     }
+
+    public var systemImage: String {
+        switch self {
+        case .general: "gearshape"
+        case .history: "clock"
+        case .shortcuts: "keyboard"
+        case .privacy: "hand.raised"
+        case .sync: "externaldrive"
+        }
+    }
+}
+
+/// On-demand display metadata resolved from the local macOS Workspace for a blocked bundle ID.
+public struct ResolvedApplicationInfo: Equatable {
+    public let bundleIdentifier: String
+    public let displayName: String?
+    public let icon: NSImage?
+
+    public init(bundleIdentifier: String, displayName: String?, icon: NSImage?) {
+        self.bundleIdentifier = bundleIdentifier
+        self.displayName = displayName
+        self.icon = icon
+    }
 }
 
 /// `SMAppService.mainApp` behind a protocol so the view model is testable without a bundle.
@@ -79,6 +102,8 @@ public final class PreferencesViewModel {
     /// Called after every shortcut change so `GlobalHotKeyManager` re-registers right away
     /// instead of waiting for its preference observer.
     @ObservationIgnored private let notifyShortcutsChanged: () -> Void
+    @ObservationIgnored private let resolveApplication: @MainActor (String) -> ResolvedApplicationInfo
+    @ObservationIgnored private var isResolvingBlockedApplications = false
 
     /// Text fields being edited; `appliedConfig` is what `config.toml` last held.
     public var configForm = SharedConfigForm()
@@ -87,6 +112,8 @@ public final class PreferencesViewModel {
     public private(set) var localCacheBytes: Int64 = 0
     public private(set) var launchAtLoginEnabled = false
     public private(set) var accessibilityTrusted = false
+    /// On-demand app display names and 18×18pt icons for the Privacy tab only.
+    public private(set) var resolvedBlockedApplications: [String: ResolvedApplicationInfo] = [:]
     /// Transient feedback for the tab the user just acted on.
     public private(set) var statusMessage: String?
     /// Why the previous Sync Folder switch left data behind, shown until the next switch.
@@ -104,7 +131,8 @@ public final class PreferencesViewModel {
         isAccessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
         copyToPasteboard: ((String) -> Void)? = nil,
-        notifyShortcutsChanged: @escaping () -> Void = {}
+        notifyShortcutsChanged: @escaping () -> Void = {},
+        resolveApplication: @escaping @MainActor (String) -> ResolvedApplicationInfo = PreferencesViewModel.resolveWorkspaceApplication
     ) {
         self.store = store
         self.preferences = preferences
@@ -113,6 +141,7 @@ public final class PreferencesViewModel {
         self.openURL = openURL
         self.copyToPasteboard = copyToPasteboard ?? { NSPasteboard.general.copyString($0) }
         self.notifyShortcutsChanged = notifyShortcutsChanged
+        self.resolveApplication = resolveApplication
     }
 
     // MARK: - Lifecycle
@@ -333,11 +362,56 @@ public final class PreferencesViewModel {
             return false
         }
         preferences.addBlockedBundleIdentifier(trimmed)
+        if isResolvingBlockedApplications {
+            resolvedBlockedApplications[trimmed] = resolveApplication(trimmed)
+        }
         return true
     }
 
     public func removeBlockedBundleIdentifier(_ bundleIdentifier: String) {
         preferences.removeBlockedBundleIdentifier(bundleIdentifier)
+        resolvedBlockedApplications.removeValue(forKey: bundleIdentifier)
+    }
+
+    /// Resolves local app names and 18×18pt icons only while the Privacy tab is open.
+    public func resolveBlockedApplications() {
+        isResolvingBlockedApplications = true
+        let active = Set(blockedBundleIdentifiers)
+        for identifier in Array(resolvedBlockedApplications.keys) where !active.contains(identifier) {
+            resolvedBlockedApplications.removeValue(forKey: identifier)
+        }
+        for identifier in blockedBundleIdentifiers where resolvedBlockedApplications[identifier] == nil {
+            resolvedBlockedApplications[identifier] = resolveApplication(identifier)
+        }
+    }
+
+    /// Releases resolved app info and small icon bitmaps when leaving the Privacy tab.
+    public func clearResolvedBlockedApplications() {
+        isResolvingBlockedApplications = false
+        resolvedBlockedApplications.removeAll()
+    }
+
+    public static func resolveWorkspaceApplication(bundleIdentifier: String) -> ResolvedApplicationInfo {
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            return ResolvedApplicationInfo(bundleIdentifier: bundleIdentifier, displayName: nil, icon: nil)
+        }
+        let bundle = Bundle(url: appURL)
+        let bundleName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+        let displayName = bundleName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName: String? = if let displayName, !displayName.isEmpty {
+            displayName
+        } else {
+            appURL.deletingPathExtension().lastPathComponent
+        }
+
+        let iconSize = NSSize(width: 18, height: 18)
+        let rawIcon = NSWorkspace.shared.icon(forFile: appURL.path)
+        let smallIcon = NSImage(size: iconSize, flipped: false) { rect in
+            rawIcon.draw(in: rect)
+            return true
+        }
+        return ResolvedApplicationInfo(bundleIdentifier: bundleIdentifier, displayName: resolvedName, icon: smallIcon)
     }
 
     /// Blocks the applications at `urls` (as picked from an `NSOpenPanel`); returns the

@@ -74,24 +74,37 @@ public struct KeycapBadge: View {
     private let text: String
     private let isHighlighted: Bool
     private let minWidth: CGFloat?
+    private let fontSize: CGFloat
+    private let horizontalPadding: CGFloat
+    private let verticalPadding: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
-    public init(_ text: String, isHighlighted: Bool = false, minWidth: CGFloat? = nil) {
+    public init(
+        _ text: String,
+        isHighlighted: Bool = false,
+        minWidth: CGFloat? = nil,
+        fontSize: CGFloat = 11,
+        horizontalPadding: CGFloat = 6,
+        verticalPadding: CGFloat = 2
+    ) {
         self.text = text
         self.isHighlighted = isHighlighted
         self.minWidth = minWidth
+        self.fontSize = fontSize
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
     }
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: FoldclipTheme.Radius.keycap, style: .continuous)
         Text(text)
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: fontSize, weight: .medium))
             .monospacedDigit()
             .foregroundStyle(isHighlighted ? Color.accentColor : .secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
             .frame(minWidth: minWidth)
             .background(
                 shape.fill(isHighlighted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.06))

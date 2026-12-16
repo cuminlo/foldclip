@@ -21,39 +21,61 @@ final class PreferencesViewDraft {
     var newBundleIdentifier = ""
 }
 
-/// Five-tab Preferences window backed by `PreferencesViewModel`.
+/// Five-category Settings window backed by `PreferencesViewModel`.
 struct PreferencesView: View {
     @Bindable var model: PreferencesViewModel
     @Bindable var draft: PreferencesViewDraft
 
+    private var sidebarSelection: Binding<PreferencesTab?> {
+        Binding(
+            get: { draft.selectedTab },
+            set: { next in
+                if let next {
+                    draft.selectedTab = next
+                }
+            }
+        )
+    }
+
     var body: some View {
-        TabView(selection: $draft.selectedTab) {
-            GeneralTab(model: model)
-                .tabItem { Label(PreferencesTab.general.title, systemImage: "gearshape") }
-                .tag(PreferencesTab.general)
-            HistoryDisplayTab(model: model)
-                .tabItem { Label(PreferencesTab.history.title, systemImage: "clock") }
-                .tag(PreferencesTab.history)
-            ShortcutsTab(model: model)
-                .tabItem { Label(PreferencesTab.shortcuts.title, systemImage: "keyboard") }
-                .tag(PreferencesTab.shortcuts)
-            PrivacyTab(model: model, draft: draft)
-                .tabItem { Label(PreferencesTab.privacy.title, systemImage: "hand.raised") }
-                .tag(PreferencesTab.privacy)
-            SyncStorageTab(model: model)
-                .tabItem { Label(PreferencesTab.sync.title, systemImage: "externaldrive") }
-                .tag(PreferencesTab.sync)
+        NavigationSplitView {
+            List(PreferencesTab.allCases, id: \.self, selection: sidebarSelection) { tab in
+                Label(tab.title, systemImage: tab.systemImage)
+                    .tag(tab)
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 184, ideal: 192, max: 200)
+        } detail: {
+            detailView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 640, height: 520)
-        .padding(.top, 4)
+        .navigationSplitViewStyle(.balanced)
+        .toolbar(removing: .sidebarToggle)
         .onAppear {
             model.load()
         }
         .onChange(of: draft.selectedTab) { _, _ in
             model.clearShortcutConflict()
+            model.recordingAction = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshAccessibilityStatus()
+        }
+    }
+
+    @ViewBuilder
+    private var detailView: some View {
+        switch draft.selectedTab {
+        case .general:
+            GeneralTab(model: model)
+        case .history:
+            HistoryDisplayTab(model: model)
+        case .shortcuts:
+            ShortcutsTab(model: model)
+        case .privacy:
+            PrivacyTab(model: model, draft: draft)
+        case .sync:
+            SyncStorageTab(model: model)
         }
     }
 }
@@ -71,27 +93,29 @@ private struct GeneralTab: View {
                 .help("通过 macOS 登录项管理（系统设置 › 通用 › 登录项）。")
             }
             Section("同步文件夹") {
-                LabeledContent("位置") {
-                    HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: FoldclipTheme.Spacing.sm) {
+                    HStack(spacing: FoldclipTheme.Spacing.sm) {
                         Text(model.syncFolderPath ?? "不可用")
+                            .font(.system(.callout, design: .monospaced))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
-                            .frame(maxWidth: 320, alignment: .trailing)
-                        Button("选择…") { chooseSyncFolder() }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Button("在 Finder 中显示") { model.revealSyncFolderInFinder() }
+                            .disabled(model.store.syncFolderURL == nil)
+                    }
+                    HStack(spacing: FoldclipTheme.Spacing.sm) {
+                        Button("选择目录…") { chooseSyncFolder() }
+                        Button("立即对账") { perform(model) { try model.reconcileNow() } }
+                            .help("当其他设备修改了同步文件夹内容后，重新扫描并更新本机缓存。")
+                        if model.preferences.preferences.customSyncFolderPath != nil {
+                            Button("恢复默认") { model.useDefaultSyncFolder() }
+                        }
                     }
                 }
                 Text("剪贴条目与片段均以普通文件存放在此目录中，可配合任意文件同步工具跨设备同步。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HStack {
-                    Button("立即对账") { perform(model) { try model.reconcileNow() } }
-                        .help("当其他设备修改了同步文件夹内容后，重新扫描并更新本机缓存。")
-                    if model.preferences.preferences.customSyncFolderPath != nil {
-                        Button("恢复默认位置") { model.useDefaultSyncFolder() }
-                    }
-                }
                 if let notice = model.syncFolderNotice {
                     Label(notice, systemImage: "info.circle")
                         .font(.callout)
@@ -150,74 +174,97 @@ private struct HistoryDisplayTab: View {
     @Bindable var model: PreferencesViewModel
 
     var body: some View {
-        Form {
-            Section("悬浮面板") {
-                numberField(.defaultVisibleHistory, help: "直接展开显示的历史条目数量，超出部分归入折叠组。")
-                numberField(.foldGroupSize, help: "每个折叠组包含的历史条目数量。")
-            }
-            Section {
-                numberField(.maxItems, help: "同步文件夹中最多保留的历史条目数，0 表示不限制。")
-                numberField(.maxAgeDays, help: "自动清理超过指定天数的历史条目，0 表示不限制。")
-                numberField(.maxImageSizeMb, help: "超过此体积的图片将跳过录制。")
-                numberField(.maxTextSizeMb, help: "超过此体积的文本将跳过录制。")
-            } header: {
-                Text("历史保留策略")
-            } footer: {
-                Text("以上限制写入同步文件夹中的 config.toml，所有共享该目录的设备均会生效。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if !model.configWarnings.isEmpty {
-                Section("配置警告") {
-                    ForEach(model.configWarnings, id: \.self) { warning in
-                        Label("\(warning.field): \(warning.message)", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            Form {
+                Section("悬浮面板") {
+                    numberField(.defaultVisibleHistory, help: "直接展开显示的历史条目数量，超出部分归入折叠组。")
+                    numberField(.foldGroupSize, help: "每个折叠组包含的历史条目数量。")
+                }
+                Section {
+                    numberField(.maxItems, help: "同步文件夹中最多保留的历史条目数，0 表示不限制。")
+                    numberField(.maxAgeDays, help: "自动清理超过指定天数的历史条目，0 表示不限制。")
+                    numberField(.maxImageSizeMb, help: "超过此体积的图片将跳过录制。")
+                    numberField(.maxTextSizeMb, help: "超过此体积的文本将跳过录制。")
+                } header: {
+                    Text("历史保留策略")
+                } footer: {
+                    Text("以上限制写入同步文件夹中的 config.toml，所有共享该目录的设备均会生效。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if !model.configWarnings.isEmpty {
+                    Section("配置警告") {
+                        ForEach(model.configWarnings, id: \.self) { warning in
+                            Label("\(warning.field): \(warning.message)", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
-            }
-            Section("外观") {
-                Picker("主题", selection: Binding(
-                    get: { model.preferences.preferences.theme },
-                    set: { model.setTheme($0) }
-                )) {
-                    Text("跟随系统").tag(Theme.system)
-                    Text("浅色").tag(Theme.light)
-                    Text("深色").tag(Theme.dark)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 280)
-            }
-            Section("搜索与提示") {
-                Toggle("在历史面板搜索时同时匹配片段", isOn: model.preferences.preferenceBinding(\.includeSnippetsInHistorySearch))
-                Toggle("搜索框为空时允许直接按数字键选择", isOn: model.preferences.preferenceBinding(\.plainNumberKeySelectionEnabled))
-                Toggle("显示底部快捷键提示栏", isOn: model.preferences.preferenceBinding(\.showShortcutHints))
-            }
-            Section {
-                HStack {
-                    if model.isConfigDirty {
-                        Button("应用") { perform(model) { try model.applySharedConfig() } }
-                        Button("还原") { model.revertSharedConfig() }
+                Section("外观") {
+                    Picker("主题", selection: Binding(
+                        get: { model.preferences.preferences.theme },
+                        set: { model.setTheme($0) }
+                    )) {
+                        Text("跟随系统").tag(Theme.system)
+                        Text("浅色").tag(Theme.light)
+                        Text("深色").tag(Theme.dark)
                     }
-                    Spacer()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 280)
                 }
-            } footer: {
+                Section("搜索与提示") {
+                    Toggle("在历史面板搜索时同时匹配片段", isOn: model.preferences.preferenceBinding(\.includeSnippetsInHistorySearch))
+                    Toggle("搜索框为空时允许直接按数字键选择", isOn: model.preferences.preferenceBinding(\.plainNumberKeySelectionEnabled))
+                    Toggle("显示底部快捷键提示栏", isOn: model.preferences.preferenceBinding(\.showShortcutHints))
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack(spacing: FoldclipTheme.Spacing.sm) {
                 ErrorFooter(model: model)
+                if model.lastError == nil, model.statusMessage == nil, model.isConfigDirty {
+                    Text("有未保存的共享配置更改")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("还原") { model.revertSharedConfig() }
+                    .disabled(!model.isConfigDirty)
+                Button("应用") { perform(model) { try model.applySharedConfig() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.isConfigDirty || !model.configForm.isValid)
             }
+            .padding(.horizontal, FoldclipTheme.Spacing.lg)
+            .padding(.vertical, FoldclipTheme.Spacing.md)
         }
-        .formStyle(.grouped)
     }
 
     private func numberField(_ field: SharedConfigField, help: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            TextField(
-                field.title,
-                text: Binding(
-                    get: { model.configForm[field] },
-                    set: { model.updateField(field, $0) }
-                )
-            )
-            .onSubmit { perform(model) { try model.applySharedConfig() } }
-            .help(help)
+        VStack(alignment: .leading, spacing: FoldclipTheme.Spacing.xs) {
+            LabeledContent(field.title) {
+                HStack(spacing: FoldclipTheme.Spacing.xs) {
+                    TextField(
+                        "",
+                        text: Binding(
+                            get: { model.configForm[field] },
+                            set: { model.updateField(field, $0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 84)
+                    .onSubmit { perform(model) { try model.applySharedConfig() } }
+                    .help(help)
+                    Text(field.unitLabel)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, alignment: .leading)
+                }
+            }
             if let reason = model.issue(for: field) {
                 Text(SharedConfigFormError(field: field, reason: reason).errorDescription ?? "")
                     .font(.caption)
@@ -286,14 +333,41 @@ private struct PrivacyTab: View {
             }
             Section("排除以下应用") {
                 ForEach(model.blockedBundleIdentifiers, id: \.self) { identifier in
-                    HStack {
-                        Image(systemName: "app.dashed")
-                        Text(identifier)
+                    let info = model.resolvedBlockedApplications[identifier]
+                    HStack(spacing: FoldclipTheme.Spacing.sm) {
+                        Group {
+                            if let icon = info?.icon {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .frame(width: 18, height: 18)
+                            } else {
+                                Image(systemName: "app.dashed")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18, height: 18)
+                            }
+                        }
+                        if let displayName = info?.displayName {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(displayName)
+                                    .lineLimit(1)
+                                Text(identifier)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .textSelection(.enabled)
+                            }
+                        } else {
+                            Text(identifier)
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+                        }
                         Spacer()
                         Button("移除") { model.removeBlockedBundleIdentifier(identifier) }
                     }
                 }
-                HStack {
+                HStack(spacing: FoldclipTheme.Spacing.sm) {
                     Button("添加应用…") { pickApplication() }
                     TextField("Bundle ID（如 com.example.app）", text: $draft.newBundleIdentifier)
                         .onSubmit(addManualIdentifier)
@@ -304,6 +378,12 @@ private struct PrivacyTab: View {
             ErrorFooter(model: model)
         }
         .formStyle(.grouped)
+        .onAppear {
+            model.resolveBlockedApplications()
+        }
+        .onDisappear {
+            model.clearResolvedBlockedApplications()
+        }
     }
 
     private func addManualIdentifier() {
@@ -335,28 +415,44 @@ private struct SyncStorageTab: View {
             Section("同步文件夹") {
                 LabeledContent("位置") {
                     Text(model.syncFolderPath ?? "不可用")
+                        .font(.system(.callout, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                 }
                 LabeledContent("磁盘占用") {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(model.stats?.totalBytes ?? 0), countStyle: .file))
+                        .monospacedDigit()
                 }
-                LabeledContent("历史条目") { Text("\(model.stats?.historyCount ?? 0)") }
-                LabeledContent("置顶条目") { Text("\(model.stats?.pinnedCount ?? 0)") }
-                LabeledContent("片段分组") { Text("\(model.stats?.snippetGroupCount ?? 0)") }
-                LabeledContent("片段") { Text("\(model.stats?.snippetCount ?? 0)") }
+                LabeledContent("历史条目") {
+                    Text("\(model.stats?.historyCount ?? 0)")
+                        .monospacedDigit()
+                }
+                LabeledContent("置顶条目") {
+                    Text("\(model.stats?.pinnedCount ?? 0)")
+                        .monospacedDigit()
+                }
+                LabeledContent("片段分组") {
+                    Text("\(model.stats?.snippetGroupCount ?? 0)")
+                        .monospacedDigit()
+                }
+                LabeledContent("片段") {
+                    Text("\(model.stats?.snippetCount ?? 0)")
+                        .monospacedDigit()
+                }
                 Button("立即对账") { perform(model) { try model.reconcileNow() } }
             }
             Section("本机缓存") {
                 LabeledContent("位置") {
                     Text(model.cacheDirectoryPath)
+                        .font(.system(.callout, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                 }
                 LabeledContent("占用空间") {
                     Text(ByteCountFormatter.string(fromByteCount: model.localCacheBytes, countStyle: .file))
+                        .monospacedDigit()
                 }
                 Button("重建本机缓存") { perform(model) { try model.rebuildLocalCache() } }
                     .help("根据同步文件夹重新建立搜索索引，缩略图会在后台重新生成。")
@@ -365,7 +461,7 @@ private struct SyncStorageTab: View {
                 Text("复制推荐的忽略规则，避免同步工具同步 Foldclip 的临时文件与冲突副本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HStack {
+                HStack(spacing: FoldclipTheme.Spacing.sm) {
                     Button("复制 .gitignore") { model.copyGitignoreTemplate() }
                     Button("复制 .stignore") { model.copyStignoreTemplate() }
                 }

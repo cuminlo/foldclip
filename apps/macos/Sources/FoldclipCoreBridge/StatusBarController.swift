@@ -148,20 +148,38 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         let paused = preferences?.preferences.recordingPaused ?? false
         let conflicts = store?.snippetConflicts ?? []
 
-        menu.addItem(item(actions.openHistory, "打开剪贴板历史", hotkeys?.openHistory))
-        menu.addItem(item(actions.openSnippets, "打开片段列表", hotkeys?.openSnippets))
+        menu.addItem(item(actions.openHistory, "打开剪贴板历史", hotkeys?.openHistory, systemImage: "clock"))
+        menu.addItem(item(actions.openSnippets, "打开片段列表", hotkeys?.openSnippets, systemImage: "doc.text"))
         menu.addItem(.separator())
-        menu.addItem(item(actions.toggleRecording, paused ? "恢复录制" : "暂停录制", hotkeys?.toggleRecording))
-        menu.addItem(item(actions.clearHistory, "清空历史…", hotkeys?.clearHistory))
+        menu.addItem(item(
+            actions.toggleRecording,
+            paused ? "恢复录制" : "暂停录制",
+            hotkeys?.toggleRecording,
+            systemImage: paused ? "play.circle" : "pause.circle"
+        ))
+        menu.addItem(item(actions.clearHistory, "清空历史…", hotkeys?.clearHistory, systemImage: "trash"))
         if !conflicts.isEmpty {
             menu.addItem(.separator())
-            menu.addItem(item(actions.openSnippetManager, "同步冲突（\(conflicts.count)）…", nil))
-            menu.addItem(item(actions.dismissConflicts, "忽略冲突提示", nil))
+            menu.addItem(item(
+                actions.openSnippetManager,
+                "同步冲突（\(conflicts.count)）…",
+                nil,
+                systemImage: "exclamationmark.triangle"
+            ))
+            menu.addItem(item(actions.dismissConflicts, "忽略冲突提示", nil, systemImage: "checkmark.circle"))
         }
         menu.addItem(.separator())
-        menu.addItem(item(actions.openSnippetManager, "管理片段…", nil))
-        menu.addItem(item(actions.reconcile, "立即对账", nil))
-        menu.addItem(item(actions.openPreferences, "偏好设置…", nil, keyEquivalent: ",", modifierMask: .command))
+        menu.addItem(item(actions.openSnippetManager, "管理片段…", nil, systemImage: "folder"))
+        menu.addItem(item(actions.reconcile, "立即对账", nil, systemImage: "arrow.triangle.2.circlepath"))
+        menu.addItem(.separator())
+        menu.addItem(item(
+            actions.openPreferences,
+            "设置…",
+            nil,
+            keyEquivalent: ",",
+            modifierMask: .command,
+            systemImage: "gearshape"
+        ))
         menu.addItem(.separator())
         menu.addItem(item(actions.quit, "退出 Foldclip", nil, keyEquivalent: "q", modifierMask: .command))
     }
@@ -171,7 +189,8 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         _ title: String,
         _ shortcut: HotkeyShortcut?,
         keyEquivalent: String = "",
-        modifierMask: NSEvent.ModifierFlags = []
+        modifierMask: NSEvent.ModifierFlags = [],
+        systemImage: String? = nil
     ) -> NSMenuItem {
         let menuItem = NSMenuItem(
             title: title,
@@ -179,6 +198,10 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             keyEquivalent: shortcut?.keyEquivalent ?? keyEquivalent
         )
         menuItem.keyEquivalentModifierMask = shortcut.map { $0.keyEquivalentModifierMask } ?? modifierMask
+        if let systemImage, let symbol = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
+            symbol.isTemplate = true
+            menuItem.image = symbol
+        }
         menuItem.target = self
         menuItem.tag = handlers.count
         handlers.append(action)

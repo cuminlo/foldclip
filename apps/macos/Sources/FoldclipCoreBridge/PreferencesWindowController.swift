@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Owns the single Preferences window (five tabs, `PreferencesView`). Re-shown on every
-/// "Preferences…" activation instead of being recreated, so unsaved forms survive.
+/// Owns the single Settings window (five sidebar categories, `PreferencesView`). Re-shown on every
+/// "设置…" activation instead of being recreated, so unsaved forms survive.
 @MainActor
 public final class PreferencesWindowController: NSWindowController {
     public let model: PreferencesViewModel
@@ -19,9 +19,12 @@ public final class PreferencesWindowController: NSWindowController {
             notifyShortcutsChanged: notifyShortcutsChanged
         )
         let window = NSWindow(contentViewController: NSHostingController(rootView: PreferencesView(model: model, draft: draft)))
-        window.title = "Foldclip 偏好设置"
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.title = "Foldclip 设置"
+        window.toolbarStyle = .unified
+        window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 680, height: 480)
+        window.setContentSize(NSSize(width: 720, height: 540))
         window.center()
         super.init(window: window)
     }
