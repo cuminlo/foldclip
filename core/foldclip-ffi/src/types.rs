@@ -17,19 +17,22 @@ pub(crate) fn widen(value: u32) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
-/// Whether a clip is text or an image.
+/// Whether a clip is text, an image, or a local-only file reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum ClipKind {
     /// UTF-8 text stored as `history/**/*.txt` or `pinned/*.txt`.
     Text,
     /// PNG / JPEG / WebP / GIF bytes.
     Image,
+    /// Local-only file reference stored exclusively in `Local Cache`.
+    File,
 }
 impl std::fmt::Display for ClipKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Text => "text",
             Self::Image => "image",
+            Self::File => "file",
         })
     }
 }
@@ -39,6 +42,7 @@ impl From<fc::ClipKind> for ClipKind {
         match kind {
             fc::ClipKind::Text => Self::Text,
             fc::ClipKind::Image => Self::Image,
+            fc::ClipKind::File => Self::File,
         }
     }
 }
@@ -101,6 +105,10 @@ pub struct ClipSummary {
     pub image_height: Option<u32>,
     /// Absolute path of the cached thumbnail for image clips.
     pub thumbnail_path: Option<String>,
+    /// Number of referenced local paths when `kind == ClipKind::File`.
+    pub file_count: Option<u32>,
+    /// First referenced local file path when `kind == ClipKind::File`.
+    pub first_file_path: Option<String>,
 }
 
 impl ClipSummary {
@@ -123,6 +131,8 @@ impl ClipSummary {
             image_width: summary.image_width,
             image_height: summary.image_height,
             thumbnail_path,
+            file_count: summary.file_count,
+            first_file_path: summary.first_file_path,
         }
     }
 }

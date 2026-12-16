@@ -27,6 +27,11 @@ pub fn pin_clip(
     config: &SyncConfig,
     relative_path: &Path,
 ) -> Result<MovedClip, FoldclipError> {
+    if crate::local_cache::is_local_file_clip_path(&relative_path.to_string_lossy()) {
+        return Err(FoldclipError::InvalidInput(
+            "local-only file clips cannot be pinned".to_owned(),
+        ));
+    }
     move_clip_between_zones(
         folder,
         config,
@@ -51,6 +56,11 @@ pub fn unpin_clip(
     config: &SyncConfig,
     relative_path: &Path,
 ) -> Result<MovedClip, FoldclipError> {
+    if crate::local_cache::is_local_file_clip_path(&relative_path.to_string_lossy()) {
+        return Err(FoldclipError::InvalidInput(
+            "local-only file clips cannot be unpinned".to_owned(),
+        ));
+    }
     move_clip_between_zones(
         folder,
         config,

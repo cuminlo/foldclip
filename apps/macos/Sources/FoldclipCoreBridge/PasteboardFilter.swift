@@ -37,6 +37,19 @@ public protocol PasteboardSnapshot {
     var typeIdentifiers: [String] { get }
     func string(forTypeIdentifier identifier: String) -> String?
     func data(forTypeIdentifier identifier: String) -> Data?
+    /// All `public.file-url` strings on the pasteboard in item order.
+    func fileURLStrings() -> [String]
+}
+
+public extension PasteboardSnapshot {
+    func fileURLStrings() -> [String] {
+        guard typeIdentifiers.contains(PasteboardTypeIdentifier.fileURL),
+              let value = string(forTypeIdentifier: PasteboardTypeIdentifier.fileURL)
+        else {
+            return []
+        }
+        return [value]
+    }
 }
 
 /// Live view of an `NSPasteboard` pinned to the change count observed at creation.
@@ -57,6 +70,19 @@ public final class SystemPasteboardSnapshot: PasteboardSnapshot {
 
     public func data(forTypeIdentifier identifier: String) -> Data? {
         pasteboard.data(forType: NSPasteboard.PasteboardType(identifier))
+    }
+
+    public func fileURLStrings() -> [String] {
+        let fileURLType = NSPasteboard.PasteboardType(PasteboardTypeIdentifier.fileURL)
+        let fromItems = (pasteboard.pasteboardItems ?? [])
+            .compactMap { $0.string(forType: fileURLType) }
+        if !fromItems.isEmpty {
+            return fromItems
+        }
+        if let single = pasteboard.string(forType: fileURLType) {
+            return [single]
+        }
+        return []
     }
 }
 
@@ -128,10 +154,12 @@ public enum PasteboardCapture: Equatable {
     case text(String, SidecarOption)
     /// PNG bytes.
     case image(Data, SidecarOption)
+    /// Ordered local file paths (local-only File Clip).
+    case files([String], SidecarOption)
 
     public var sidecar: SidecarOption {
         switch self {
-        case .text(_, let sidecar), .image(_, let sidecar):
+        case .text(_, let sidecar), .image(_, let sidecar), .files(_, let sidecar):
             return sidecar
         }
     }
@@ -252,10 +280,15 @@ public struct PasteboardFilter: Sendable {
         }
         let plainText = snapshot.string(forTypeIdentifier: PasteboardTypeIdentifier.plainText)
         let text = plainText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if types.contains(PasteboardTypeIdentifier.fileURL),
-           isFileReference(plainText: plainText, fileURLString: snapshot.string(forTypeIdentifier: PasteboardTypeIdentifier.fileURL))
-        {
-            return .ignored(.fileReference)
+        if types.contains(PasteboardTypeIdentifier.fileURL) {
+            let rawFileURLStrings = snapshot.fileURLStrings()
+            let filePaths = resolveLocalFilePaths(from: rawFileURLStrings)
+            if !hasIndependentPlainText(plainText, fileURLStrings: rawFileURLStrings, resolvedPaths: filePaths) {
+                if !filePaths.isEmpty {
+                    return .captured(.files(filePaths, sidecar(for: context)))
+                }
+                return .ignored(.fileReference)
+            }
         }
         // An image without independent plain text (a screenshot, or an image copied from an
         // image editor) is recorded as PNG; otherwise plain text wins and rich text degrades.
@@ -268,21 +301,76 @@ public struct PasteboardFilter: Sendable {
         return .captured(.text(plainText, sidecar(for: context)))
     }
 
-    private func isFileReference(plainText: String?, fileURLString: String?) -> Bool {
+    private func resolveLocalFilePaths(from rawFileURLStrings: [String]) -> [String] {
+        var resolved: [String] = []
+        var seen = Set<String>()
+        for raw in rawFileURLStrings {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let url = URL(string: trimmed),
+                  url.isFileURL
+            else {
+                continue
+            }
+            // Finder places `file:///.file/id=...` file reference URLs on the pasteboard; convert
+            // to a standard filesystem path when resolvable, falling back to `url.path`.
+            let pathURL = (url as NSURL).filePathURL ?? url
+            let standardized = pathURL.standardizedFileURL.path
+            guard !standardized.isEmpty, seen.insert(standardized).inserted else {
+                continue
+            }
+            resolved.append(standardized)
+        }
+        return resolved
+    }
+
+    private func hasIndependentPlainText(
+        _ plainText: String?,
+        fileURLStrings: [String],
+        resolvedPaths: [String]
+    ) -> Bool {
         guard let plainText else {
-            return true
-        }
-        let trimmed = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed.hasPrefix("file://") {
-            return true
-        }
-        guard let fileURLString else {
             return false
         }
-        let path = URL(string: fileURLString)?.path
-        return [fileURLString, path, path.map { ($0 as NSString).lastPathComponent }]
-            .compactMap { $0 }
-            .contains(trimmed)
+        let trimmed = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return false
+        }
+        if trimmed.hasPrefix("file://") && fileURLStrings.count <= 1 {
+            return false
+        }
+        var allowedTokens = Set<String>()
+        for raw in fileURLStrings {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                allowedTokens.insert(clean)
+            }
+            if let url = URL(string: clean), url.isFileURL {
+                let rawPath = url.path
+                if !rawPath.isEmpty {
+                    allowedTokens.insert(rawPath)
+                    allowedTokens.insert((rawPath as NSString).lastPathComponent)
+                }
+            }
+        }
+        for path in resolvedPaths {
+            allowedTokens.insert(path)
+            allowedTokens.insert((path as NSString).lastPathComponent)
+        }
+        if allowedTokens.contains(trimmed) {
+            return false
+        }
+        let lines = trimmed
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else {
+            return false
+        }
+        let allLinesAreFileTokens = lines.allSatisfy { line in
+            allowedTokens.contains(line) || line.hasPrefix("file://")
+        }
+        return !allLinesAreFileTokens
     }
 
     private func pngData(in snapshot: PasteboardSnapshot, types: Set<String>) -> Data? {

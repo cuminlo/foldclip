@@ -128,6 +128,7 @@ impl LocalCache {
         let tx = self.conn.transaction().map_err(sqlite_err)?;
         tx.execute_batch(
             "
+            DROP TABLE IF EXISTS clip_file_paths;
             DROP TABLE IF EXISTS clips_fts;
             DROP TABLE IF EXISTS snippets_fts;
             DROP TABLE IF EXISTS clips;
@@ -158,7 +159,18 @@ impl LocalCache {
                 device TEXT,
                 image_width INTEGER,
                 image_height INTEGER,
-                indexed_text TEXT NOT NULL
+                indexed_text TEXT NOT NULL,
+                is_local_only INTEGER NOT NULL DEFAULT 0,
+                file_count INTEGER,
+                first_file_path TEXT
+            );
+
+            CREATE TABLE clip_file_paths (
+                clip_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                PRIMARY KEY (clip_id, position),
+                FOREIGN KEY (clip_id) REFERENCES clips(id) ON DELETE CASCADE
             );
 
             CREATE INDEX idx_clips_zone_created

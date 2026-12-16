@@ -10,6 +10,8 @@ pub enum ClipKind {
     Text,
     /// Binary image clip (PNG, JPEG, WebP, or GIF).
     Image,
+    /// Local-only file reference clip (`Local Cache` only, never synced).
+    File,
 }
 
 /// Storage zone inside the `Sync Folder`.
@@ -55,6 +57,12 @@ pub struct ClipSummary {
     /// (`thumbnails/<hash>.webp`), present only for image clips. The file may not exist until
     /// the background thumbnail queue finishes.
     pub thumbnail_path: Option<String>,
+    /// Number of referenced local paths when `kind == ClipKind::File`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_count: Option<u32>,
+    /// First referenced local file path when `kind == ClipKind::File`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_file_path: Option<String>,
 }
 
 /// Optional `*.meta.toml` sidecar metadata paired with a `Clip`.

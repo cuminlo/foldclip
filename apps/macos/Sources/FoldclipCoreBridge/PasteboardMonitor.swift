@@ -18,6 +18,15 @@ public protocol PasteboardWriting: AnyObject {
     func write(text: String, markingInternal: Bool) -> Int
     @discardableResult
     func write(pngData: Data, markingInternal: Bool) -> Int
+    @discardableResult
+    func write(fileURLs: [URL], fallbackPlainText: String, markingInternal: Bool) -> Int
+}
+
+public extension PasteboardWriting {
+    @discardableResult
+    func write(fileURLs: [URL], fallbackPlainText: String, markingInternal: Bool) -> Int {
+        write(text: fallbackPlainText, markingInternal: markingInternal)
+    }
 }
 
 /// Production adapter over `NSPasteboard.general`.
@@ -47,6 +56,33 @@ public final class SystemPasteboard: PasteboardSnapshotProviding, PasteboardWrit
             pasteboard.setData(Self.markerData, forType: Self.internalType)
         }
         pasteboard.setData(pngData, forType: .png)
+        return pasteboard.changeCount
+    }
+
+    public func write(fileURLs: [URL], fallbackPlainText: String, markingInternal: Bool) -> Int {
+        pasteboard.clearContents()
+        var items: [NSPasteboardItem] = []
+        for (index, url) in fileURLs.enumerated() {
+            let item = NSPasteboardItem()
+            item.setString(url.absoluteString, forType: .fileURL)
+            if index == 0 {
+                if markingInternal {
+                    item.setData(Self.markerData, forType: Self.internalType)
+                }
+                if !fallbackPlainText.isEmpty {
+                    item.setString(fallbackPlainText, forType: .string)
+                }
+            }
+            items.append(item)
+        }
+        if items.isEmpty {
+            if markingInternal {
+                pasteboard.setData(Self.markerData, forType: Self.internalType)
+            }
+            pasteboard.setString(fallbackPlainText, forType: .string)
+        } else {
+            pasteboard.writeObjects(items)
+        }
         return pasteboard.changeCount
     }
 

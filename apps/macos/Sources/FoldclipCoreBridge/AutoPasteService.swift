@@ -7,18 +7,27 @@ import Foundation
 /// A clip the user selected for pasting.
 public struct AutoPasteRequest: Equatable, Sendable {
     public var text: String
-    /// Relative path of the clip inside the Sync Folder; `nil` for Snippets.
+    /// Relative path of the clip inside the Sync Folder (or local File Clip key); `nil` for Snippets.
     public var sourceRelativePath: String?
-    /// `true` for clips that live under `history/`, `false` for pinned clips and Snippets.
+    /// `true` for clips that live under `history/` (including local File Clips), `false` for pinned clips and Snippets.
     public var isHistoryClip: Bool
     /// Encoded image for Image Clips; written instead of `text` when present.
     public var imagePNGData: Data?
+    /// Ordered local file paths for File Clips.
+    public var filePaths: [String]?
 
-    public init(text: String, sourceRelativePath: String?, isHistoryClip: Bool, imagePNGData: Data? = nil) {
+    public init(
+        text: String,
+        sourceRelativePath: String?,
+        isHistoryClip: Bool,
+        imagePNGData: Data? = nil,
+        filePaths: [String]? = nil
+    ) {
         self.text = text
         self.sourceRelativePath = sourceRelativePath
         self.isHistoryClip = isHistoryClip
         self.imagePNGData = imagePNGData
+        self.filePaths = filePaths
     }
 }
 
@@ -27,6 +36,8 @@ public enum AutoPasteDelivery: Equatable, Sendable {
     case clipboardOnly
     /// The clipboard holds the clip and ⌘V was scheduled for the previous frontmost app.
     case clipboardAndPaste
+    /// Paste was blocked before touching the clipboard (e.g. referenced file(s) missing).
+    case blocked
 }
 
 /// Lightweight hint for the UI ("paste sent", "enable Accessibility to auto-paste", …).
@@ -35,6 +46,7 @@ public enum AutoPasteNotice: Equatable, Sendable {
     case autoPasteDisabled
     case noFrontmostApplication
     case pasteDispatchFailed
+    case missingFiles(count: Int)
 }
 
 public struct AutoPasteOutcome: Equatable, Sendable {
@@ -151,6 +163,7 @@ public final class AutoPasteService: AutoPasteControlling {
     public let focusRestorer: FrontmostApplicationRestoring
     public let dispatcher: PasteKeystrokeDispatching
     public let isAccessibilityTrusted: @MainActor () -> Bool
+    public let fileExists: @MainActor (String) -> Bool
     public let scheduler: MainActorScheduler
     public let dispatchDelay: Duration
     /// Called on the main actor when the delayed ⌘V could not be posted.
@@ -169,6 +182,7 @@ public final class AutoPasteService: AutoPasteControlling {
         dispatcher: PasteKeystrokeDispatching,
         store: FoldclipStore?,
         isAccessibilityTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
+        fileExists: @escaping @MainActor (String) -> Bool = AutoPasteService.defaultFileExists,
         scheduler: @escaping MainActorScheduler = MainActorSchedulers.deferred,
         dispatchDelay: Duration = AutoPasteService.defaultDispatchDelay
     ) {
@@ -179,13 +193,33 @@ public final class AutoPasteService: AutoPasteControlling {
         self.dispatcher = dispatcher
         self.store = store
         self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.fileExists = fileExists
         self.scheduler = scheduler
         self.dispatchDelay = dispatchDelay
     }
 
+    public nonisolated static func defaultFileExists(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: path)
+    }
+
     @discardableResult
     public func autoPaste(_ request: AutoPasteRequest) -> AutoPasteOutcome {
-        let changeCount = writeAndRegister(request)
+        if let filePaths = request.filePaths, !filePaths.isEmpty {
+            let missingCount = filePaths.reduce(into: 0) { count, path in
+                if !fileExists(path) {
+                    count += 1
+                }
+            }
+            if missingCount > 0 {
+                return finish(
+                    delivery: .blocked,
+                    notice: .missingFiles(count: missingCount),
+                    promoted: nil,
+                    changeCount: 0
+                )
+            }
+        }
+        let changeCount = writeAndRegister(request, asPlainTextPaths: false)
         let promoted = promoteIfNeeded(request)
         guard preferences.preferences.autoPasteEnabled else {
             return finish(delivery: .clipboardOnly, notice: .autoPasteDisabled, promoted: promoted, changeCount: changeCount)
@@ -206,14 +240,26 @@ public final class AutoPasteService: AutoPasteControlling {
 
     @discardableResult
     public func fillClipboardOnly(_ request: AutoPasteRequest) -> AutoPasteOutcome {
-        let changeCount = writeAndRegister(request)
+        let changeCount = writeAndRegister(request, asPlainTextPaths: true)
         let promoted = promoteIfNeeded(request)
         return finish(delivery: .clipboardOnly, notice: nil, promoted: promoted, changeCount: changeCount)
     }
 
-    private func writeAndRegister(_ request: AutoPasteRequest) -> Int {
+    private func writeAndRegister(_ request: AutoPasteRequest, asPlainTextPaths: Bool) -> Int {
         let changeCount: Int
-        if let pngData = request.imagePNGData {
+        if let filePaths = request.filePaths, !filePaths.isEmpty {
+            let fallbackText = filePaths.joined(separator: "\n")
+            if asPlainTextPaths {
+                changeCount = clipboard.write(text: fallbackText, markingInternal: true)
+            } else {
+                let urls = filePaths.map { URL(fileURLWithPath: $0) }
+                changeCount = clipboard.write(
+                    fileURLs: urls,
+                    fallbackPlainText: fallbackText,
+                    markingInternal: true
+                )
+            }
+        } else if let pngData = request.imagePNGData {
             changeCount = clipboard.write(pngData: pngData, markingInternal: true)
         } else {
             changeCount = clipboard.write(text: request.text, markingInternal: true)

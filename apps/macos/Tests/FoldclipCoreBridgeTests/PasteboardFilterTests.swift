@@ -35,8 +35,20 @@ struct PasteboardFilterTests {
         )
     }
 
-    private func snapshot(types: [String], strings: [String: String] = [:], payloads: [String: Data] = [:], changeCount: Int = 7) -> StubPasteboardSnapshot {
-        StubPasteboardSnapshot(changeCount: changeCount, typeIdentifiers: types, strings: strings, payloads: payloads)
+    private func snapshot(
+        types: [String],
+        strings: [String: String] = [:],
+        payloads: [String: Data] = [:],
+        fileURLs: [String]? = nil,
+        changeCount: Int = 7
+    ) -> StubPasteboardSnapshot {
+        StubPasteboardSnapshot(
+            changeCount: changeCount,
+            typeIdentifiers: types,
+            strings: strings,
+            payloads: payloads,
+            fileURLs: fileURLs
+        )
     }
 
     // MARK: Order of interception
@@ -105,18 +117,41 @@ struct PasteboardFilterTests {
 
     // MARK: Step 4: file references vs. text vs. images
 
-    @Test("Step 4: pure file references are skipped")
-    func pureFileReferenceIsSkipped() {
+    @Test("Step 4: valid local file URLs capture as File Clip while invalid references are skipped")
+    func fileReferencesCaptureOrSkip() {
         let url = URL(fileURLWithPath: "/Users/me/report.pdf")
-        let cases: [StubPasteboardSnapshot] = [
-            snapshot(types: [fileURL], strings: [fileURL: url.path]),
-            snapshot(types: [fileURL, plainText], strings: [fileURL: url.path, plainText: url.absoluteString]),
-            snapshot(types: [fileURL, plainText], strings: [fileURL: url.path, plainText: url.path]),
-            snapshot(types: [fileURL, plainText], strings: [fileURL: url.path, plainText: "report.pdf"]),
+        let validCases: [StubPasteboardSnapshot] = [
+            snapshot(types: [fileURL], strings: [fileURL: url.absoluteString]),
+            snapshot(types: [fileURL, plainText], strings: [fileURL: url.absoluteString, plainText: url.absoluteString]),
+            snapshot(types: [fileURL, plainText], strings: [fileURL: url.absoluteString, plainText: url.path]),
+            snapshot(types: [fileURL, plainText], strings: [fileURL: url.absoluteString, plainText: "report.pdf"]),
         ]
-        for snapshot in cases {
-            #expect(filter.decide(snapshot, context: context()) == .ignored(.fileReference))
+        for caseSnapshot in validCases {
+            #expect(filter.decide(caseSnapshot, context: context()) == .captured(.files([url.path], .disabled)))
         }
+
+        // Invalid / non-file-URL values still fall through as ignored file references.
+        let invalidSnapshot = snapshot(types: [fileURL], strings: [fileURL: "not-a-file-url"])
+        #expect(filter.decide(invalidSnapshot, context: context()) == .ignored(.fileReference))
+    }
+
+    @Test("Step 4: multi-file selection preserves order and Finder image file captures as File Clip")
+    func multiFileAndFinderImageCaptureAsFiles() {
+        let first = URL(fileURLWithPath: "/Users/me/photo.png")
+        let second = URL(fileURLWithPath: "/Users/me/Folder")
+        let multiSnapshot = snapshot(
+            types: [fileURL, plainText],
+            strings: [fileURL: first.absoluteString, plainText: "photo.png\nFolder"],
+            fileURLs: [first.absoluteString, second.absoluteString]
+        )
+        #expect(filter.decide(multiSnapshot, context: context()) == .captured(.files([first.path, second.path], .disabled)))
+
+        let finderImageSnapshot = snapshot(
+            types: [fileURL, PasteboardTypeIdentifier.tiff, plainText],
+            strings: [fileURL: first.absoluteString, plainText: "photo.png"],
+            payloads: [PasteboardTypeIdentifier.tiff: TestFixtures.tiffData()]
+        )
+        #expect(filter.decide(finderImageSnapshot, context: context()) == .captured(.files([first.path], .disabled)))
     }
 
     @Test("Step 4: a file reference with a caption captures the caption")

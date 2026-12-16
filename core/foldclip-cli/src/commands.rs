@@ -185,6 +185,7 @@ fn kind_label(kind: ClipKind) -> &'static str {
     match kind {
         ClipKind::Text => "text",
         ClipKind::Image => "image",
+        ClipKind::File => "file",
     }
 }
 

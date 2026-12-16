@@ -227,7 +227,7 @@ impl LocalCache {
                 "
                 SELECT id, zone, kind, hash, created_at_ms, preview_text, byte_size,
                        relative_path, source_app, source_app_name, device,
-                       image_width, image_height
+                       image_width, image_height, file_count, first_file_path
                 FROM clips
                 WHERE zone = ?1
                 ORDER BY created_at_ms DESC, relative_path ASC
@@ -257,7 +257,7 @@ impl LocalCache {
         let mut sql = String::from(
             "SELECT c.id, c.zone, c.kind, c.hash, c.created_at_ms, c.preview_text, c.byte_size, \
              c.relative_path, c.source_app, c.source_app_name, c.device, \
-             c.image_width, c.image_height \
+             c.image_width, c.image_height, c.file_count, c.first_file_path \
              FROM clips c ",
         );
 

@@ -73,11 +73,12 @@ impl LocalCache {
         now_ms: i64,
     ) -> Result<GcReport, FoldclipError> {
         config.validate()?;
-        let clips_to_remove = select_history_clips_to_remove(folder, config, now_ms)?;
+        let local_files = self.load_local_file_clips_for_gc()?;
+        let selection = select_history_entries_to_remove(folder, config, now_ms, &local_files)?;
         let mut report = GcReport::default();
         let mut removed_tracked_paths: Vec<String> = Vec::new();
 
-        for clip in &clips_to_remove {
+        for clip in &selection.synced_clips {
             let clip_abs = folder.root().join(&clip.relative_path);
             if remove_file_if_present(&clip_abs)? {
                 report.clips_removed += 1;
@@ -109,14 +110,19 @@ impl LocalCache {
         }
 
         let tx = self.conn.transaction().map_err(sqlite_err)?;
-        for clip in &clips_to_remove {
+        for clip in &selection.synced_clips {
             let _ = delete_clip_row(&tx, &clip.relative_path)?;
+        }
+        for local_rel_path in &selection.local_file_paths {
+            if delete_clip_row(&tx, local_rel_path)?.is_some() {
+                report.clips_removed += 1;
+            }
         }
         sync_tracked_files(&tx, &tracked, &next_tracked)?;
         tx.commit().map_err(sqlite_err)?;
         self.bump_mutation_generation();
 
-        for clip in &clips_to_remove {
+        for clip in &selection.synced_clips {
             if !self.has_image_clip_with_hash(&clip.hash)? {
                 report.thumbnails_removed += self.remove_thumbnails_for(clip)?;
             }
@@ -124,6 +130,26 @@ impl LocalCache {
         report.thumbnails_removed += self.sweep_orphan_thumbnails()?;
 
         Ok(report)
+    }
+
+    fn load_local_file_clips_for_gc(&self) -> Result<Vec<(String, i64)>, FoldclipError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT relative_path, created_at_ms FROM clips \
+                 WHERE zone = 'history' AND is_local_only = 1",
+            )
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(sqlite_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(sqlite_err)?);
+        }
+        Ok(out)
     }
 
     fn remove_thumbnails_for(&self, clip: &ParsedClip) -> Result<usize, FoldclipError> {
@@ -153,30 +179,71 @@ impl LocalCache {
     }
 }
 
-fn select_history_clips_to_remove(
+enum GcCandidate {
+    Synced(ParsedClip),
+    LocalFile(String),
+}
+
+struct GcEntry {
+    created_at_ms: i64,
+    relative_path: String,
+    candidate: GcCandidate,
+}
+
+struct GcSelection {
+    synced_clips: Vec<ParsedClip>,
+    local_file_paths: Vec<String>,
+}
+
+fn select_history_entries_to_remove(
     folder: &SyncFolder,
     config: &SyncConfig,
     now_ms: i64,
-) -> Result<Vec<ParsedClip>, FoldclipError> {
+    local_files: &[(String, i64)],
+) -> Result<GcSelection, FoldclipError> {
     let scan = scan_zone_clips(folder, config, ClipZone::History)?;
     let max_items = usize::try_from(config.history.max_items).unwrap_or(usize::MAX);
     let max_age_days = config.history.max_age_days;
     let cutoff_ms = i128::from(now_ms) - i128::from(max_age_days) * MS_PER_DAY;
 
-    let mut removals = Vec::new();
-    for (index, clip) in scan
+    let mut timeline: Vec<GcEntry> = scan
         .clips
         .into_iter()
         .filter(|clip| clip.is_standard_filename)
-        .enumerate()
-    {
+        .map(|clip| GcEntry {
+            created_at_ms: clip.created_at_ms,
+            relative_path: clip.relative_path.clone(),
+            candidate: GcCandidate::Synced(clip),
+        })
+        .collect();
+    for (relative_path, created_at_ms) in local_files {
+        timeline.push(GcEntry {
+            created_at_ms: *created_at_ms,
+            relative_path: relative_path.clone(),
+            candidate: GcCandidate::LocalFile(relative_path.clone()),
+        });
+    }
+    timeline.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| a.relative_path.cmp(&b.relative_path))
+    });
+
+    let mut selection = GcSelection {
+        synced_clips: Vec::new(),
+        local_file_paths: Vec::new(),
+    };
+    for (index, entry) in timeline.into_iter().enumerate() {
         let exceeds_max_items = max_items != 0 && index >= max_items;
-        let older_than_max_age = max_age_days != 0 && i128::from(clip.created_at_ms) < cutoff_ms;
+        let older_than_max_age = max_age_days != 0 && i128::from(entry.created_at_ms) < cutoff_ms;
         if exceeds_max_items || older_than_max_age {
-            removals.push(clip);
+            match entry.candidate {
+                GcCandidate::Synced(clip) => selection.synced_clips.push(clip),
+                GcCandidate::LocalFile(path) => selection.local_file_paths.push(path),
+            }
         }
     }
-    Ok(removals)
+    Ok(selection)
 }
 
 fn collect_orphan_history_sidecars(folder: &SyncFolder) -> Result<Vec<String>, FoldclipError> {

@@ -206,6 +206,60 @@ struct AutoPasteServiceTests {
         #expect(outcome.delivery == .clipboardAndPaste)
     }
 
+    @Test("File Clip autoPaste verifies all targets exist, blocks when any is missing, and Option+Enter outputs plain-text paths")
+    func fileClipPasteValidationAndOptionEnter() throws {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let existingA = root.appendingPathComponent("a.txt")
+        let existingB = root.appendingPathComponent("b.txt")
+        try Data("a".utf8).write(to: existingA)
+        try Data("b".utf8).write(to: existingB)
+        let missingC = root.appendingPathComponent("missing.txt")
+
+        let (service, clipboard, focus, dispatcher, selfWrites) = makeService(preferences: makePreferences())
+
+        // 1. All files present: writes file URLs + fallback plain text, marks internal, and pastes.
+        let validRequest = AutoPasteRequest(
+            text: "\(existingA.path)\n\(existingB.path)",
+            sourceRelativePath: "local/file/abcd",
+            isHistoryClip: true,
+            filePaths: [existingA.path, existingB.path]
+        )
+        let okOutcome = service.autoPaste(validRequest)
+        #expect(okOutcome.delivery == .clipboardAndPaste)
+        #expect(okOutcome.notice == nil)
+        #expect(clipboard.fileURLBatches == [[existingA, existingB]])
+        #expect(clipboard.fileFallbackTexts == ["\(existingA.path)\n\(existingB.path)"])
+        #expect(clipboard.markingFlags == [true])
+        #expect(selfWrites.isRegistered(okOutcome.changeCount))
+        #expect(focus.restoreCount == 1)
+        #expect(dispatcher.dispatchCount == 1)
+
+        // 2. Multi-file with one missing file: strictly blocked before touching clipboard or dispatching ⌘V.
+        let partialMissingRequest = AutoPasteRequest(
+            text: "\(existingA.path)\n\(missingC.path)",
+            sourceRelativePath: "local/file/ef01",
+            isHistoryClip: true,
+            filePaths: [existingA.path, missingC.path]
+        )
+        let blockedOutcome = service.autoPaste(partialMissingRequest)
+        #expect(blockedOutcome.delivery == .blocked)
+        #expect(blockedOutcome.notice == .missingFiles(count: 1))
+        #expect(clipboard.fileURLBatches.count == 1)
+        #expect(clipboard.texts.isEmpty)
+        #expect(focus.restoreCount == 1)
+        #expect(dispatcher.dispatchCount == 1)
+
+        // 3. Option+Enter (fillClipboardOnly) writes newline-joined paths even when targets are missing.
+        let optionOutcome = service.fillClipboardOnly(partialMissingRequest)
+        #expect(optionOutcome.delivery == .clipboardOnly)
+        #expect(optionOutcome.notice == nil)
+        #expect(clipboard.texts == ["\(existingA.path)\n\(missingC.path)"])
+        #expect(selfWrites.isRegistered(optionOutcome.changeCount))
+        #expect(dispatcher.dispatchCount == 1)
+    }
+
     private func makePreferencesWithStore(_ root: URL, _ configure: (inout LocalPreferences) -> Void = { _ in }) throws -> LocalPreferencesStore {
         let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
         try FileManager.default.createDirectory(at: syncFolder, withIntermediateDirectories: true)

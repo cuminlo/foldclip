@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foldclip_core::{
     create_snippet, create_snippet_group, delete_clip, delete_snippet, delete_snippet_group,
-    emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, load_clip_image,
-    load_clip_text, pin_clip, promote_history_clip, read_snippet, unpin_clip, update_snippet,
-    update_snippet_group, write_image_history_clip, write_text_history_clip,
-    ExternalImportSession as CoreExternalImportSession, FileWatcher, LocalCache, ReconcileReport,
-    SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
+    emit_config_warnings, emit_zone_changes, is_local_file_clip_path, list_snippet_groups,
+    list_snippets, load_clip_image, load_clip_text, pin_clip, promote_history_clip, read_snippet,
+    unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
+    write_text_history_clip, CoreEvent as CoreCoreEvent, CoreEventListener as _,
+    ExternalImportSession as CoreExternalImportSession, FileWatcher, LocalCache,
+    PromoteClipOutcome as CorePromoteClipOutcome, ReconcileReport, SearchOptions,
+    SyncConfig as CoreSyncConfig, SyncFolder,
 };
 
 use crate::error::CoreError;
@@ -174,6 +176,17 @@ impl CoreEngine {
         Ok(load_clip_image(&self.folder, &config, &relative_path)?)
     }
 
+    /// Loads the ordered local file paths of a local-only `File Clip` on demand.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidPath`] if `relative_path` is not a local file clip key,
+    /// [`CoreError::NotFound`] if the entry does not exist, or [`CoreError::LocalCache`] on
+    /// SQLite errors.
+    pub fn load_clip_file_paths(&self, relative_path: String) -> Result<Vec<String>, CoreError> {
+        Ok(self.lock_cache().load_file_clip_paths(&relative_path)?)
+    }
+
     /// Returns the indexed counts and total payload bytes of the `Sync Folder`.
     ///
     /// # Errors
@@ -309,12 +322,50 @@ impl CoreEngine {
         Ok(outcome.into())
     }
 
+    /// Writes a local-only `File Clip` referencing an ordered list of local paths into
+    /// `Local Cache`, deduplicating identical ordered path lists and emitting `HistoryChanged`.
+    /// Never writes to `Sync Folder`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidInput`] if `paths` is empty or contains invalid items,
+    /// [`CoreError::InvalidTimestamp`] for an out-of-range `created_at_ms`, or
+    /// [`CoreError::LocalCache`] on SQLite failures.
+    pub fn write_file_clip(
+        &self,
+        paths: Vec<String>,
+        options: WriteClipOptions,
+    ) -> Result<ClipWriteOutcome, CoreError> {
+        let written = self.lock_cache().write_file_clip(&paths, &options.into())?;
+        let event = if written.replaced_paths.is_empty() {
+            CoreCoreEvent::HistoryChanged {
+                added: 1,
+                updated: 0,
+                removed: 0,
+            }
+        } else {
+            CoreCoreEvent::HistoryChanged {
+                added: 0,
+                updated: 1,
+                removed: 0,
+            }
+        };
+        self.listener.on_event(event);
+        Ok(ClipWriteOutcome::Written(written.into()))
+    }
+
     /// Moves a history clip into `pinned/`; emits `HistoryChanged` and `PinnedChanged`.
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::NotFound`] if `relative_path` is not an indexed history clip.
+    /// Returns [`CoreError::InvalidInput`] for local-only `File Clip` entries, or
+    /// [`CoreError::NotFound`] if `relative_path` is not an indexed history clip.
     pub fn pin_clip(&self, relative_path: String) -> Result<MovedClip, CoreError> {
+        if is_local_file_clip_path(&relative_path) {
+            return Err(CoreError::InvalidInput {
+                message: "local-only file clips cannot be pinned".to_owned(),
+            });
+        }
         let config = self.load_config()?;
         let moved = pin_clip(&self.folder, &config, Path::new(&relative_path))?;
         self.finish_moved_clip(&config, &moved)?;
@@ -325,8 +376,14 @@ impl CoreEngine {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::NotFound`] if `relative_path` is not a pinned clip.
+    /// Returns [`CoreError::InvalidInput`] for local-only `File Clip` entries, or
+    /// [`CoreError::NotFound`] if `relative_path` is not a pinned clip.
     pub fn unpin_clip(&self, relative_path: String) -> Result<MovedClip, CoreError> {
+        if is_local_file_clip_path(&relative_path) {
+            return Err(CoreError::InvalidInput {
+                message: "local-only file clips cannot be unpinned".to_owned(),
+            });
+        }
         let config = self.load_config()?;
         let moved = unpin_clip(&self.folder, &config, Path::new(&relative_path))?;
         self.finish_moved_clip(&config, &moved)?;
@@ -339,9 +396,18 @@ impl CoreEngine {
     /// # Errors
     ///
     /// Returns [`CoreError::InvalidPath`] if `relative_path` is not a supported clip under
-    /// `history/` or `pinned/`, [`CoreError::NotFound`] if the clip does not exist, or a
-    /// [`CoreError::Io`] / config error if removal or re-indexing fails.
+    /// `history/` or `pinned/` (or a local `File Clip` key), [`CoreError::NotFound`] if the
+    /// clip does not exist, or a [`CoreError::Io`] / config error if removal or re-indexing fails.
     pub fn delete_clip(&self, relative_path: String) -> Result<(), CoreError> {
+        if is_local_file_clip_path(&relative_path) {
+            self.lock_cache().delete_local_file_clip(&relative_path)?;
+            self.listener.on_event(CoreCoreEvent::HistoryChanged {
+                added: 0,
+                updated: 0,
+                removed: 1,
+            });
+            return Ok(());
+        }
         let config = self.load_config()?;
         delete_clip(&self.folder, Path::new(&relative_path))?;
         self.emit_reconcile(&config)
@@ -364,8 +430,9 @@ impl CoreEngine {
     /// `history/<today>/<now>_<hash8>.<ext>`, updating its `Sidecar` `created_at_ms` when present,
     /// re-indexing `Local Cache`, and emitting `HistoryChanged`.
     ///
-    /// `Pinned Clip` entries and manually placed non-standard files are left untouched and return
-    /// [`PromoteClipOutcome::Skipped`] without error.
+    /// For local-only `File Clip` entries, refreshes `created_at_ms` inside `Local Cache` and emits
+    /// `HistoryChanged`. `Pinned Clip` entries and manually placed non-standard files are left
+    /// untouched and return [`PromoteClipOutcome::Skipped`] without error.
     ///
     /// # Errors
     ///
@@ -377,9 +444,29 @@ impl CoreEngine {
         &self,
         relative_path: String,
     ) -> Result<PromoteClipOutcome, CoreError> {
+        if is_local_file_clip_path(&relative_path) {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| CoreError::InvalidTimestamp { value_ms: -1 })
+                .and_then(|d| {
+                    i64::try_from(d.as_millis())
+                        .map_err(|_| CoreError::InvalidTimestamp { value_ms: i64::MAX })
+                })?;
+            let outcome = self
+                .lock_cache()
+                .promote_local_file_clip(&relative_path, now_ms)?;
+            if matches!(outcome, CorePromoteClipOutcome::Promoted(_)) {
+                self.listener.on_event(CoreCoreEvent::HistoryChanged {
+                    added: 0,
+                    updated: 1,
+                    removed: 0,
+                });
+            }
+            return Ok(outcome.into());
+        }
         let config = self.load_config()?;
         let outcome = promote_history_clip(&self.folder, &config, Path::new(&relative_path))?;
-        if let foldclip_core::PromoteClipOutcome::Promoted(ref moved) = outcome {
+        if let CorePromoteClipOutcome::Promoted(ref moved) = outcome {
             self.finish_moved_clip(&config, moved)?;
         }
         Ok(outcome.into())
