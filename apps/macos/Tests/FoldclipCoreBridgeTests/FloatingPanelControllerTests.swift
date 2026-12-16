@@ -827,6 +827,86 @@ struct FloatingPanelControllerTests {
         #expect(state.focusTarget == .mainList)
     }
 
+    @Test("Keyboard-opened flyout closes after 240ms grace when hovering another main row")
+    func keyboardOpenedFlyoutClosesAfterHoveringOtherMainRow() throws {
+        let (harness, _) = try makeHarness(
+            texts: ["older-1", "older-2", "recent-1"],
+            visibleHistory: 1,
+            foldGroupSize: 2
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        controller.show(mode: .history)
+        harness.mouse.mouseLocation = CGPoint(x: 724, y: 504)
+
+        state.select(index: 1)
+        controller.perform(state.handle(.right))
+        #expect(controller.isFlyoutShown)
+        #expect(state.focusTarget == .flyout)
+
+        // Stationary pointer keeps the keyboard-opened flyout open.
+        harness.scheduler.advance(by: .milliseconds(500))
+        #expect(controller.isFlyoutShown)
+
+        let flyoutHeader = try #require(state.foldHeaderIndex(0))
+        controller.hover(index: 0, isHovering: true)
+        #expect(state.focusTarget == .mainList)
+        #expect(state.selectedIndex == 0)
+        #expect(state.isMainRowHighlighted(at: 0))
+        #expect(!state.isMainRowHighlighted(at: flyoutHeader))
+
+        harness.scheduler.advance(by: .milliseconds(239))
+        #expect(controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == .foldGroup(0))
+        harness.scheduler.advance(by: .milliseconds(1))
+        #expect(!controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == nil)
+        #expect(state.selectedIndex == 0)
+    }
+
+    @Test("Keyboard-opened flyout closes after grace when pointer leaves another group header before the 180ms switch")
+    func keyboardOpenedFlyoutHoverOtherGroupHeaderLeavesBeforeSwitch() throws {
+        let (harness, groups) = try makeHarness(
+            texts: (1...5).map { "clip-\($0)" },
+            snippetGroupNames: ["Work", "Personal"],
+            visibleHistory: 1,
+            foldGroupSize: 2
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        controller.show(mode: .snippets)
+        harness.mouse.mouseLocation = CGPoint(x: 724, y: 504)
+
+        let firstHeader = try #require(state.snippetHeaderIndex(groups[0].id))
+        let secondHeader = try #require(state.snippetHeaderIndex(groups[1].id))
+        state.select(index: firstHeader)
+        controller.perform(state.handle(.right))
+        #expect(controller.isFlyoutShown)
+        #expect(state.expandedSnippetGroupId == groups[0].id)
+
+        controller.hover(index: secondHeader, isHovering: true)
+        #expect(state.focusTarget == .mainList)
+        #expect(state.selectedIndex == secondHeader)
+        #expect(state.isMainRowHighlighted(at: secondHeader))
+        #expect(!state.isMainRowHighlighted(at: firstHeader))
+
+        // Leaving before 180ms cancels the switch and starts the 240ms grace from the leave.
+        harness.scheduler.advance(by: .milliseconds(100))
+        #expect(controller.isFlyoutShown)
+        controller.hover(index: secondHeader, isHovering: false)
+        harness.scheduler.advance(by: .milliseconds(239))
+        #expect(controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == .snippetGroup(groups[0].id))
+        harness.scheduler.advance(by: .milliseconds(1))
+        #expect(!controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == nil)
+        #expect(state.selectedIndex == secondHeader)
+    }
+
     @Test("Typing a search query or scrolling the main list immediately closes the flyout")
     func searchAndScrollCloseFlyout() throws {
         let (harness, _) = try makeHarness(

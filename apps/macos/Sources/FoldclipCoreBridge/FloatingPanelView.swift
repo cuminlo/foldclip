@@ -231,7 +231,7 @@ struct FloatingPanelView: View {
         } else {
             nil
         }
-        let isHighlighted = index == state.selectedIndex || isActiveFlyoutHeader(row)
+        let isHighlighted = state.isMainRowHighlighted(at: index)
         PanelRowView(
             row: row,
             isSelected: isHighlighted,
@@ -253,10 +253,6 @@ struct FloatingPanelView: View {
         .onHover { hovering in
             controller.hover(index: index, isHovering: hovering)
         }
-    }
-
-    private func isActiveFlyoutHeader(_ row: PanelRow) -> Bool {
-        state.activeFlyoutGroup?.headerRowID == row.id
     }
 
     /// "置顶条目" / "最近历史" / "更早历史" above the first row of each section (history, no search).
