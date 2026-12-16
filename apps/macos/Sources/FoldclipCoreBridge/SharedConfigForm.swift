@@ -26,12 +26,12 @@ public enum SharedConfigField: String, CaseIterable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .defaultVisibleHistory: "Default visible clips"
-        case .foldGroupSize: "Clips per Fold Group"
-        case .maxItems: "History Clip limit"
-        case .maxAgeDays: "History Clip age limit (days)"
-        case .maxImageSizeMb: "Maximum image size (MiB)"
-        case .maxTextSizeMb: "Maximum text size (MiB)"
+        case .defaultVisibleHistory: "默认展示历史条目数"
+        case .foldGroupSize: "每个折叠组条目数"
+        case .maxItems: "历史条目保留上限"
+        case .maxAgeDays: "历史条目保留天数"
+        case .maxImageSizeMb: "单张图片体积上限（MiB）"
+        case .maxTextSizeMb: "单条文本体积上限（MiB）"
         }
     }
 }
@@ -53,9 +53,9 @@ public struct SharedConfigFormError: Error, Equatable, LocalizedError, Sendable 
 
     public var errorDescription: String? {
         switch reason {
-        case .notAnInteger: "\(field.title) must be a whole number."
-        case .mustBePositive: "\(field.title) must be at least 1."
-        case .tooLarge: "\(field.title) must be at most \(field.upperBound)."
+        case .notAnInteger: "\(field.title)必须为整数。"
+        case .mustBePositive: "\(field.title)必须大于或等于 1。"
+        case .tooLarge: "\(field.title)不能超过 \(field.upperBound)。"
         }
     }
 }

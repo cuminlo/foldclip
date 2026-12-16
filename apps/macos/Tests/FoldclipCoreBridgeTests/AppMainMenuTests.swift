@@ -10,14 +10,14 @@ struct AppMainMenuTests {
         let menu = AppMainMenu.make(appName: "Foldclip")
 
         let appMenu = try #require(menu.items.first { $0.title == "Foldclip" }?.submenu)
-        let quit = try #require(appMenu.items.first { $0.title == "Quit Foldclip" })
+        let quit = try #require(appMenu.items.first { $0.title == "退出 Foldclip" })
         #expect(quit.keyEquivalent == "q")
         #expect(quit.keyEquivalentModifierMask == [.command])
         #expect(quit.action == #selector(NSApplication.terminate(_:)))
 
-        let edit = try #require(menu.items.first { $0.title == "Edit" }?.submenu)
+        let edit = try #require(menu.items.first { $0.title == "编辑" }?.submenu)
         let items = edit.items.filter { !$0.isSeparatorItem }
-        #expect(items.map(\.title) == ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"])
+        #expect(items.map(\.title) == ["撤销", "重做", "剪切", "复制", "粘贴", "全选"])
         #expect(items.map(\.keyEquivalent) == ["z", "z", "x", "c", "v", "a"])
         #expect(items.map(\.keyEquivalentModifierMask) == [.command, [.command, .shift], .command, .command, .command, .command])
         #expect(items.map(\.action) == [

@@ -8,7 +8,7 @@ public enum FoldclipStoreError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .engineNotOpen:
-            return "The Sync Folder is not open."
+            return "同步文件夹尚未打开。"
         }
     }
 }

@@ -19,7 +19,7 @@ public final class PreferencesWindowController: NSWindowController {
             notifyShortcutsChanged: notifyShortcutsChanged
         )
         let window = NSWindow(contentViewController: NSHostingController(rootView: PreferencesView(model: model, draft: draft)))
-        window.title = "Foldclip Preferences"
+        window.title = "Foldclip 偏好设置"
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.center()

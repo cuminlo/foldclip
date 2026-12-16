@@ -63,33 +63,33 @@ private struct GeneralTab: View {
 
     var body: some View {
         Form {
-            Section("Startup") {
-                Toggle("Launch Foldclip at login", isOn: Binding(
+            Section("启动") {
+                Toggle("登录时自动启动 Foldclip", isOn: Binding(
                     get: { model.launchAtLoginEnabled },
                     set: { model.setLaunchAtLogin($0) }
                 ))
-                .help("Uses the macOS Login Items list (System Settings › General › Login Items).")
+                .help("通过 macOS 登录项管理（系统设置 › 通用 › 登录项）。")
             }
-            Section("Sync Folder") {
-                LabeledContent("Location") {
+            Section("同步文件夹") {
+                LabeledContent("位置") {
                     HStack(spacing: 8) {
-                        Text(model.syncFolderPath ?? "Unavailable")
+                        Text(model.syncFolderPath ?? "不可用")
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
                             .frame(maxWidth: 320, alignment: .trailing)
-                        Button("Choose…") { chooseSyncFolder() }
-                        Button("Reveal in Finder") { model.revealSyncFolderInFinder() }
+                        Button("选择…") { chooseSyncFolder() }
+                        Button("在 Finder 中显示") { model.revealSyncFolderInFinder() }
                     }
                 }
-                Text("Clips and Snippets are plain files inside this folder; sync it with any file sync tool to share them between devices.")
+                Text("剪贴条目与片段均以普通文件存放在此目录中，可配合任意文件同步工具跨设备同步。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
-                    Button("Reconcile Now") { perform(model) { try model.reconcileNow() } }
-                        .help("Re-scans the Sync Folder into the Local Cache after another device changed it.")
+                    Button("立即对账") { perform(model) { try model.reconcileNow() } }
+                        .help("当其他设备修改了同步文件夹内容后，重新扫描并更新本机缓存。")
                     if model.preferences.preferences.customSyncFolderPath != nil {
-                        Button("Use Default Location") { model.useDefaultSyncFolder() }
+                        Button("恢复默认位置") { model.useDefaultSyncFolder() }
                     }
                 }
                 if let notice = model.syncFolderNotice {
@@ -99,28 +99,28 @@ private struct GeneralTab: View {
                         .textSelection(.enabled)
                 }
             }
-            Section("Panel") {
-                Picker("Default position", selection: model.preferences.preferenceBinding(\.panelPositionMode)) {
-                    Text("Follow the pointer").tag(PanelPositionMode.followCursor)
-                    Text("Center of the screen").tag(PanelPositionMode.screenCenter)
-                    Text("Below the menu bar").tag(PanelPositionMode.belowMenuBar)
+            Section("悬浮面板") {
+                Picker("默认弹出位置", selection: model.preferences.preferenceBinding(\.panelPositionMode)) {
+                    Text("跟随光标").tag(PanelPositionMode.followCursor)
+                    Text("屏幕居中").tag(PanelPositionMode.screenCenter)
+                    Text("菜单栏下方").tag(PanelPositionMode.belowMenuBar)
                 }
             }
-            Section("Pasting") {
-                Toggle("Paste the selected clip automatically", isOn: model.preferences.preferenceBinding(\.autoPasteEnabled))
-                Toggle("Move a pasted History Clip back to the top", isOn: model.preferences.preferenceBinding(\.promoteOnPaste))
+            Section("粘贴行为") {
+                Toggle("选中条目后自动粘贴", isOn: model.preferences.preferenceBinding(\.autoPasteEnabled))
+                Toggle("粘贴历史条目后移至顶部", isOn: model.preferences.preferenceBinding(\.promoteOnPaste))
                 if model.preferences.preferences.autoPasteEnabled {
-                    LabeledContent("Accessibility access") {
+                    LabeledContent("辅助功能权限") {
                         HStack(spacing: 6) {
                             Image(systemName: model.accessibilityTrusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                                 .foregroundStyle(model.accessibilityTrusted ? .green : .orange)
-                            Text(model.accessibilityTrusted ? "Granted" : "Required to paste automatically")
+                            Text(model.accessibilityTrusted ? "已授权" : "需要授权以启用自动粘贴")
                             if !model.accessibilityTrusted {
-                                Button("Open Privacy Settings…") { model.openAccessibilitySettings() }
+                                Button("打开隐私设置…") { model.openAccessibilitySettings() }
                             }
                         }
                     }
-                    .help("Updates whenever Foldclip becomes active again.")
+                    .help("重新激活 Foldclip 时会自动刷新权限状态。")
                 }
             }
             ErrorFooter(model: model)
@@ -130,8 +130,8 @@ private struct GeneralTab: View {
 
     private func chooseSyncFolder() {
         let panel = NSOpenPanel()
-        panel.title = "Choose the Sync Folder"
-        panel.prompt = "Use Folder"
+        panel.title = "选择同步文件夹"
+        panel.prompt = "使用此目录"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
@@ -151,52 +151,52 @@ private struct HistoryDisplayTab: View {
 
     var body: some View {
         Form {
-            Section("Panel") {
-                numberField(.defaultVisibleHistory, help: "Clips shown before the rest fold into Fold Groups.")
-                numberField(.foldGroupSize, help: "Clips inside each Fold Group.")
+            Section("悬浮面板") {
+                numberField(.defaultVisibleHistory, help: "直接展开显示的历史条目数量，超出部分归入折叠组。")
+                numberField(.foldGroupSize, help: "每个折叠组包含的历史条目数量。")
             }
             Section {
-                numberField(.maxItems, help: "History Clips kept in the Sync Folder; 0 keeps everything.")
-                numberField(.maxAgeDays, help: "Delete History Clips older than this many days; 0 keeps everything.")
-                numberField(.maxImageSizeMb, help: "Larger images are skipped instead of recorded.")
-                numberField(.maxTextSizeMb, help: "Larger texts are skipped instead of recorded.")
+                numberField(.maxItems, help: "同步文件夹中最多保留的历史条目数，0 表示不限制。")
+                numberField(.maxAgeDays, help: "自动清理超过指定天数的历史条目，0 表示不限制。")
+                numberField(.maxImageSizeMb, help: "超过此体积的图片将跳过录制。")
+                numberField(.maxTextSizeMb, help: "超过此体积的文本将跳过录制。")
             } header: {
-                Text("History retention")
+                Text("历史保留策略")
             } footer: {
-                Text("Written to config.toml inside the Sync Folder, so every device sharing the folder applies the same limits.")
+                Text("以上限制写入同步文件夹中的 config.toml，所有共享该目录的设备均会生效。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             if !model.configWarnings.isEmpty {
-                Section("Configuration warnings") {
+                Section("配置警告") {
                     ForEach(model.configWarnings, id: \.self) { warning in
                         Label("\(warning.field): \(warning.message)", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)
                     }
                 }
             }
-            Section("Appearance") {
-                Picker("Theme", selection: Binding(
+            Section("外观") {
+                Picker("主题", selection: Binding(
                     get: { model.preferences.preferences.theme },
                     set: { model.setTheme($0) }
                 )) {
-                    Text("Follow System").tag(Theme.system)
-                    Text("Light").tag(Theme.light)
-                    Text("Dark").tag(Theme.dark)
+                    Text("跟随系统").tag(Theme.system)
+                    Text("浅色").tag(Theme.light)
+                    Text("深色").tag(Theme.dark)
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 280)
             }
-            Section("Searching & hints") {
-                Toggle("Search Snippets from the history panel", isOn: model.preferences.preferenceBinding(\.includeSnippetsInHistorySearch))
-                Toggle("Select results with number keys while the search is empty", isOn: model.preferences.preferenceBinding(\.plainNumberKeySelectionEnabled))
-                Toggle("Show the shortcut hint bar", isOn: model.preferences.preferenceBinding(\.showShortcutHints))
+            Section("搜索与提示") {
+                Toggle("在历史面板搜索时同时匹配片段", isOn: model.preferences.preferenceBinding(\.includeSnippetsInHistorySearch))
+                Toggle("搜索框为空时允许直接按数字键选择", isOn: model.preferences.preferenceBinding(\.plainNumberKeySelectionEnabled))
+                Toggle("显示底部快捷键提示栏", isOn: model.preferences.preferenceBinding(\.showShortcutHints))
             }
             Section {
                 HStack {
                     if model.isConfigDirty {
-                        Button("Apply") { perform(model) { try model.applySharedConfig() } }
-                        Button("Revert") { model.revertSharedConfig() }
+                        Button("应用") { perform(model) { try model.applySharedConfig() } }
+                        Button("还原") { model.revertSharedConfig() }
                     }
                     Spacer()
                 }
@@ -232,7 +232,7 @@ private struct ShortcutsTab: View {
 
     var body: some View {
         Form {
-            Section("Global shortcuts") {
+            Section("全局快捷键") {
                 ForEach(HotkeyAction.allCases, id: \.self) { action in
                     LabeledContent(action.title) {
                         ShortcutRecorderControl(
@@ -251,14 +251,14 @@ private struct ShortcutsTab: View {
                 }
             }
             Section {
-                Button("Restore Defaults") { model.restoreDefaultShortcuts() }
+                Button("恢复默认") { model.restoreDefaultShortcuts() }
                     .disabled(model.preferences.preferences.hotkeys == HotkeyBindings())
                 if let conflict = model.shortcutConflict {
                     Label(conflict.localizedDescription, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
             } footer: {
-                Text("Press the combination while a recorder shows “Press keys…”. Foldclip refuses a combination another group already uses; Clear disables a group.")
+                Text("点击录制按钮并看到「请按下快捷键…」后直接按下组合键。若组合键已被其他操作占用将被拒绝；点击清除按钮可禁用该快捷键。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -273,31 +273,31 @@ private struct PrivacyTab: View {
 
     var body: some View {
         Form {
-            Section("Clipboard") {
-                Toggle("Skip content the system marks as sensitive", isOn: model.preferences.preferenceBinding(\.respectSensitiveMarkers))
-                    .help("Temporary passwords and verification codes from apps that opt in are never recorded.")
+            Section("剪贴板") {
+                Toggle("跳过系统标记为敏感的内容", isOn: model.preferences.preferenceBinding(\.respectSensitiveMarkers))
+                    .help("自动忽略密码管理器等应用写入的临时密码与验证码。")
             }
-            Section("Record with each clip") {
-                Toggle("Source application", isOn: model.preferences.preferenceBinding(\.recordSourceApplication))
-                Toggle("Device name", isOn: model.preferences.preferenceBinding(\.recordDeviceName))
-                Text("Both are written to the clip's Sidecar file inside the Sync Folder; turn them off to keep that metadata off other devices.")
+            Section("伴生元数据录制") {
+                Toggle("记录来源应用", isOn: model.preferences.preferenceBinding(\.recordSourceApplication))
+                Toggle("记录设备名称", isOn: model.preferences.preferenceBinding(\.recordDeviceName))
+                Text("以上信息会写入同步文件夹中对应的伴生元数据文件；关闭后不再向其他设备同步这些信息。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("Never record from these applications") {
+            Section("排除以下应用") {
                 ForEach(model.blockedBundleIdentifiers, id: \.self) { identifier in
                     HStack {
                         Image(systemName: "app.dashed")
                         Text(identifier)
                         Spacer()
-                        Button("Remove") { model.removeBlockedBundleIdentifier(identifier) }
+                        Button("移除") { model.removeBlockedBundleIdentifier(identifier) }
                     }
                 }
                 HStack {
-                    Button("Add Application…") { pickApplication() }
-                    TextField("bundle.identifier", text: $draft.newBundleIdentifier)
+                    Button("添加应用…") { pickApplication() }
+                    TextField("Bundle ID（如 com.example.app）", text: $draft.newBundleIdentifier)
                         .onSubmit(addManualIdentifier)
-                    Button("Add") { addManualIdentifier() }
+                    Button("添加") { addManualIdentifier() }
                         .disabled(draft.newBundleIdentifier.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
@@ -313,8 +313,8 @@ private struct PrivacyTab: View {
 
     private func pickApplication() {
         let panel = NSOpenPanel()
-        panel.title = "Choose an Application"
-        panel.prompt = "Block"
+        panel.title = "选择要排除的应用"
+        panel.prompt = "排除"
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
@@ -332,42 +332,42 @@ private struct SyncStorageTab: View {
 
     var body: some View {
         Form {
-            Section("Sync Folder") {
-                LabeledContent("Location") {
-                    Text(model.syncFolderPath ?? "Unavailable")
+            Section("同步文件夹") {
+                LabeledContent("位置") {
+                    Text(model.syncFolderPath ?? "不可用")
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                 }
-                LabeledContent("Disk usage") {
+                LabeledContent("磁盘占用") {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(model.stats?.totalBytes ?? 0), countStyle: .file))
                 }
-                LabeledContent("History Clips") { Text("\(model.stats?.historyCount ?? 0)") }
-                LabeledContent("Pinned Clips") { Text("\(model.stats?.pinnedCount ?? 0)") }
-                LabeledContent("Snippet Groups") { Text("\(model.stats?.snippetGroupCount ?? 0)") }
-                LabeledContent("Snippets") { Text("\(model.stats?.snippetCount ?? 0)") }
-                Button("Reconcile Now") { perform(model) { try model.reconcileNow() } }
+                LabeledContent("历史条目") { Text("\(model.stats?.historyCount ?? 0)") }
+                LabeledContent("置顶条目") { Text("\(model.stats?.pinnedCount ?? 0)") }
+                LabeledContent("片段分组") { Text("\(model.stats?.snippetGroupCount ?? 0)") }
+                LabeledContent("片段") { Text("\(model.stats?.snippetCount ?? 0)") }
+                Button("立即对账") { perform(model) { try model.reconcileNow() } }
             }
-            Section("Local Cache") {
-                LabeledContent("Location") {
+            Section("本机缓存") {
+                LabeledContent("位置") {
                     Text(model.cacheDirectoryPath)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                 }
-                LabeledContent("Size") {
+                LabeledContent("占用空间") {
                     Text(ByteCountFormatter.string(fromByteCount: model.localCacheBytes, countStyle: .file))
                 }
-                Button("Rebuild Local Cache") { perform(model) { try model.rebuildLocalCache() } }
-                    .help("Re-indexes the Sync Folder; thumbnails are regenerated in the background.")
+                Button("重建本机缓存") { perform(model) { try model.rebuildLocalCache() } }
+                    .help("根据同步文件夹重新建立搜索索引，缩略图会在后台重新生成。")
             }
-            Section("Sync tool templates") {
-                Text("Copy the recommended ignore rules so the sync tool skips Foldclip's temporary files and conflict copies.")
+            Section("同步工具忽略模板") {
+                Text("复制推荐的忽略规则，避免同步工具同步 Foldclip 的临时文件与冲突副本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
-                    Button("Copy .gitignore") { model.copyGitignoreTemplate() }
-                    Button("Copy .stignore") { model.copyStignoreTemplate() }
+                    Button("复制 .gitignore") { model.copyGitignoreTemplate() }
+                    Button("复制 .stignore") { model.copyStignoreTemplate() }
                 }
             }
             ErrorFooter(model: model)

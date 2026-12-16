@@ -175,7 +175,7 @@ struct PreferencesViewModelTests {
         #expect(model.shortcutConflict?.action == .openSnippets)
         #expect(model.shortcutConflict?.other == .openHistory)
         #expect(model.shortcutConflict?.shortcut == defaultHistory)
-        #expect(model.shortcutConflict?.localizedDescription == "\(HotkeyAction.openHistory.title) already uses \(defaultHistory.displayString).")
+        #expect(model.shortcutConflict?.localizedDescription == "「\(HotkeyAction.openHistory.title)」已占用 \(defaultHistory.displayString)。")
         #expect(model.shortcut(for: .openSnippets) == HotkeyShortcut.openSnippetsDefault)
         #expect(fixture.preferences.preferences.hotkeys == HotkeyBindings())
         #expect(notified == 0)
@@ -383,8 +383,8 @@ struct PreferencesViewModelTests {
         let notice = try #require(model.syncFolderNotice)
         #expect(notice.contains(fixture.folderB.path))
         #expect(notice.contains(fixture.folderA.path))
-        #expect(notice.contains("left untouched"))
-        #expect(notice.contains("by hand"))
+        #expect(notice.contains("保持原样未动"))
+        #expect(notice.contains("手动复制"))
         #expect(PreferencesViewModel.syncFolderSwitchedNotice(to: fixture.folderB.path, previous: fixture.folderA.path) == notice)
 
         // Storage figures are refreshed for the new folder.
@@ -447,6 +447,6 @@ struct PreferencesViewModelTests {
         #expect(store.syncFolderPath != fixture.folderA.path)
         let notice = try #require(model.syncFolderNotice)
         #expect(notice.contains(fixture.folderA.path))
-        #expect(notice.contains("left untouched"))
+        #expect(notice.contains("保持原样未动"))
     }
 }

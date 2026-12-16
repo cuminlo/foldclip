@@ -111,7 +111,7 @@ public struct ShortcutRecorderControl: View {
             Button {
                 onRecord()
             } label: {
-                Text(isRecording ? "Press keys…" : (shortcut.map { $0.displayString } ?? "Record Shortcut"))
+                Text(isRecording ? "请按下快捷键…" : (shortcut.map { $0.displayString } ?? "录制快捷键"))
                     .monospacedDigit()
                     .frame(minWidth: 120)
             }
@@ -124,8 +124,8 @@ public struct ShortcutRecorderControl: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Clear this shortcut")
-                .accessibilityLabel("Clear shortcut")
+                .help("清除此快捷键")
+                .accessibilityLabel("清除快捷键")
                 .disabled(isRecording)
             }
         }

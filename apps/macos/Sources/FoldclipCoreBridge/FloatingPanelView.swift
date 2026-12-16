@@ -97,7 +97,7 @@ struct FloatingPanelView: View {
                 TextField(
                     "",
                     text: $draft.searchText,
-                    prompt: Text(state.mode == .history ? "Search clips…" : "Search snippets…")
+                    prompt: Text(state.mode == .history ? "搜索剪贴条目…" : "搜索片段…")
                         .foregroundStyle(.secondary)
                 )
                 .textFieldStyle(.plain)
@@ -124,8 +124,8 @@ struct FloatingPanelView: View {
 
     private var modeCapsule: some View {
         HStack(spacing: 2) {
-            capsuleButton("History", mode: .history)
-            capsuleButton("Snippets", mode: .snippets)
+            capsuleButton("历史", mode: .history)
+            capsuleButton("片段", mode: .snippets)
         }
         .padding(2)
         .background(Capsule().fill(Color.primary.opacity(0.06)))
@@ -203,7 +203,7 @@ struct FloatingPanelView: View {
         }
     }
 
-    /// "Pinned" / "Recent" / "Older" above the first row of each section (history, no search).
+    /// "置顶条目" / "最近历史" / "更早历史" above the first row of each section (history, no search).
     private func sectionLabel(_ index: Int) -> String? {
         guard !state.isSearching, state.mode == .history, state.rows.indices.contains(index) else { return nil }
         let rows = state.rows
@@ -211,20 +211,20 @@ struct FloatingPanelView: View {
         switch rows[index] {
         case .pinned:
             if case .pinned = previous { return nil }
-            return "Pinned"
+            return "置顶条目"
         case .recent:
-            if case .pinned = previous { return "Recent" }
-            return index == 0 ? "Recent" : nil
+            if case .pinned = previous { return "最近历史" }
+            return index == 0 ? "最近历史" : nil
         case .foldGroup:
             if case .foldGroup = previous { return nil }
-            return "Older"
+            return "更早历史"
         default:
             return nil
         }
     }
 
     private func sectionHeader(_ title: String) -> some View {
-        Text(title.uppercased())
+        Text(title)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -238,7 +238,7 @@ struct FloatingPanelView: View {
             Image(systemName: "tray")
                 .font(.title2)
                 .foregroundStyle(.secondary)
-            Text(state.isSearching ? "No matches" : (state.mode == .history ? "History is empty" : "No Snippets yet"))
+            Text(state.isSearching ? "没有匹配结果" : (state.mode == .history ? "暂无历史条目" : "暂无片段"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -261,22 +261,22 @@ struct FloatingPanelView: View {
         HStack(spacing: 8) {
             Image(systemName: "square.and.pencil")
                 .foregroundStyle(.secondary)
-            TextField("Title", text: $draft.saveTitle)
+            TextField("片段标题", text: $draft.saveTitle)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
                 .focused($saveTitleFocused)
                 .onSubmit { controller.submitSnippetSave() }
-            Picker("Group", selection: $draft.saveGroupID) {
+            Picker("片段分组", selection: $draft.saveGroupID) {
                 ForEach(state.snippetGroups, id: \.id) { group in
-                    Text(group.name).tag(group.id)
+                    Text(group.displayName).tag(group.id)
                 }
             }
             .labelsHidden()
             .frame(width: 140)
-            Button("Save") { controller.submitSnippetSave() }
+            Button("保存") { controller.submitSnippetSave() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-            Button("Cancel") { state.cancelSnippetSave() }
+            Button("取消") { state.cancelSnippetSave() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
@@ -299,14 +299,14 @@ struct FloatingPanelView: View {
     /// width instead of wrapping ("Snippet" must never break into "Snipp e t").
     private var hintBar: some View {
         HStack(spacing: 6) {
-            hint("↵", "Paste")
-            hint("⌥↵", "Copy")
-            hint("⌘P", "Pin")
-            hint("⌘S", "Snippet")
-            hint("⌥⌫", "Delete")
-            hint("Space", "Preview")
-            hint("Tab", "Mode")
-            hint("Esc", "Close")
+            hint("↵", "粘贴")
+            hint("⌥↵", "复制")
+            hint("⌘P", "置顶")
+            hint("⌘S", "存片段")
+            hint("⌥⌫", "删除")
+            hint("Space", "预览")
+            hint("Tab", "切换")
+            hint("Esc", "关闭")
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
@@ -423,13 +423,13 @@ private struct PanelRowView: View {
             HStack(spacing: 6) {
                 Text(foldLabel(group))
                     .font(.system(size: 13, weight: .medium))
-                Text("\(group.count) clips")
+                Text("\(group.count) 条")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         case .snippetGroup(let group):
             HStack(spacing: 6) {
-                Text(group.name)
+                Text(group.displayName)
                     .font(.system(size: 13, weight: .medium))
                 Text("\(group.snippetCount)")
                     .font(.caption)
@@ -468,7 +468,7 @@ private struct PanelRowView: View {
         case .pinned:
             return nil
         case .searchSnippet(let snippet), .snippet(let snippet):
-            return groupName ?? snippet.groupName
+            return groupName ?? PanelNavigationState.displayName(forGroupID: snippet.groupId, rawName: snippet.groupName)
         case .foldGroup, .snippetGroup:
             return nil
         default:

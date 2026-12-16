@@ -14,10 +14,10 @@ public enum HotkeyAction: Int, CaseIterable, Hashable, Sendable {
     /// Title shown in the status bar menu.
     public var title: String {
         switch self {
-        case .openHistory: return "Open Clipboard History"
-        case .openSnippets: return "Open Snippet List"
-        case .toggleRecording: return "Pause / Resume Recording"
-        case .clearHistory: return "Clear History…"
+        case .openHistory: return "打开剪贴板历史"
+        case .openSnippets: return "打开片段列表"
+        case .toggleRecording: return "暂停 / 恢复录制"
+        case .clearHistory: return "清空历史"
         }
     }
 }
@@ -376,7 +376,7 @@ public final class GlobalHotKeyManager {
                 self.handler(action)
             }
         } catch HotkeyRegistrationError.handlerInstallFailed(let status) {
-            lastError = "Hotkey handler install failed (\(status))."
+            lastError = "全局快捷键处理器注册失败（\(status)）。"
             return
         } catch {
             lastError = error.localizedDescription

@@ -79,7 +79,7 @@ final class FoldclipServices {
     private func statusActions() -> StatusBarController.Actions {
         let toggleRecording = { [preferences, panel] in
             preferences.setRecordingPaused(!preferences.preferences.recordingPaused)
-            panel.showNotice(preferences.preferences.recordingPaused ? "Recording paused" : "Recording resumed")
+            panel.showNotice(preferences.preferences.recordingPaused ? "已暂停录制" : "已恢复录制")
         }
         return StatusBarController.Actions(
             openHistory: { [panel] in panel.show(mode: .history) },
@@ -92,7 +92,7 @@ final class FoldclipServices {
                 do {
                     try store.reconcile()
                     store.refresh()
-                    panel.showNotice("Reconciled with the Sync Folder")
+                    panel.showNotice("已完成同步文件夹对账")
                 } catch {
                     panel.showNotice(error.localizedDescription)
                 }

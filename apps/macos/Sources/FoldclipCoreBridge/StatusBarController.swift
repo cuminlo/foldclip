@@ -133,9 +133,9 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         button.image = Self.iconImage(for: state)
         button.toolTip = switch (state.isRecordingPaused, state.hasSyncConflict) {
         case (false, false): "Foldclip"
-        case (true, false): "Foldclip — Recording paused"
-        case (false, true): "Foldclip — Sync conflict"
-        case (true, true): "Foldclip — Recording paused, sync conflict"
+        case (true, false): "Foldclip — 已暂停录制"
+        case (false, true): "Foldclip — 存在同步冲突"
+        case (true, true): "Foldclip — 已暂停录制，存在同步冲突"
         }
     }
 
@@ -148,22 +148,22 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         let paused = preferences?.preferences.recordingPaused ?? false
         let conflicts = store?.snippetConflicts ?? []
 
-        menu.addItem(item(actions.openHistory, "Open Clipboard History", hotkeys?.openHistory))
-        menu.addItem(item(actions.openSnippets, "Open Snippet List", hotkeys?.openSnippets))
+        menu.addItem(item(actions.openHistory, "打开剪贴板历史", hotkeys?.openHistory))
+        menu.addItem(item(actions.openSnippets, "打开片段列表", hotkeys?.openSnippets))
         menu.addItem(.separator())
-        menu.addItem(item(actions.toggleRecording, paused ? "Resume Recording" : "Pause Recording", hotkeys?.toggleRecording))
-        menu.addItem(item(actions.clearHistory, "Clear History…", hotkeys?.clearHistory))
+        menu.addItem(item(actions.toggleRecording, paused ? "恢复录制" : "暂停录制", hotkeys?.toggleRecording))
+        menu.addItem(item(actions.clearHistory, "清空历史…", hotkeys?.clearHistory))
         if !conflicts.isEmpty {
             menu.addItem(.separator())
-            menu.addItem(item(actions.openSnippetManager, "Sync Conflicts (\(conflicts.count))…", nil))
-            menu.addItem(item(actions.dismissConflicts, "Dismiss Conflict Notice", nil))
+            menu.addItem(item(actions.openSnippetManager, "同步冲突（\(conflicts.count)）…", nil))
+            menu.addItem(item(actions.dismissConflicts, "忽略冲突提示", nil))
         }
         menu.addItem(.separator())
-        menu.addItem(item(actions.openSnippetManager, "Open Snippet Manager…", nil))
-        menu.addItem(item(actions.reconcile, "Reconcile Now", nil))
-        menu.addItem(item(actions.openPreferences, "Preferences…", nil, keyEquivalent: ",", modifierMask: .command))
+        menu.addItem(item(actions.openSnippetManager, "管理片段…", nil))
+        menu.addItem(item(actions.reconcile, "立即对账", nil))
+        menu.addItem(item(actions.openPreferences, "偏好设置…", nil, keyEquivalent: ",", modifierMask: .command))
         menu.addItem(.separator())
-        menu.addItem(item(actions.quit, "Quit Foldclip", nil, keyEquivalent: "q", modifierMask: .command))
+        menu.addItem(item(actions.quit, "退出 Foldclip", nil, keyEquivalent: "q", modifierMask: .command))
     }
 
     private func item(

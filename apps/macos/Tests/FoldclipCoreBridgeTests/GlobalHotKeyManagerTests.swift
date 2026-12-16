@@ -152,7 +152,7 @@ struct GlobalHotKeyManagerTests {
 
         #expect(!manager.isStarted)
         #expect(registrar.registrations.isEmpty)
-        #expect(manager.lastError == "Hotkey handler install failed (-25200).")
+        #expect(manager.lastError == "全局快捷键处理器注册失败（-25200）。")
     }
 
     @MainActor

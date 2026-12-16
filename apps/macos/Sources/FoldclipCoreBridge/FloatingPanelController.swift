@@ -212,7 +212,7 @@ public final class PreviewPopoverController {
                     if let decoded = NSImage(data: data) {
                         image = decoded
                     } else {
-                        failureText = "The image could not be decoded."
+                        failureText = "无法解码该图片。"
                     }
                 } catch {
                     failureText = error.localizedDescription
@@ -275,7 +275,7 @@ struct PreviewPopoverView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
             } else {
-                Text(controller.failureText ?? "Nothing to preview")
+                Text(controller.failureText ?? "暂无可预览内容")
                     .foregroundStyle(.secondary)
                     .padding(12)
             }
@@ -606,15 +606,15 @@ public final class FloatingPanelController {
         if let notice = outcome.notice {
             switch notice {
             case .accessibilityNotGranted:
-                return "Copied — allow Foldclip in Privacy & Security › Accessibility to paste automatically"
+                return "已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴"
             case .autoPasteDisabled, .noFrontmostApplication:
-                return "Copied to clipboard"
+                return "已复制到剪贴板"
             case .pasteDispatchFailed:
-                return "Copied — press ⌘V to paste"
+                return "已复制 — 请按 ⌘V 粘贴"
             }
         }
         guard clipboardOnly else { return nil }
-        return isImage ? "Image copied" : "Copied as plain text"
+        return isImage ? "已复制图片" : "已复制为纯文本"
     }
 
     private func togglePin(relativePath: String) {
@@ -622,10 +622,10 @@ public final class FloatingPanelController {
         do {
             if clip.zone == .pinned {
                 try dependencies.store.unpin(relativePath: relativePath)
-                notify("Unpinned")
+                notify("已取消置顶")
             } else {
                 try dependencies.store.pin(relativePath: relativePath)
-                notify("Pinned")
+                notify("已置顶")
             }
         } catch {
             notify(error.localizedDescription)
@@ -641,7 +641,7 @@ public final class FloatingPanelController {
                 try dependencies.store.deleteSnippet(relativePath: relativePath)
             }
             preview.dismiss()
-            notify("Deleted")
+            notify("已删除")
         } catch {
             notify(error.localizedDescription)
         }
@@ -686,7 +686,7 @@ public final class FloatingPanelController {
                 CreateSnippetRequest(groupId: groupId, title: resolvedTitle, body: body, order: nil, enabled: true)
             )
             state.cancelSnippetSave()
-            notify("Saved as Snippet")
+            notify("已转存为片段")
         } catch {
             notify(error.localizedDescription)
         }
@@ -701,7 +701,7 @@ public final class FloatingPanelController {
             return existing.id
         }
         return try dependencies.store.createSnippetGroup(
-            CreateSnippetGroupRequest(name: "Snippets", order: nil, enabled: true)
+            CreateSnippetGroupRequest(name: PanelNavigationState.defaultCreatedGroupName, order: nil, enabled: true)
         ).id
     }
 
@@ -784,10 +784,10 @@ public final class FloatingPanelController {
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Clear all History Clips?"
-        alert.informativeText = "Pinned Clips and Snippets are kept. This cannot be undone."
-        alert.addButton(withTitle: "Clear")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = "确定清空全部历史条目？"
+        alert.informativeText = "置顶条目与片段将保留，此操作无法撤销。"
+        alert.addButton(withTitle: "清空")
+        alert.addButton(withTitle: "取消")
         alert.beginSheetModal(for: panel) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
             self?.clearHistory()
@@ -797,7 +797,7 @@ public final class FloatingPanelController {
     private func clearHistory() {
         do {
             _ = try dependencies.store.clearHistory()
-            notify("History cleared")
+            notify("历史已清空")
         } catch {
             notify(error.localizedDescription)
         }

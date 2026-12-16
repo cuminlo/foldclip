@@ -558,7 +558,24 @@ struct PanelNavigationStateTests {
     @Test("Suggested titles use the first non-empty line, cut to 60 characters")
     func suggestedTitle() {
         #expect(PanelNavigationState.suggestedTitle(for: TestFixtures.clip(1, preview: "\n  Hello world  \nnext")) == "Hello world")
-        #expect(PanelNavigationState.suggestedTitle(for: TestFixtures.clip(1, preview: "   ")) == "Snippet")
+        #expect(PanelNavigationState.suggestedTitle(for: TestFixtures.clip(1, preview: "   ")) == "未命名片段")
         #expect(PanelNavigationState.suggestedTitle(for: TestFixtures.clip(1, preview: String(repeating: "x", count: 80))).count == 60)
+    }
+
+    @MainActor
+    @Test("Built-in __uncategorized__ group displays as 未分组 while custom groups keep their name")
+    func uncategorizedGroupDisplayName() {
+        let state = PanelNavigationState(dataSource: .unavailable)
+        let uncategorized = TestFixtures.snippetGroup(PanelNavigationState.defaultGroupID, name: "Uncategorized")
+        let work = TestFixtures.snippetGroup("work", name: "工作")
+        let uncategorizedSnippet = TestFixtures.snippet("a", group: uncategorized, title: "随手记")
+        let workSnippet = TestFixtures.snippet("b", group: work, title: "周报")
+        state.apply(snippetGroups: [uncategorized, work], snippets: [uncategorizedSnippet, workSnippet])
+
+        #expect(uncategorized.displayName == "未分组")
+        #expect(work.displayName == "工作")
+        #expect(state.groupName(for: uncategorizedSnippet) == "未分组")
+        #expect(state.groupName(for: workSnippet) == "工作")
+        #expect(PanelNavigationState.displayName(forGroupID: "__uncategorized__", rawName: "任意") == "未分组")
     }
 }

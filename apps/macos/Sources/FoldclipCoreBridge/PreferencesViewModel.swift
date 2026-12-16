@@ -13,11 +13,11 @@ public enum PreferencesTab: String, CaseIterable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .general: "General"
-        case .history: "History & Display"
-        case .shortcuts: "Shortcuts"
-        case .privacy: "Privacy"
-        case .sync: "Sync & Storage"
+        case .general: "通用"
+        case .history: "历史与显示"
+        case .shortcuts: "快捷键"
+        case .privacy: "隐私与排除"
+        case .sync: "同步与存储"
         }
     }
 }
@@ -52,7 +52,7 @@ public struct ShortcutConflict: Error, Equatable, LocalizedError {
     public let shortcut: HotkeyShortcut
 
     public var errorDescription: String? {
-        "\(other.title) already uses \(shortcut.displayString)."
+        "「\(other.title)」已占用 \(shortcut.displayString)。"
     }
 }
 
@@ -178,7 +178,7 @@ public final class PreferencesViewModel {
         appliedConfig = snapshot.config
         configForm = SharedConfigForm(config: snapshot.config)
         configWarnings = snapshot.warnings
-        statusMessage = "Shared settings saved to config.toml."
+        statusMessage = "共享配置已保存到 config.toml。"
     }
 
     public func revertSharedConfig() {
@@ -214,10 +214,9 @@ public final class PreferencesViewModel {
     }
 
     public static func syncFolderSwitchedNotice(to new: String, previous: String?) -> String {
-        var notice = "Switched the Sync Folder to \(new)."
+        var notice = "已将同步文件夹切换至 \(new)。"
         if let previous {
-            notice += " The previous folder (\(previous)) was left untouched — copy its files"
-                + " into the new folder by hand if you want to merge them."
+            notice += "原目录（\(previous)）中的文件保持原样未动，如需合并请手动复制至新目录。"
         }
         return notice
     }
@@ -243,7 +242,7 @@ public final class PreferencesViewModel {
         store.refresh()
         loadConfig()
         refreshStorage()
-        statusMessage = "Reconciled with the Sync Folder."
+        statusMessage = "已完成同步文件夹对账。"
     }
 
     public func revealSyncFolderInFinder() {
@@ -362,17 +361,17 @@ public final class PreferencesViewModel {
         try store.rebuildLocalCache()
         loadConfig()
         refreshStorage()
-        statusMessage = "Local Cache rebuilt from the Sync Folder."
+        statusMessage = "已根据同步文件夹重建本机缓存。"
     }
 
     public func copyGitignoreTemplate() {
         copyToPasteboard(SyncIgnoreTemplates.gitignore)
-        statusMessage = ".gitignore template copied."
+        statusMessage = "已复制 .gitignore 忽略模板。"
     }
 
     public func copyStignoreTemplate() {
         copyToPasteboard(SyncIgnoreTemplates.stignore)
-        statusMessage = ".stignore template copied."
+        statusMessage = "已复制 .stignore 忽略模板。"
     }
 }
 

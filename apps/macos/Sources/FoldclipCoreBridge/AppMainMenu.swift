@@ -9,22 +9,22 @@ public enum AppMainMenu {
         let mainMenu = NSMenu()
 
         let appMenu = NSMenu(title: appName)
-        appMenu.addItem(withTitle: "About \(appName)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "关于 \(appName)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(menuItem("Quit \(appName)", action: #selector(NSApplication.terminate(_:)), key: "q", modifiers: [.command]))
+        appMenu.addItem(menuItem("退出 \(appName)", action: #selector(NSApplication.terminate(_:)), key: "q", modifiers: [.command]))
         let appItem = mainMenu.addItem(withTitle: appName, action: nil, keyEquivalent: "")
         appItem.submenu = appMenu
 
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(menuItem("Undo", action: Selector(("undo:")), key: "z", modifiers: [.command]))
-        editMenu.addItem(menuItem("Redo", action: Selector(("redo:")), key: "z", modifiers: [.command, .shift]))
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(menuItem("撤销", action: Selector(("undo:")), key: "z", modifiers: [.command]))
+        editMenu.addItem(menuItem("重做", action: Selector(("redo:")), key: "z", modifiers: [.command, .shift]))
         editMenu.addItem(.separator())
-        editMenu.addItem(menuItem("Cut", action: #selector(NSText.cut(_:)), key: "x", modifiers: [.command]))
-        editMenu.addItem(menuItem("Copy", action: #selector(NSText.copy(_:)), key: "c", modifiers: [.command]))
-        editMenu.addItem(menuItem("Paste", action: #selector(NSText.paste(_:)), key: "v", modifiers: [.command]))
+        editMenu.addItem(menuItem("剪切", action: #selector(NSText.cut(_:)), key: "x", modifiers: [.command]))
+        editMenu.addItem(menuItem("复制", action: #selector(NSText.copy(_:)), key: "c", modifiers: [.command]))
+        editMenu.addItem(menuItem("粘贴", action: #selector(NSText.paste(_:)), key: "v", modifiers: [.command]))
         editMenu.addItem(.separator())
-        editMenu.addItem(menuItem("Select All", action: #selector(NSText.selectAll(_:)), key: "a", modifiers: [.command]))
-        let editItem = mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+        editMenu.addItem(menuItem("全选", action: #selector(NSText.selectAll(_:)), key: "a", modifiers: [.command]))
+        let editItem = mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "")
         editItem.submenu = editMenu
 
         return mainMenu

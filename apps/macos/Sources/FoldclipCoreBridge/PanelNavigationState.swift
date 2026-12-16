@@ -193,7 +193,8 @@ public final class PanelNavigationState {
 
     /// Name of the Snippet Group owning `snippet`.
     public func groupName(for snippet: SnippetSummary) -> String {
-        snippetGroups.first { $0.id == snippet.groupId }?.name ?? snippet.groupName
+        let rawName = snippetGroups.first { $0.id == snippet.groupId }?.name ?? snippet.groupName
+        return Self.displayName(forGroupID: snippet.groupId, rawName: rawName)
     }
 
     /// Clips in the currently expanded Fold Group, or the recent list when none is expanded.
@@ -535,12 +536,18 @@ public final class PanelNavigationState {
             .split(whereSeparator: \.isNewline)
             .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
             .trimmingCharacters(in: .whitespaces) ?? ""
-        guard !line.isEmpty else { return "Snippet" }
+        guard !line.isEmpty else { return "未命名片段" }
         return String(line.prefix(60))
     }
 
     /// The core's default group.
-    public static let defaultGroupID = "__uncategorized__"
+    nonisolated public static let defaultGroupID = "__uncategorized__"
+    nonisolated public static let uncategorizedGroupDisplayName = "未分组"
+    nonisolated public static let defaultCreatedGroupName = "默认片段"
+
+    nonisolated public static func displayName(forGroupID id: String, rawName: String) -> String {
+        id == defaultGroupID ? uncategorizedGroupDisplayName : rawName
+    }
 
     // MARK: - Group helpers
 
@@ -583,5 +590,11 @@ public final class PanelNavigationState {
 
     public func snippetHeaderIndex(_ id: String) -> Int? {
         rows.firstIndex { if case .snippetGroup(let group) = $0 { return group.id == id }; return false }
+    }
+}
+
+public extension SnippetGroup {
+    var displayName: String {
+        PanelNavigationState.displayName(forGroupID: id, rawName: name)
     }
 }
