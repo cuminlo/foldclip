@@ -215,13 +215,13 @@ public final class PreviewPopoverController {
                         failureText = "无法解码该图片。"
                     }
                 } catch {
-                    failureText = error.localizedDescription
+                    failureText = FoldclipStore.userFacingErrorMessage(for: error)
                 }
             } else {
                 do {
                     text = try store.clipText(relativePath: relativePath)
                 } catch {
-                    failureText = error.localizedDescription
+                    failureText = FoldclipStore.userFacingErrorMessage(for: error)
                 }
             }
         case .snippet(let relativePath):
@@ -558,7 +558,7 @@ public final class FloatingPanelController {
         do {
             request = try pasteRequest(for: selection)
         } catch {
-            notify(error.localizedDescription)
+            notify(FoldclipStore.userFacingErrorMessage(for: error))
             return
         }
         // The panel must be gone before the previous application is reactivated for ⌘V.
@@ -628,7 +628,7 @@ public final class FloatingPanelController {
                 notify("已置顶")
             }
         } catch {
-            notify(error.localizedDescription)
+            notify(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 
@@ -643,7 +643,7 @@ public final class FloatingPanelController {
             preview.dismiss()
             notify("已删除")
         } catch {
-            notify(error.localizedDescription)
+            notify(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 
@@ -688,7 +688,7 @@ public final class FloatingPanelController {
             state.cancelSnippetSave()
             notify("已转存为片段")
         } catch {
-            notify(error.localizedDescription)
+            notify(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 
@@ -799,7 +799,7 @@ public final class FloatingPanelController {
             _ = try dependencies.store.clearHistory()
             notify("历史已清空")
         } catch {
-            notify(error.localizedDescription)
+            notify(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 }

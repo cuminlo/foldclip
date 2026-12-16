@@ -567,12 +567,57 @@ public final class FoldclipStore {
     }
 
     private func describe(_ error: Error) -> String {
+        Self.userFacingErrorMessage(for: error)
+    }
+
+    /// Maps FFI, Cocoa, and Swift errors into user-facing Simplified Chinese messages instead of
+    /// surfacing raw `String(reflecting: CoreError)` strings in Toast, preview, or settings UI.
+    nonisolated public static func userFacingErrorMessage(for error: Error) -> String {
+        if let coreError = error as? CoreError {
+            return coreError.userFacingMessage
+        }
+        if let storeError = error as? FoldclipStoreError, let description = storeError.errorDescription {
+            return description
+        }
+        if let cocoa = error as? CocoaError, cocoa.code == .fileNoSuchFile {
+            return "找不到对应的文件或剪贴条目。"
+        }
         if let localized = error as? LocalizedError, let description = localized.errorDescription {
             return description
         }
-        if let core = error as? CoreError {
-            return "\(core)"
-        }
         return error.localizedDescription
+    }
+}
+
+public extension CoreError {
+    var userFacingMessage: String {
+        switch self {
+        case .Io(let message):
+            "文件读写失败：\(message)"
+        case .InvalidPath(let message):
+            "无效路径：\(message)"
+        case .InvalidConfig(let message):
+            "配置无效：\(message)"
+        case .PayloadTooLarge(let kind, _, let maxBytes):
+            "内容超出体积上限（\(kind == .image ? "图片" : "文本")上限为 \(ByteCountFormatter.string(fromByteCount: Int64(clamping: maxBytes), countStyle: .file))）。"
+        case .InvalidImage:
+            "无法解码该图片。"
+        case .InvalidTimestamp(let valueMs):
+            "时间戳无效（\(valueMs)）。"
+        case .NotFound(let message):
+            "未找到目标项目：\(message)"
+        case .AlreadyExists(let message):
+            "目标项目已存在：\(message)"
+        case .InvalidInput(let message):
+            "输入无效：\(message)"
+        case .InvalidUtf8(let path, _):
+            "文件「\(path)」不是有效的 UTF-8 文本。"
+        case .WriteVerificationFailed(let path, _, _):
+            "写入校验失败：\(path)"
+        case .LocalCache(let message):
+            "本机缓存读写失败：\(message)"
+        case .Serialization(let message):
+            "数据格式解析失败：\(message)"
+        }
     }
 }

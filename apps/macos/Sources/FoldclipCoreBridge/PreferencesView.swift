@@ -401,6 +401,6 @@ private func perform(_ model: PreferencesViewModel, _ operation: () throws -> Vo
     do {
         try operation()
     } catch {
-        model.lastError = error.localizedDescription
+        model.lastError = FoldclipStore.userFacingErrorMessage(for: error)
     }
 }

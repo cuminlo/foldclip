@@ -336,6 +336,16 @@ struct FoldclipStoreTests {
         #expect(store.isEngineOpen)
         #expect(store.syncFolderPath == fixture.folderA.path)
     }
+
+    @Test("CoreError and missing-file CocoaError map to user-facing Simplified Chinese messages")
+    func userFacingErrorMessages() {
+        #expect(FoldclipStore.userFacingErrorMessage(for: CoreError.NotFound(message: "clip.txt")) == "未找到目标项目：clip.txt")
+        #expect(FoldclipStore.userFacingErrorMessage(for: CoreError.InvalidImage(message: "bad header")) == "无法解码该图片。")
+        #expect(FoldclipStore.userFacingErrorMessage(for: CoreError.PayloadTooLarge(kind: .text, byteSize: 5_000_000, maxBytes: 2_097_152)).contains("文本"))
+        #expect(FoldclipStore.userFacingErrorMessage(for: CoreError.LocalCache(message: "sqlite busy")) == "本机缓存读写失败：sqlite busy")
+        #expect(FoldclipStore.userFacingErrorMessage(for: CocoaError(.fileNoSuchFile)) == "找不到对应的文件或剪贴条目。")
+        #expect(FoldclipStore.userFacingErrorMessage(for: FoldclipStoreError.engineNotOpen) == "同步文件夹尚未打开。")
+    }
 }
 
 enum TestError: Error {

@@ -138,7 +138,7 @@ public final class PreferencesViewModel {
             appliedConfig = snapshot.config
             configWarnings = snapshot.warnings
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
         }
     }
 
@@ -209,7 +209,7 @@ public final class PreferencesViewModel {
             loadConfig()
             refreshStorage()
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
         }
     }
 
@@ -233,7 +233,7 @@ public final class PreferencesViewModel {
             loadConfig()
             refreshStorage()
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
         }
     }
 
@@ -258,7 +258,7 @@ public final class PreferencesViewModel {
                 try launchAtLoginController.disable()
             }
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
         }
         launchAtLoginEnabled = launchAtLoginController.isEnabled
     }

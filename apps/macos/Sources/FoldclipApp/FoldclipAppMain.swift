@@ -94,7 +94,7 @@ final class FoldclipServices {
                     store.refresh()
                     panel.showNotice("已完成同步文件夹对账")
                 } catch {
-                    panel.showNotice(error.localizedDescription)
+                    panel.showNotice(FoldclipStore.userFacingErrorMessage(for: error))
                 }
             },
             dismissConflicts: { [store] in store.clearSnippetConflicts() },
