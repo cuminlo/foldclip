@@ -95,6 +95,16 @@ public final class PreferencesViewModel {
         MaccyImporter.defaultDatabaseURLs
     }
 
+    /// Standard Clipy 1.4+ SQLite database location.
+    public nonisolated static var defaultClipyDatabaseURLs: [URL] {
+        ClipyImporter.defaultDatabaseURLs
+    }
+
+    /// Legacy Clipy 1.2.x Realm store location (`default.realm`).
+    public nonisolated static var defaultClipyLegacyRealmURLs: [URL] {
+        ClipyImporter.defaultLegacyRealmURLs
+    }
+
     public let store: FoldclipStore
     public let preferences: LocalPreferencesStore
     /// Key-down monitor used by the Shortcuts tab while a combination is being recorded.
@@ -109,6 +119,8 @@ public final class PreferencesViewModel {
     @ObservationIgnored private let notifyShortcutsChanged: () -> Void
     @ObservationIgnored private let resolveApplication: @MainActor (String) -> ResolvedApplicationInfo
     @ObservationIgnored private let maccyDatabaseCandidates: [URL]
+    @ObservationIgnored private let clipyDatabaseCandidates: [URL]
+    @ObservationIgnored private let clipyLegacyRealmCandidates: [URL]
     @ObservationIgnored private var isResolvingBlockedApplications = false
 
     /// Text fields being edited; `appliedConfig` is what `config.toml` last held.
@@ -136,6 +148,15 @@ public final class PreferencesViewModel {
     public private(set) var pendingMaccyImport: MaccyImportPreview?
     public var isMaccyImportPresented = false
     public private(set) var lastMaccyImportResult: MaccyImportResult?
+    /// Detected Clipy 1.4+ `sqlite.db`, if the standard location exists.
+    public private(set) var clipyDatabaseURL: URL?
+    /// Whether the detected Clipy database exists but cannot be read directly.
+    public private(set) var clipyImportNeedsAuthorization = false
+    /// Detected legacy Clipy 1.2.x `default.realm`, when no SQLite database exists.
+    public private(set) var clipyLegacyRealmURL: URL?
+    public private(set) var pendingClipyImport: ClipyImportPreview?
+    public var isClipyImportPresented = false
+    public private(set) var lastClipyImportResult: ClipyImportResult?
     /// The group whose last recording collided with another group's shortcut.
     public private(set) var shortcutConflict: ShortcutConflict?
     /// The group currently being recorded by `ShortcutRecorderControl`.
@@ -150,7 +171,9 @@ public final class PreferencesViewModel {
         copyToPasteboard: ((String) -> Void)? = nil,
         notifyShortcutsChanged: @escaping () -> Void = {},
         resolveApplication: @escaping @MainActor (String) -> ResolvedApplicationInfo = PreferencesViewModel.resolveWorkspaceApplication,
-        maccyDatabaseCandidates: [URL] = PreferencesViewModel.defaultMaccyDatabaseURLs
+        maccyDatabaseCandidates: [URL] = PreferencesViewModel.defaultMaccyDatabaseURLs,
+        clipyDatabaseCandidates: [URL] = PreferencesViewModel.defaultClipyDatabaseURLs,
+        clipyLegacyRealmCandidates: [URL] = PreferencesViewModel.defaultClipyLegacyRealmURLs
     ) {
         self.store = store
         self.preferences = preferences
@@ -161,6 +184,8 @@ public final class PreferencesViewModel {
         self.notifyShortcutsChanged = notifyShortcutsChanged
         self.resolveApplication = resolveApplication
         self.maccyDatabaseCandidates = maccyDatabaseCandidates
+        self.clipyDatabaseCandidates = clipyDatabaseCandidates
+        self.clipyLegacyRealmCandidates = clipyLegacyRealmCandidates
     }
 
     // MARK: - Lifecycle
@@ -197,6 +222,7 @@ public final class PreferencesViewModel {
     public func refreshStorage() {
         localCacheBytes = store.localCacheByteCount()
         refreshMaccyImportAvailability()
+        refreshClipyImportAvailability()
     }
 
     public var isMaccyImportAvailable: Bool {
@@ -212,6 +238,28 @@ public final class PreferencesViewModel {
         let detected = MaccyImporter.detectDatabase(in: maccyDatabaseCandidates)
         maccyDatabaseURL = detected?.url
         maccyImportNeedsAuthorization = detected?.needsAuthorization ?? false
+    }
+
+    public var isClipyImportAvailable: Bool {
+        clipyDatabaseURL != nil
+    }
+
+    public var isClipyLegacyRealmDetected: Bool {
+        clipyLegacyRealmURL != nil
+    }
+
+    public var clipyImportPromptMessage: String? {
+        pendingClipyImport.map(Self.formatClipyImportPrompt)
+    }
+
+    /// Refreshes detection of Clipy's SQLite database and legacy Realm store.
+    public func refreshClipyImportAvailability() {
+        let detected = ClipyImporter.detectDatabase(in: clipyDatabaseCandidates)
+        clipyDatabaseURL = detected?.url
+        clipyImportNeedsAuthorization = detected?.needsAuthorization ?? false
+        clipyLegacyRealmURL = detected == nil
+            ? ClipyImporter.detectLegacyRealm(in: clipyLegacyRealmCandidates)
+            : nil
     }
 
     // MARK: - Shared config (config.toml)
@@ -540,6 +588,8 @@ public final class PreferencesViewModel {
         lastImportReport = nil
         lastMaccyImportResult = nil
         pendingMaccyImport = nil
+        lastClipyImportResult = nil
+        pendingClipyImport = nil
         importSummaryMessage = nil
         importErrorMessage = nil
     }
@@ -633,9 +683,10 @@ public final class PreferencesViewModel {
                 report: report,
                 skippedUnsupported: extraction.skippedUnsupported
             )
-            importSummaryMessage = Self.formatMaccyImportSummary(
+            importSummaryMessage = Self.formatImportSummary(
                 report,
-                skippedUnsupported: extraction.skippedUnsupported
+                additionalSkippedCount: extraction.skippedUnsupported,
+                skippedLabel: "跳过"
             )
             refreshStorage()
             return report
@@ -649,6 +700,95 @@ public final class PreferencesViewModel {
         }
     }
 
+    @discardableResult
+    public func prepareClipyImport(from url: URL? = nil) throws -> ClipyImportPreview {
+        let sourceURL = url ?? clipyDatabaseURL
+        isImporting = true
+        defer { isImporting = false }
+        clearImportFeedback()
+        lastError = nil
+
+        do {
+            guard let sourceURL else {
+                throw ClipyImportError.databaseNotFound
+            }
+            let summary = try ClipyImporter.summary(from: sourceURL)
+            let history = try store.config().config.history
+            let preview = ClipyImportPreview(
+                sourceURL: sourceURL,
+                historyEntries: summary.historyEntries,
+                snippetGroupCount: summary.snippetGroupCount,
+                snippetCount: summary.snippetCount,
+                maxHistoryItems: history.maxItems,
+                maxHistoryAgeDays: history.maxAgeDays
+            )
+            pendingClipyImport = preview
+            return preview
+        } catch {
+            pendingClipyImport = nil
+            importErrorMessage = FoldclipStore.userFacingErrorMessage(for: error)
+            refreshClipyImportAvailability()
+            throw error
+        }
+    }
+
+    public func cancelClipyImport() {
+        isClipyImportPresented = false
+        pendingClipyImport = nil
+    }
+
+    @discardableResult
+    public func confirmClipyImport() throws -> ExternalImportReport {
+        guard let preview = pendingClipyImport else {
+            throw ClipyImportError.noPendingImport
+        }
+        pendingClipyImport = nil
+        isImporting = true
+        defer { isImporting = false }
+        importErrorMessage = nil
+        lastError = nil
+
+        do {
+            let extraction = try ClipyImporter.extract(from: preview.sourceURL)
+            let report = try store.importExternalBatch(
+                ExternalImportRequest(
+                    clips: extraction.clips,
+                    snippetGroups: extraction.snippetGroups,
+                    clipySnippetsXml: nil
+                )
+            )
+            lastImportReport = report
+            lastClipyImportResult = ClipyImportResult(
+                report: report,
+                skippedUnsupported: extraction.skippedUnsupported
+            )
+            importSummaryMessage = Self.formatImportSummary(
+                report,
+                additionalSkippedCount: extraction.skippedUnsupported,
+                skippedLabel: "跳过"
+            )
+            refreshStorage()
+            return report
+        } catch {
+            lastImportReport = nil
+            lastClipyImportResult = nil
+            importSummaryMessage = nil
+            importErrorMessage = FoldclipStore.userFacingErrorMessage(for: error)
+            refreshClipyImportAvailability()
+            throw error
+        }
+    }
+
+    public static func formatClipyImportPrompt(_ preview: ClipyImportPreview) -> String {
+        let itemLimit = preview.maxHistoryItems == 0 ? "不限" : "最多 \(preview.maxHistoryItems) 条"
+        let ageLimit = preview.maxHistoryAgeDays == 0 ? "不限" : "最多 \(preview.maxHistoryAgeDays) 天"
+        var counts = "待导入历史 \(preview.historyEntries) 条"
+        if preview.snippetGroupCount > 0 || preview.snippetCount > 0 {
+            counts += "，片段分组 \(preview.snippetGroupCount) 个（片段 \(preview.snippetCount) 条）"
+        }
+        return "\(counts)。当前保留上限：历史条数\(itemLimit)、保留时长\(ageLimit)；超出上限的历史条目将在导入后按保留策略清理。"
+    }
+
     public static func formatMaccyImportPrompt(_ preview: MaccyImportPreview) -> String {
         let itemLimit = preview.maxHistoryItems == 0 ? "不限" : "最多 \(preview.maxHistoryItems) 条"
         let ageLimit = preview.maxHistoryAgeDays == 0 ? "不限" : "最多 \(preview.maxHistoryAgeDays) 天"
@@ -657,17 +797,6 @@ public final class PreferencesViewModel {
 
     public static func formatImportSummary(_ report: ExternalImportReport) -> String {
         formatImportSummary(report, additionalSkippedCount: 0, skippedLabel: "忽略无效")
-    }
-
-    static func formatMaccyImportSummary(
-        _ report: ExternalImportReport,
-        skippedUnsupported: Int
-    ) -> String {
-        formatImportSummary(
-            report,
-            additionalSkippedCount: skippedUnsupported,
-            skippedLabel: "跳过"
-        )
     }
 
     private static func formatImportSummary(

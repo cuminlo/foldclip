@@ -440,11 +440,25 @@ private struct SyncStorageTab: View {
                         Button("从 Maccy 导入") { beginMaccyImport() }
                             .disabled(model.isImporting)
                     }
+                    if model.isClipyImportAvailable {
+                        Button("从 Clipy 导入") { beginClipyImport() }
+                            .disabled(model.isImporting)
+                    }
                     Button("导入 Clipy snippets.xml…") { chooseClipySnippetsFile() }
                         .disabled(model.isImporting)
                 }
                 if model.maccyImportNeedsAuthorization {
                     Text("无法直接读取 Maccy 数据，点击「从 Maccy 导入」后将打开文件选择器，请选择 Storage.sqlite 以授权访问。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if model.clipyImportNeedsAuthorization {
+                    Text("无法直接读取 Clipy 数据，点击「从 Clipy 导入」后将打开文件选择器，请选择 sqlite.db 以授权访问。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if model.isClipyLegacyRealmDetected {
+                    Text("检测到旧版 Clipy 数据文件 default.realm。旧版 Realm 数据库不支持直接读取，请在 Clipy 中导出 snippets.xml 后使用上方「导入 Clipy snippets.xml…」导入。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -476,17 +490,26 @@ private struct SyncStorageTab: View {
         .onAppear {
             model.refreshStorage()
         }
-        .alert("从 Maccy 导入", isPresented: $model.isMaccyImportPresented) {
-            Button("取消", role: .cancel) {
-                model.cancelMaccyImport()
-            }
-            Button("开始导入") {
+        .externalImportAlert(
+            title: "从 Maccy 导入",
+            isPresented: $model.isMaccyImportPresented,
+            prompt: model.maccyImportPromptMessage,
+            cancel: model.cancelMaccyImport,
+            confirm: {
                 model.isMaccyImportPresented = false
                 _ = try? model.confirmMaccyImport()
             }
-        } message: {
-            Text(model.maccyImportPromptMessage ?? "")
-        }
+        )
+        .externalImportAlert(
+            title: "从 Clipy 导入",
+            isPresented: $model.isClipyImportPresented,
+            prompt: model.clipyImportPromptMessage,
+            cancel: model.cancelClipyImport,
+            confirm: {
+                model.isClipyImportPresented = false
+                _ = try? model.confirmClipyImport()
+            }
+        )
     }
 
     private func statRow(_ title: String, value: String) -> some View {
@@ -497,15 +520,34 @@ private struct SyncStorageTab: View {
     }
 
     private func beginMaccyImport() {
-        if model.maccyImportNeedsAuthorization {
-            chooseMaccyDatabaseFile()
+        beginDatabaseImport(
+            needsAuthorization: model.maccyImportNeedsAuthorization,
+            chooseFile: chooseMaccyDatabaseFile,
+            prepare: { try model.prepareMaccyImport() },
+            present: { model.isMaccyImportPresented = true },
+            isAuthorizationError: { error in
+                guard case MaccyImportError.authorizationRequired = error else { return false }
+                return true
+            }
+        )
+    }
+
+    private func beginDatabaseImport(
+        needsAuthorization: Bool,
+        chooseFile: () -> Void,
+        prepare: () throws -> Void,
+        present: () -> Void,
+        isAuthorizationError: (Error) -> Bool
+    ) {
+        if needsAuthorization {
+            chooseFile()
             return
         }
         do {
-            _ = try model.prepareMaccyImport()
-            model.isMaccyImportPresented = true
-        } catch MaccyImportError.authorizationRequired {
-            chooseMaccyDatabaseFile()
+            try prepare()
+            present()
+        } catch where isAuthorizationError(error) {
+            chooseFile()
         } catch {
             // The view model publishes the user-facing message in `importErrorMessage`.
         }
@@ -530,16 +572,52 @@ private struct SyncStorageTab: View {
         return panel
     }
 
-    private func chooseMaccyDatabaseFile() {
-        let panel = makeImportOpenPanel(
-            title: "选择 Maccy Storage.sqlite",
-            prompt: "选择",
-            directoryURL: model.maccyDatabaseURL?.deletingLastPathComponent()
+    private func beginClipyImport() {
+        beginDatabaseImport(
+            needsAuthorization: model.clipyImportNeedsAuthorization,
+            chooseFile: chooseClipyDatabaseFile,
+            prepare: { try model.prepareClipyImport() },
+            present: { model.isClipyImportPresented = true },
+            isAuthorizationError: { error in
+                guard case ClipyImportError.authorizationRequired = error else { return false }
+                return true
+            }
         )
-        panel.begin { [model] response in
+    }
+
+    private func chooseClipyDatabaseFile() {
+        chooseDatabaseFile(
+            title: "选择 Clipy sqlite.db",
+            directoryURL: model.clipyDatabaseURL?.deletingLastPathComponent(),
+            prepare: { try model.prepareClipyImport(from: $0) },
+            present: { model.isClipyImportPresented = true }
+        )
+    }
+
+    private func chooseMaccyDatabaseFile() {
+        chooseDatabaseFile(
+            title: "选择 Maccy Storage.sqlite",
+            directoryURL: model.maccyDatabaseURL?.deletingLastPathComponent(),
+            prepare: { try model.prepareMaccyImport(from: $0) },
+            present: { model.isMaccyImportPresented = true }
+        )
+    }
+
+    private func chooseDatabaseFile(
+        title: String,
+        directoryURL: URL?,
+        prepare: @escaping (URL) throws -> Void,
+        present: @escaping () -> Void
+    ) {
+        let panel = makeImportOpenPanel(
+            title: title,
+            prompt: "选择",
+            directoryURL: directoryURL
+        )
+        panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            if (try? model.prepareMaccyImport(from: url)) != nil {
-                model.isMaccyImportPresented = true
+            if (try? prepare(url)) != nil {
+                present()
             }
         }
     }
@@ -553,6 +631,23 @@ private struct SyncStorageTab: View {
         panel.begin { [model] response in
             guard response == .OK, let url = panel.url else { return }
             _ = try? model.importClipySnippetsXML(from: url)
+        }
+    }
+}
+
+private extension View {
+    func externalImportAlert(
+        title: String,
+        isPresented: Binding<Bool>,
+        prompt: String?,
+        cancel: @escaping () -> Void,
+        confirm: @escaping () -> Void
+    ) -> some View {
+        alert(title, isPresented: isPresented) {
+            Button("取消", role: .cancel, action: cancel)
+            Button("开始导入", action: confirm)
+        } message: {
+            Text(prompt ?? "")
         }
     }
 }
