@@ -346,10 +346,10 @@ struct FloatingPanelView: View {
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    RoundedRectangle(cornerRadius: FoldclipTheme.Radius.keycap, style: .continuous)
                         .fill(Color.primary.opacity(0.08))
                 )
-                .adaptiveSurfaceOutline(cornerRadius: 4)
+                .adaptiveSurfaceOutline(cornerRadius: FoldclipTheme.Radius.keycap)
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -367,10 +367,8 @@ private struct PanelRowView: View {
         outer: FoldclipTheme.Radius.panel,
         padding: rowHorizontalInset
     )
-    private static let thumbnailCornerRadius = FoldclipTheme.Radius.inner(
-        outer: FoldclipTheme.Radius.row,
-        padding: 2
-    )
+    // Compact 30x22 thumbnail uses a 4pt continuous corner radius for balanced proportions.
+    private static let thumbnailCornerRadius: CGFloat = 4
 
     let row: PanelRow
     let isSelected: Bool
@@ -485,28 +483,23 @@ private struct PanelRowView: View {
                     .foregroundStyle(isSelected ? .secondary : .tertiary)
             }
         case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
-            Group {
-                if query.isEmpty {
-                    Text(clip.previewText)
-                } else {
-                    highlighted(clip.previewText)
-                }
-            }
-            .font(.system(size: 13))
-            .lineLimit(1)
-            .truncationMode(.tail)
+            rowTitleText(clip.previewText)
         case .snippet(let snippet), .searchSnippet(let snippet):
-            Group {
-                if query.isEmpty {
-                    Text(snippet.title)
-                } else {
-                    highlighted(snippet.title)
-                }
-            }
-            .font(.system(size: 13))
-            .lineLimit(1)
-            .truncationMode(.tail)
+            rowTitleText(snippet.title)
         }
+    }
+
+    private func rowTitleText(_ text: String) -> some View {
+        Group {
+            if query.isEmpty {
+                Text(text)
+            } else {
+                highlighted(text)
+            }
+        }
+        .font(.system(size: 13))
+        .lineLimit(1)
+        .truncationMode(.tail)
     }
 
     private var secondary: String? {

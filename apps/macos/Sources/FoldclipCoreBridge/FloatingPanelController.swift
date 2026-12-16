@@ -59,10 +59,22 @@ final class FloatingPanel: NSPanel {
     }
 }
 
+// MARK: - Helpers
+
+private func configureRoundedPanelLayer(_ view: NSView, cornerRadius: CGFloat = FoldclipTheme.Radius.panel) {
+    view.wantsLayer = true
+    view.layer?.cornerRadius = cornerRadius
+    view.layer?.cornerCurve = .continuous
+    view.layer?.masksToBounds = true
+}
+
 // MARK: - Toast
 
 private final class AdaptiveBorderEffectView: NSVisualEffectView {
-    override init(frame frameRect: NSRect) {
+    private let cornerRadius: CGFloat
+
+    init(frame frameRect: NSRect, cornerRadius: CGFloat = FoldclipTheme.Radius.panel) {
+        self.cornerRadius = cornerRadius
         super.init(frame: frameRect)
         configureLayer()
     }
@@ -88,10 +100,7 @@ private final class AdaptiveBorderEffectView: NSVisualEffectView {
     }
 
     private func configureLayer() {
-        wantsLayer = true
-        layer?.cornerRadius = FoldclipTheme.Radius.panel
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
+        configureRoundedPanelLayer(self, cornerRadius: cornerRadius)
         updateAdaptiveBorder()
     }
 
@@ -290,10 +299,7 @@ public final class PreviewPopoverController {
         let panel = NonKeyPanel(contentRect: NSRect(origin: .zero, size: Self.size))
         let hosting = NSHostingView(rootView: PreviewPopoverView(controller: self))
         hosting.frame = NSRect(origin: .zero, size: Self.size)
-        hosting.wantsLayer = true
-        hosting.layer?.cornerRadius = FoldclipTheme.Radius.panel
-        hosting.layer?.cornerCurve = .continuous
-        hosting.layer?.masksToBounds = true
+        configureRoundedPanelLayer(hosting)
         panel.contentView = hosting
         self.panel = panel
         return panel
@@ -482,10 +488,7 @@ public final class FloatingPanelController {
         if let panel { return panel }
         let panel = FloatingPanel(contentRect: NSRect(origin: .zero, size: Self.panelSize))
         let hosting = NSHostingView(rootView: FloatingPanelView(controller: self))
-        hosting.wantsLayer = true
-        hosting.layer?.cornerRadius = FoldclipTheme.Radius.panel
-        hosting.layer?.cornerCurve = .continuous
-        hosting.layer?.masksToBounds = true
+        configureRoundedPanelLayer(hosting)
         panel.contentView = hosting
         panel.onResignKey = { [weak self] in
             // Focus went elsewhere by itself: do not steal it back.

@@ -12,8 +12,11 @@ struct FoldclipThemeTests {
         let capsuleInnerRadius = FoldclipTheme.Radius.inner(outer: controlRadius, padding: 2)
         #expect(capsuleInnerRadius == 4)
 
-        let thumbnailRadius = FoldclipTheme.Radius.inner(outer: FoldclipTheme.Radius.row, padding: 2)
-        #expect(thumbnailRadius == 4)
+        let previewImageRadius = FoldclipTheme.Radius.inner(
+            outer: FoldclipTheme.Radius.panel,
+            padding: FoldclipTheme.Spacing.sm
+        )
+        #expect(previewImageRadius == 4)
 
         #expect(FoldclipTheme.Radius.inner(outer: 8, padding: 8) == 0)
         #expect(FoldclipTheme.Radius.inner(outer: 8, padding: 12) == 0)
