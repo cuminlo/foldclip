@@ -531,16 +531,13 @@ public final class PanelNavigationState {
 
     // MARK: - Selection
 
-    public func select(index: Int, scrollToSelection: Bool = false, focusMainList: Bool = false) {
+    public func select(index: Int, focusMainList: Bool = false) {
         guard rows.indices.contains(index) else { return }
         if focusMainList {
             focusTarget = .mainList
         }
         if index != selectedIndex {
             selectedIndex = index
-        }
-        if scrollToSelection {
-            selectionScrollRequestID &+= 1
         }
     }
 
@@ -553,14 +550,11 @@ public final class PanelNavigationState {
         selectionScrollRequestID &+= 1
     }
 
-    public func selectFlyout(index: Int, focusFlyout: Bool = false, scrollToSelection: Bool = false) {
+    public func selectFlyout(index: Int, focusFlyout: Bool = false) {
         guard flyoutRows.indices.contains(index) else { return }
         flyoutSelectedIndex = index
         if focusFlyout {
             focusTarget = .flyout
-        }
-        if scrollToSelection {
-            flyoutScrollRequestID &+= 1
         }
     }
 

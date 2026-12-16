@@ -1241,5 +1241,34 @@ struct FloatingPanelControllerTests {
         #expect(state.rows[2].isGroupHeader)
         #expect(!controller.isPreviewShown)
         #expect(controller.previewText == nil)
+
+        // Hovering another row while Space explicit preview is open does not downgrade it to hover preview.
+        controller.handleKey(.up)
+        controller.handleKey(.space)
+        #expect(controller.isPreviewShown)
+        #expect(controller.previewText == row1Text)
+        controller.hover(index: 0, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(250))
+        controller.hover(index: 0, isHovering: false)
+        harness.scheduler.advance(by: .milliseconds(300))
+        #expect(controller.isPreviewShown)
+        #expect(controller.previewText == row1Text)
+        controller.handleKey(.space)
+        #expect(!controller.isPreviewShown)
+
+        // Dismissing preview while pointer is inside preview resets isPointerInPreview for later hover previews.
+        controller.hover(index: 0, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(200))
+        #expect(controller.isPreviewShown)
+        controller.setPointerInsidePreview(true)
+        controller.handleMainListScroll()
+        #expect(!controller.isPreviewShown)
+
+        controller.hover(index: 0, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(200))
+        #expect(controller.isPreviewShown)
+        controller.hover(index: 0, isHovering: false)
+        harness.scheduler.advance(by: .milliseconds(250))
+        #expect(!controller.isPreviewShown)
     }
 }
