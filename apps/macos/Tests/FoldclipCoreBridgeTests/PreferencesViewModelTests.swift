@@ -272,8 +272,8 @@ struct PreferencesViewModelTests {
         #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 53, flags: [.command])) == .captured(HotkeyShortcut(keyCode: 53, modifiers: [.command])))
         #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x09, flags: [])) == nil)
         #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x09, flags: [.shift])) == nil)
-        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x09, flags: [.control, .shift])) == .captured(HotkeyShortcut.openHistoryDefault))
-        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x0B, flags: [.control, .shift])) == .captured(HotkeyShortcut.openSnippetsDefault))
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x09, flags: [.command, .shift])) == .captured(HotkeyShortcut.openHistoryDefault))
+        #expect(ShortcutRecorderMonitor.outcome(for: try event(keyCode: 0x0B, flags: [.command, .shift])) == .captured(HotkeyShortcut.openSnippetsDefault))
 
         let monitor = ShortcutRecorderMonitor()
         #expect(!monitor.isActive)

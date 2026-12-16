@@ -7,6 +7,8 @@ struct LocalPreferencesTests {
     @Test("Defaults match the product spec")
     func defaults() {
         let prefs = LocalPreferences()
+        #expect(LocalPreferences.currentSchemaVersion == 2)
+        #expect(prefs.schemaVersion == 2)
         #expect(prefs.schemaVersion == LocalPreferences.currentSchemaVersion)
         #expect(prefs.customSyncFolderPath == nil)
         #expect(prefs.hotkeys.openHistory == .openHistoryDefault)
@@ -26,12 +28,12 @@ struct LocalPreferencesTests {
         #expect(prefs.blockedBundleIdentifiers == LocalPreferences.builtInBlockedBundleIdentifiers)
     }
 
-    @Test("Default hotkeys use Ctrl+Shift with V and B")
+    @Test("Default hotkeys use Cmd+Shift with V and B")
     func defaultHotkeys() {
         #expect(HotkeyShortcut.openHistoryDefault.keyCode == 0x09)
-        #expect(HotkeyShortcut.openHistoryDefault.modifiers == [.control, .shift])
+        #expect(HotkeyShortcut.openHistoryDefault.modifiers == [.command, .shift])
         #expect(HotkeyShortcut.openSnippetsDefault.keyCode == 0x0B)
-        #expect(HotkeyShortcut.openSnippetsDefault.modifiers == [.control, .shift])
+        #expect(HotkeyShortcut.openSnippetsDefault.modifiers == [.command, .shift])
     }
 
     @Test("Built-in blocklist covers password managers and Keychain Access without duplicates")
@@ -142,5 +144,146 @@ struct LocalPreferencesTests {
         store.removeBlockedBundleIdentifier("com.example.secrets")
         #expect(store.isBlocked(bundleIdentifier: "com.example.secrets") == false)
         #expect(store.preferences.blockedBundleIdentifiers.contains("com.agilebits.onepassword"))
+    }
+
+    @Test("Schema v1 default hotkeys migrate to Cmd+Shift+V and Cmd+Shift+B")
+    func migratesV1DefaultHotkeys() throws {
+        let json = """
+        {
+            "schemaVersion": 1,
+            "hotkeys": {
+                "openHistory": {"keyCode": 9, "modifiers": ["control", "shift"]},
+                "openSnippets": {"keyCode": 11, "modifiers": ["control", "shift"]}
+            }
+        }
+        """
+
+        let prefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(json.utf8))
+        #expect(prefs.schemaVersion == 2)
+        #expect(prefs.hotkeys.openHistory == .openHistoryDefault)
+        #expect(prefs.hotkeys.openSnippets == .openSnippetsDefault)
+        #expect(prefs.hotkeys.toggleRecording == nil)
+        #expect(prefs.hotkeys.clearHistory == nil)
+    }
+
+    @Test("Schema v1 custom hotkeys including swapped legacy bindings are preserved")
+    func preservesV1CustomHotkeys() throws {
+        let swappedHistory = HotkeyShortcut(keyCode: 0x0B, modifiers: [.control, .shift])
+        let swappedSnippets = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
+        let toggle = HotkeyShortcut(keyCode: 0x11, modifiers: [.command, .option])
+        let clear = HotkeyShortcut(keyCode: 0x08, modifiers: [.command, .shift])
+
+        let json = """
+        {
+            "schemaVersion": 1,
+            "hotkeys": {
+                "openHistory": {"keyCode": 11, "modifiers": ["control", "shift"]},
+                "openSnippets": {"keyCode": 9, "modifiers": ["control", "shift"]},
+                "toggleRecording": {"keyCode": 17, "modifiers": ["command", "option"]},
+                "clearHistory": {"keyCode": 8, "modifiers": ["command", "shift"]}
+            }
+        }
+        """
+
+        let prefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(json.utf8))
+        #expect(prefs.schemaVersion == 2)
+        #expect(prefs.hotkeys.openHistory == swappedHistory)
+        #expect(prefs.hotkeys.openSnippets == swappedSnippets)
+        #expect(prefs.hotkeys.toggleRecording == toggle)
+        #expect(prefs.hotkeys.clearHistory == clear)
+    }
+
+    @Test("Schema v1 cleared nil bindings stay nil while remaining legacy default migrates")
+    func preservesV1ClearedBindings() throws {
+        let explicitNullJson = """
+        {
+            "schemaVersion": 1,
+            "hotkeys": {
+                "openHistory": null,
+                "openSnippets": {"keyCode": 11, "modifiers": ["control", "shift"]}
+            }
+        }
+        """
+        let explicitNullPrefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(explicitNullJson.utf8))
+        #expect(explicitNullPrefs.schemaVersion == 2)
+        #expect(explicitNullPrefs.hotkeys.openHistory == nil)
+        #expect(explicitNullPrefs.hotkeys.openSnippets == .openSnippetsDefault)
+
+        let omittedKeyJson = """
+        {
+            "schemaVersion": 1,
+            "hotkeys": {
+                "openHistory": {"keyCode": 9, "modifiers": ["control", "shift"]}
+            }
+        }
+        """
+        let omittedKeyPrefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(omittedKeyJson.utf8))
+        #expect(omittedKeyPrefs.schemaVersion == 2)
+        #expect(omittedKeyPrefs.hotkeys.openHistory == .openHistoryDefault)
+        #expect(omittedKeyPrefs.hotkeys.openSnippets == nil)
+    }
+
+    @Test("Schema v2 and newer do not migrate legacy Ctrl+Shift+V/B combinations")
+    func doesNotMigrateV2OrNewer() throws {
+        let legacyHistory = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
+        let legacySnippets = HotkeyShortcut(keyCode: 0x0B, modifiers: [.control, .shift])
+
+        for version in [2, 3] {
+            let json = """
+            {
+                "schemaVersion": \(version),
+                "hotkeys": {
+                    "openHistory": {"keyCode": 9, "modifiers": ["control", "shift"]},
+                    "openSnippets": {"keyCode": 11, "modifiers": ["control", "shift"]}
+                }
+            }
+            """
+            let prefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(json.utf8))
+            #expect(prefs.schemaVersion == version)
+            #expect(prefs.hotkeys.openHistory == legacyHistory)
+            #expect(prefs.hotkeys.openSnippets == legacySnippets)
+        }
+    }
+
+    @MainActor
+    @Test("Store persists one-time v1 migration, respects later user change to Ctrl+Shift+V, and reset uses Cmd+Shift")
+    func storePersistsOneTimeMigrationAndReset() throws {
+        let suite = TestFixtures.makeUserDefaults()
+        let defaults = suite.defaults
+        defer { defaults.removePersistentDomain(forName: suite.suiteName) }
+
+        let v1Json = """
+        {
+            "schemaVersion": 1,
+            "hotkeys": {
+                "openHistory": {"keyCode": 9, "modifiers": ["control", "shift"]},
+                "openSnippets": {"keyCode": 11, "modifiers": ["control", "shift"]}
+            }
+        }
+        """
+        defaults.set(Data(v1Json.utf8), forKey: LocalPreferences.defaultsKey)
+
+        let store = LocalPreferencesStore(defaults: defaults)
+        #expect(store.preferences.schemaVersion == 2)
+        #expect(store.preferences.hotkeys.openHistory == .openHistoryDefault)
+        #expect(store.preferences.hotkeys.openSnippets == .openSnippetsDefault)
+
+        let persistedData = try #require(defaults.data(forKey: LocalPreferences.defaultsKey))
+        let persistedJSON = try #require(try JSONSerialization.jsonObject(with: persistedData) as? [String: Any])
+        #expect(persistedJSON["schemaVersion"] as? Int == 2)
+
+        let legacyHistory = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
+        store.update { $0.hotkeys.openHistory = legacyHistory }
+
+        let reloaded = LocalPreferencesStore(defaults: defaults)
+        #expect(reloaded.preferences.schemaVersion == 2)
+        #expect(reloaded.preferences.hotkeys.openHistory == legacyHistory)
+
+        reloaded.reset()
+        #expect(reloaded.preferences.schemaVersion == 2)
+        #expect(reloaded.preferences.hotkeys.openHistory == .openHistoryDefault)
+        #expect(reloaded.preferences.hotkeys.openSnippets == .openSnippetsDefault)
+        #expect(reloaded.preferences.hotkeys.toggleRecording == nil)
+        #expect(reloaded.preferences.hotkeys.clearHistory == nil)
     }
 }

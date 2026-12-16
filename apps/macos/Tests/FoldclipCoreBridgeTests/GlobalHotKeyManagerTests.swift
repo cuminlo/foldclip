@@ -54,7 +54,7 @@ struct GlobalHotKeyManagerTests {
     }
 
     @MainActor
-    @Test("start registers the default ⌃⇧V / ⌃⇧B shortcuts with Carbon modifiers; disabled shortcuts are skipped")
+    @Test("start registers the default ⌘⇧V / ⌘⇧B shortcuts with Carbon modifiers; disabled shortcuts are skipped")
     func startRegistersDefaults() {
         let (manager, registrar, suite) = makeManager()
         defer { suite.defaults.removePersistentDomain(forName: suite.suiteName) }
@@ -65,7 +65,7 @@ struct GlobalHotKeyManagerTests {
         #expect(registrar.installed)
         #expect(registrar.registrations.map(\.action) == [.openHistory, .openSnippets])
         #expect(registrar.registrations.map(\.keyCode) == [0x09, 0x0B])
-        #expect(registrar.registrations.map(\.modifiers) == [Int(controlKey | shiftKey), Int(controlKey | shiftKey)])
+        #expect(registrar.registrations.map(\.modifiers) == [Int(cmdKey | shiftKey), Int(cmdKey | shiftKey)])
         #expect(manager.registeredActions == [.openHistory, .openSnippets])
         #expect(manager.registrationErrors.isEmpty)
         #expect(manager.lastError == nil)
@@ -175,13 +175,13 @@ struct GlobalHotKeyManagerTests {
     }
 
     @MainActor
-    @Test("Hotkeys carry ⌃⇧ modifiers and display as ⌃⇧V")
+    @Test("Hotkeys carry ⌘⇧ modifiers and display as ⇧⌘V")
     func defaultsDisplay() {
-        #expect(HotkeyShortcut.openHistoryDefault.displayString == "⌃⇧V")
-        #expect(HotkeyShortcut.openSnippetsDefault.displayString == "⌃⇧B")
+        #expect(HotkeyShortcut.openHistoryDefault.displayString == "⇧⌘V")
+        #expect(HotkeyShortcut.openSnippetsDefault.displayString == "⇧⌘B")
         #expect(HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift, .control]).displayString == "⌃⌥⇧⌘P")
         #expect(HotkeyShortcut.openHistoryDefault.keyEquivalent == "v")
-        #expect(HotkeyShortcut.openHistoryDefault.keyEquivalentModifierMask == [.control, .shift])
+        #expect(HotkeyShortcut.openHistoryDefault.keyEquivalentModifierMask == [.command, .shift])
     }
 
     @Test("Modifiers map to and from the Carbon bits and NSEvent.ModifierFlags")
@@ -211,7 +211,7 @@ struct GlobalHotKeyManagerTests {
             try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: keyCode))
         }
 
-        #expect(HotkeyShortcut(keyEvent: try event(keyCode: 0x09, flags: [.control, .shift])) == HotkeyShortcut.openHistoryDefault)
+        #expect(HotkeyShortcut(keyEvent: try event(keyCode: 0x09, flags: [.command, .shift])) == HotkeyShortcut.openHistoryDefault)
         #expect(HotkeyShortcut(keyEvent: try event(keyCode: 0x09, flags: [.control, .capsLock])) == HotkeyShortcut(keyCode: 0x09, modifiers: [.control]))
         #expect(HotkeyShortcut(keyEvent: try event(keyCode: 0x09, flags: [])) == nil)
         #expect(HotkeyShortcut(keyEvent: try event(keyCode: 0x09, flags: .shift)) == nil)

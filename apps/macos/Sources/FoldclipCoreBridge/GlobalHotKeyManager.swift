@@ -149,7 +149,7 @@ public extension HotkeyShortcut {
         modifiers.carbonModifiers
     }
 
-    /// `"⌃⇧V"`-style description.
+    /// `"⇧⌘V"`-style description.
     var displayString: String {
         var text = ""
         if modifiers.contains(.control) { text += "⌃" }

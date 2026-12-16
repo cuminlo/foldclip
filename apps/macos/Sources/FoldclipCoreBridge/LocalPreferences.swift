@@ -33,10 +33,10 @@ public struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
         self.modifiers = modifiers
     }
 
-    /// Ctrl+Shift+V — opens the history panel.
-    public static let openHistoryDefault = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
-    /// Ctrl+Shift+B — opens the Snippet panel.
-    public static let openSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.control, .shift])
+    /// Cmd+Shift+V — opens the history panel.
+    public static let openHistoryDefault = HotkeyShortcut(keyCode: 0x09, modifiers: [.command, .shift])
+    /// Cmd+Shift+B — opens the Snippet panel.
+    public static let openSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.command, .shift])
 }
 
 /// The four global hotkey groups. A `nil` binding disables that shortcut.
@@ -66,9 +66,12 @@ public struct HotkeyBindings: Codable, Equatable, Hashable, Sendable {
 /// their defaults so an older or newer document never prevents the app from launching.
 public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     /// Bump when a persisted field is renamed or changes meaning.
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
     /// `UserDefaults` key that holds the JSON document.
     public static let defaultsKey = "localPreferences"
+
+    private static let legacyV1OpenHistoryDefault = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
+    private static let legacyV1OpenSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.control, .shift])
 
     /// Password managers and keychain tools whose clipboard writes are never recorded.
     public static let builtInBlockedBundleIdentifiers: [String] = [
@@ -170,6 +173,16 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         if let monospace: Bool = value(.snippetEditorUsesMonospace) {
             snippetEditorUsesMonospace = monospace
         }
+
+        if schemaVersion < Self.currentSchemaVersion {
+            if hotkeys.openHistory == Self.legacyV1OpenHistoryDefault {
+                hotkeys.openHistory = .openHistoryDefault
+            }
+            if hotkeys.openSnippets == Self.legacyV1OpenSnippetsDefault {
+                hotkeys.openSnippets = .openSnippetsDefault
+            }
+            schemaVersion = Self.currentSchemaVersion
+        }
     }
 
     /// Trims whitespace, expands a leading `~`, drops trailing slashes, and maps blank input
@@ -212,9 +225,18 @@ public final class LocalPreferencesStore {
     private let defaults: UserDefaults
     public private(set) var preferences: LocalPreferences
 
+    private struct SchemaVersionProbe: Decodable {
+        let schemaVersion: Int?
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.preferences = LocalPreferences.load(from: defaults)
+        if let data = defaults.data(forKey: LocalPreferences.defaultsKey),
+           let persistedVersion = (try? JSONDecoder().decode(SchemaVersionProbe.self, from: data))?.schemaVersion,
+           persistedVersion < LocalPreferences.currentSchemaVersion {
+            persist()
+        }
     }
 
     public func update(_ mutate: (inout LocalPreferences) -> Void) {
