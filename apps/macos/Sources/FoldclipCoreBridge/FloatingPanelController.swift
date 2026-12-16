@@ -61,6 +61,48 @@ final class FloatingPanel: NSPanel {
 
 // MARK: - Toast
 
+private final class AdaptiveBorderEffectView: NSVisualEffectView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureLayer()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateAdaptiveBorder()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAdaptiveBorder()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateAdaptiveBorder()
+    }
+
+    private func configureLayer() {
+        wantsLayer = true
+        layer?.cornerRadius = FoldclipTheme.Radius.panel
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        updateAdaptiveBorder()
+    }
+
+    private func updateAdaptiveBorder() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        layer?.borderWidth = FoldclipTheme.Border.onePixel(for: scale)
+        layer?.borderColor = FoldclipTheme.Border.adaptiveStrokeCGColor(isDark: isDark)
+    }
+}
+
 /// Brief non-blocking message at the bottom of the screen (degraded paste, deletions…).
 @MainActor
 public final class ToastController {
@@ -77,7 +119,7 @@ public final class ToastController {
         let (panel, label) = ensurePanel()
         label.stringValue = message
         label.sizeToFit()
-        let width = max(label.frame.width + 32, 120)
+        let width = max(label.frame.width + FoldclipTheme.Spacing.md * 2, 120)
         let anchorPoint = anchor.map { CGPoint(x: $0.midX, y: $0.minY) }
         let screen = screens.first { screen in
             anchorPoint.map(screen.contains) ?? false
@@ -120,16 +162,13 @@ public final class ToastController {
     private func ensurePanel() -> (NonKeyPanel, NSTextField) {
         if let panel, let label { return (panel, label) }
         let panel = NonKeyPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: Self.height))
-        let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 120, height: Self.height))
+        let effect = AdaptiveBorderEffectView(frame: NSRect(x: 0, y: 0, width: 120, height: Self.height))
         effect.material = .hudWindow
         effect.state = .active
         effect.blendingMode = .behindWindow
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 10
-        effect.layer?.masksToBounds = true
         let label = NSTextField(labelWithString: "")
         label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.textColor = .white
+        label.textColor = .labelColor
         label.alignment = .center
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -137,6 +176,8 @@ public final class ToastController {
         NSLayoutConstraint.activate([
             label.centerXAnchor.constraint(equalTo: effect.centerXAnchor),
             label.centerYAnchor.constraint(equalTo: effect.centerYAnchor),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: effect.leadingAnchor, constant: FoldclipTheme.Spacing.md),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: effect.trailingAnchor, constant: -FoldclipTheme.Spacing.md),
         ])
         panel.contentView = effect
         self.panel = panel
@@ -250,7 +291,8 @@ public final class PreviewPopoverController {
         let hosting = NSHostingView(rootView: PreviewPopoverView(controller: self))
         hosting.frame = NSRect(origin: .zero, size: Self.size)
         hosting.wantsLayer = true
-        hosting.layer?.cornerRadius = 12
+        hosting.layer?.cornerRadius = FoldclipTheme.Radius.panel
+        hosting.layer?.cornerCurve = .continuous
         hosting.layer?.masksToBounds = true
         panel.contentView = hosting
         self.panel = panel
@@ -259,6 +301,11 @@ public final class PreviewPopoverController {
 }
 
 struct PreviewPopoverView: View {
+    private static let imageCornerRadius = FoldclipTheme.Radius.inner(
+        outer: FoldclipTheme.Radius.panel,
+        padding: FoldclipTheme.Spacing.sm
+    )
+
     let controller: PreviewPopoverController
 
     var body: some View {
@@ -267,20 +314,23 @@ struct PreviewPopoverView: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
-                    .padding(8)
+                    .adaptiveImageOutline(cornerRadius: Self.imageCornerRadius)
+                    .padding(FoldclipTheme.Spacing.sm)
             } else if let text = controller.text {
                 Text(text)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .padding(FoldclipTheme.Spacing.md)
             } else {
                 Text(controller.failureText ?? "暂无可预览内容")
                     .foregroundStyle(.secondary)
-                    .padding(12)
+                    .padding(FoldclipTheme.Spacing.md)
             }
         }
         .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: FoldclipTheme.Radius.panel, style: .continuous))
+        .adaptiveSurfaceOutline(cornerRadius: FoldclipTheme.Radius.panel)
     }
 }
 
@@ -433,7 +483,8 @@ public final class FloatingPanelController {
         let panel = FloatingPanel(contentRect: NSRect(origin: .zero, size: Self.panelSize))
         let hosting = NSHostingView(rootView: FloatingPanelView(controller: self))
         hosting.wantsLayer = true
-        hosting.layer?.cornerRadius = 12
+        hosting.layer?.cornerRadius = FoldclipTheme.Radius.panel
+        hosting.layer?.cornerCurve = .continuous
         hosting.layer?.masksToBounds = true
         panel.contentView = hosting
         panel.onResignKey = { [weak self] in

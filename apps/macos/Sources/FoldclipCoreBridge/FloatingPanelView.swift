@@ -17,6 +17,17 @@ public final class PanelViewDraft {
 /// Rows render `ClipSummary` text and the cached thumbnail only; full text and images are
 /// loaded by the preview / paste paths in `FloatingPanelController`.
 struct FloatingPanelView: View {
+    private static let edgeInset: CGFloat = 6
+    private static let controlRadius = FoldclipTheme.Radius.inner(
+        outer: FoldclipTheme.Radius.panel,
+        padding: edgeInset
+    )
+    private static let capsuleInnerPadding: CGFloat = 2
+    private static let capsuleInnerRadius = FoldclipTheme.Radius.inner(
+        outer: controlRadius,
+        padding: capsuleInnerPadding
+    )
+
     let controller: FloatingPanelController
 
     private var state: PanelNavigationState { controller.state }
@@ -42,6 +53,8 @@ struct FloatingPanelView: View {
         }
         .frame(minWidth: 520, minHeight: 400)
         .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: FoldclipTheme.Radius.panel, style: .continuous))
+        .adaptiveSurfaceOutline(cornerRadius: FoldclipTheme.Radius.panel)
         .onAppear {
             focusSearchField()
         }
@@ -89,7 +102,7 @@ struct FloatingPanelView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: FoldclipTheme.Spacing.sm) {
             modeCapsule
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -113,26 +126,35 @@ struct FloatingPanelView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, FoldclipTheme.Spacing.sm)
             .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+            .background(
+                RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+            )
+            .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.horizontal, Self.edgeInset)
+        .padding(.top, Self.edgeInset)
+        .padding(.bottom, FoldclipTheme.Spacing.sm)
     }
 
     private var modeCapsule: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: Self.capsuleInnerPadding) {
             capsuleButton("历史", mode: .history)
             capsuleButton("片段", mode: .snippets)
         }
-        .padding(2)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .padding(Self.capsuleInnerPadding)
+        .background(
+            RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+        )
+        .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
     }
 
     private func capsuleButton(_ title: String, mode: PanelMode) -> some View {
         let isActive = state.mode == mode
+        let innerShape = RoundedRectangle(cornerRadius: Self.capsuleInnerRadius, style: .continuous)
         return Button {
             state.switchMode(mode)
         } label: {
@@ -140,9 +162,9 @@ struct FloatingPanelView: View {
                 .font(.system(size: 12, weight: isActive ? .semibold : .regular))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(isActive ? Color.accentColor.opacity(0.22) : Color.clear))
+                .background(innerShape.fill(isActive ? Color.accentColor.opacity(0.22) : Color.clear))
                 .foregroundStyle(isActive ? Color.primary : Color.secondary)
-                .contentShape(Capsule())
+                .contentShape(innerShape)
         }
         .buttonStyle(.plain)
     }
@@ -152,7 +174,7 @@ struct FloatingPanelView: View {
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 0) {
+                LazyVStack(spacing: 2) {
                     let rows = state.rows
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         rowView(row, index: index)
@@ -161,7 +183,7 @@ struct FloatingPanelView: View {
                         emptyState
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, FoldclipTheme.Spacing.xs)
             }
             .onChange(of: state.selectedIndex) { _, index in
                 let rows = state.rows
@@ -226,10 +248,10 @@ struct FloatingPanelView: View {
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.horizontal, FoldclipTheme.Spacing.md)
+            .padding(.top, FoldclipTheme.Spacing.sm)
             .padding(.bottom, 2)
     }
 
@@ -318,11 +340,16 @@ struct FloatingPanelView: View {
         HStack(spacing: 3) {
             Text(key)
                 .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 3)
+                .padding(.horizontal, 4)
                 .padding(.vertical, 1)
-                .background(RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.1)))
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(0.08))
+                )
+                .adaptiveSurfaceOutline(cornerRadius: 4)
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -335,6 +362,16 @@ struct FloatingPanelView: View {
 // MARK: - Row
 
 private struct PanelRowView: View {
+    private static let rowHorizontalInset: CGFloat = 6
+    private static let rowCornerRadius = FoldclipTheme.Radius.inner(
+        outer: FoldclipTheme.Radius.panel,
+        padding: rowHorizontalInset
+    )
+    private static let thumbnailCornerRadius = FoldclipTheme.Radius.inner(
+        outer: FoldclipTheme.Radius.row,
+        padding: 2
+    )
+
     let row: PanelRow
     let isSelected: Bool
     let isExpanded: Bool
@@ -343,38 +380,45 @@ private struct PanelRowView: View {
     let thumbnail: NSImage?
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: FoldclipTheme.Spacing.sm) {
             if let slot = row.slot {
                 Text(PanelRow.slotLabel(slot))
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                     .frame(width: 18, height: 18)
-                    .background(Circle().fill(isSelected ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08)))
+                    .background(
+                        Circle().fill(
+                            isSelected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.08)
+                        )
+                    )
             }
             icon
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 title
                 if let secondary {
                     Text(secondary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? .secondary : .tertiary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: FoldclipTheme.Spacing.sm)
             if let trailing {
                 Text(trailing)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(isSelected ? .secondary : .tertiary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, FoldclipTheme.Spacing.md)
+        .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(isSelected ? Color.accentColor.opacity(0.2) : Color.clear)
-                .padding(.horizontal, 4)
+            RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                .padding(.horizontal, Self.rowHorizontalInset)
         )
         .contentShape(Rectangle())
     }
@@ -391,7 +435,7 @@ private struct PanelRowView: View {
                             .resizable()
                             .scaledToFill()
                             .frame(width: 30, height: 22)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .adaptiveImageOutline(cornerRadius: Self.thumbnailCornerRadius)
                     } else {
                         Image(systemName: "photo")
                             .foregroundStyle(.secondary)
@@ -423,34 +467,45 @@ private struct PanelRowView: View {
             HStack(spacing: 6) {
                 Text(foldLabel(group))
                     .font(.system(size: 13, weight: .medium))
+                    .monospacedDigit()
                 Text("\(group.count) 条")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? .secondary : .tertiary)
             }
         case .snippetGroup(let group):
             HStack(spacing: 6) {
                 Text(group.displayName)
                     .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Text("\(group.snippetCount)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? .secondary : .tertiary)
             }
         case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
-            if query.isEmpty {
-                Text(clip.previewText)
-                    .font(.system(size: 13))
-            } else {
-                highlighted(clip.previewText)
-                    .font(.system(size: 13))
+            Group {
+                if query.isEmpty {
+                    Text(clip.previewText)
+                } else {
+                    highlighted(clip.previewText)
+                }
             }
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .truncationMode(.tail)
         case .snippet(let snippet), .searchSnippet(let snippet):
-            if query.isEmpty {
-                Text(snippet.title)
-                    .font(.system(size: 13))
-            } else {
-                highlighted(snippet.title)
-                    .font(.system(size: 13))
+            Group {
+                if query.isEmpty {
+                    Text(snippet.title)
+                } else {
+                    highlighted(snippet.title)
+                }
             }
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .truncationMode(.tail)
         }
     }
 

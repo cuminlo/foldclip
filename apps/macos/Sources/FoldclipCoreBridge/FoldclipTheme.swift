@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Lightweight compile-time design tokens and native SwiftUI modifiers shared across the
@@ -24,8 +25,17 @@ public enum FoldclipTheme {
     }
 
     public enum Border {
+        public static let darkAlpha: CGFloat = 0.14
+        public static let lightAlpha: CGFloat = 0.10
+
         public static func adaptiveStrokeColor(for colorScheme: ColorScheme) -> Color {
-            colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+            colorScheme == .dark ? Color.white.opacity(darkAlpha) : Color.black.opacity(lightAlpha)
+        }
+
+        public static func adaptiveStrokeCGColor(isDark: Bool) -> CGColor {
+            isDark
+                ? NSColor(white: 1.0, alpha: darkAlpha).cgColor
+                : NSColor(white: 0.0, alpha: lightAlpha).cgColor
         }
 
         public static func onePixel(for displayScale: CGFloat) -> CGFloat {
