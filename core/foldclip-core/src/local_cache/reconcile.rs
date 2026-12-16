@@ -115,6 +115,34 @@ pub(super) fn classify_clip_changes(
     }
 }
 
+pub(super) struct SnippetChangeStatus {
+    pub(super) dirty: bool,
+    pub(super) group_meta_changed: bool,
+}
+
+pub(super) fn detect_snippet_changes(
+    tracked: &HashMap<String, TrackedEntry>,
+    snapshot: &DiskSnapshot,
+    db_group_ids: &HashSet<String>,
+    folder: &SyncFolder,
+) -> Result<SnippetChangeStatus, FoldclipError> {
+    let group_meta_changed =
+        has_entry_kind_changes(tracked, &snapshot.group_metas, EntryKind::GroupMeta);
+    let mut dirty = has_entry_kind_changes(tracked, &snapshot.snippets, EntryKind::Snippet)
+        || group_meta_changed;
+
+    // Empty group directories are invisible to tracked_files, so compare the on-disk group set
+    // (mirroring scan emission) against cached snippet_groups rows.
+    if !dirty {
+        dirty = *db_group_ids != disk_snippet_group_ids(folder)?;
+    }
+
+    Ok(SnippetChangeStatus {
+        dirty,
+        group_meta_changed,
+    })
+}
+
 pub(super) struct SnippetUpdatePlan {
     pub(super) groups: Vec<crate::model::SnippetGroup>,
     pub(super) entries: Vec<SnippetIndexEntry>,
@@ -252,19 +280,10 @@ impl LocalCache {
         let mut next_tracked = classification.unchanged_tracked;
 
         // Phase 2: Check whether any snippet or group metadata file (including conflict copies) changed.
-        let mut snippets_dirty =
-            has_entry_kind_changes(&tracked, &snapshot.snippets, EntryKind::Snippet)
-                || has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
-
-        // Empty group directories are invisible to the tracked-file comparison above, so a
-        // created or deleted empty group would leave a stale or missing `snippet_groups` row.
-        // Compare the on-disk group set (mirroring scan emission) against the cached rows.
-        if !snippets_dirty {
-            snippets_dirty = self.snippet_groups_stale(folder)?;
-        }
-
-        let group_meta_changed =
-            has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
+        let db_group_ids = self.load_snippet_group_ids()?;
+        let snippet_status = detect_snippet_changes(&tracked, &snapshot, &db_group_ids, folder)?;
+        let snippets_dirty = snippet_status.dirty;
+        let group_meta_changed = snippet_status.group_meta_changed;
 
         if !snippets_dirty {
             report.snippets_unchanged = snapshot.snippets.len();
@@ -433,14 +452,6 @@ impl LocalCache {
         }
         Ok(db_ids)
     }
-
-    /// Returns true when the cached `snippet_groups` ids differ from the group ids the
-    /// on-disk structure implies, so Phase 3 must resync the groups table even when no
-    /// tracked snippet or metadata file changed.
-    fn snippet_groups_stale(&self, folder: &SyncFolder) -> Result<bool, FoldclipError> {
-        let db_ids = self.load_snippet_group_ids()?;
-        Ok(db_ids != disk_snippet_group_ids(folder)?)
-    }
 }
 
 /// Collects the snippet-group ids implied by directory structure alone, mirroring
@@ -448,9 +459,7 @@ impl LocalCache {
 /// when it directly contains a supported snippet file, a `_folder.toml`, or (top-level
 /// only) has no child directories; the root group is emitted when it directly contains
 /// a supported snippet file.
-pub(super) fn disk_snippet_group_ids(
-    folder: &SyncFolder,
-) -> Result<HashSet<String>, FoldclipError> {
+fn disk_snippet_group_ids(folder: &SyncFolder) -> Result<HashSet<String>, FoldclipError> {
     let mut ids = HashSet::new();
     collect_group_ids(&folder.snippets_dir(), None, &mut ids)?;
     Ok(ids)

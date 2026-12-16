@@ -14,7 +14,10 @@ mod thumbnails;
 
 pub use clear::ClearHistoryReport;
 pub use gc::GcReport;
+#[cfg(not(test))]
 pub(crate) use split_reconcile::reconcile_split;
+#[cfg(test)]
+pub(crate) use split_reconcile::reconcile_split_with_hooks;
 pub use thumbnails::{THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION};
 
 use std::fs;
@@ -48,7 +51,7 @@ pub const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_LARGE_TEXT_INDEX_BYTES: usize = 64 * 1024;
 
 /// Maximum number of clips committed per SQLite transaction during split-phase background `Reconcile`.
-pub const RECONCILE_BATCH_SIZE: usize = 100;
+pub(crate) const RECONCILE_BATCH_SIZE: usize = 100;
 
 const DEFAULT_SEARCH_LIMIT: usize = 50;
 pub(super) const MINIMUM_TRIGRAM_TERM_CHARS: usize = 3;

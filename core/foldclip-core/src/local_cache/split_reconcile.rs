@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use rusqlite::Transaction;
+
 use super::reconcile::{
     build_snippet_update_plan, classify_clip_changes, clip_error_to_warning,
-    disk_snippet_group_ids, has_entry_kind_changes, map_clip_warning_kind, record_added_zone,
-    record_removed_zone, record_updated_zone, PendingClip, SnippetUpdatePlan,
+    detect_snippet_changes, map_clip_warning_kind, record_added_zone, record_removed_zone,
+    record_updated_zone, PendingClip, SnippetUpdatePlan,
 };
 use super::schema::sqlite_err;
 use super::snapshot::{scan_disk_snapshot, EntryKind, TrackedEntry};
@@ -66,7 +68,305 @@ fn is_stopped(stop_flag: Option<&AtomicBool>) -> bool {
     stop_flag.is_some_and(|flag| flag.load(Ordering::Acquire))
 }
 
-fn reconcile_split_with_hooks(
+struct SplitReconcileSession<'a> {
+    cache: &'a Mutex<LocalCache>,
+    folder: &'a SyncFolder,
+    config: &'a SyncConfig,
+    tracked: HashMap<String, TrackedEntry>,
+    first_thumbnail_sync: bool,
+    expected_gen: u64,
+    report: ReconcileReport,
+    committed_batches: usize,
+    on_after_batch: &'a dyn Fn(usize),
+}
+
+impl<'a> SplitReconcileSession<'a> {
+    /// Acquires `LocalCache`, verifies `mutation_generation == expected_gen`, runs `op` inside
+    /// one SQLite transaction, commits, and advances `mutation_generation`. Returns `Ok(false)`
+    /// without mutating SQLite when a concurrent write/delete invalidated the snapshot.
+    fn commit_checked_tx<T>(
+        &mut self,
+        op: impl FnOnce(&Transaction<'_>, &HashMap<String, TrackedEntry>) -> Result<T, FoldclipError>,
+        post_commit: impl FnOnce(&mut LocalCache, &mut ReconcileReport, T) -> Result<(), FoldclipError>,
+    ) -> Result<bool, FoldclipError> {
+        let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.mutation_generation() != self.expected_gen {
+            return Ok(false);
+        }
+
+        let payload = {
+            let tx = guard.conn.transaction().map_err(sqlite_err)?;
+            let out = op(&tx, &self.tracked)?;
+            tx.commit().map_err(sqlite_err)?;
+            out
+        };
+
+        guard.bump_mutation_generation();
+        self.expected_gen = guard.mutation_generation();
+        post_commit(&mut guard, &mut self.report, payload)?;
+        drop(guard);
+
+        self.committed_batches += 1;
+        (self.on_after_batch)(self.committed_batches);
+        Ok(true)
+    }
+
+    fn commit_removal_batch(&mut self, chunk: &[String]) -> Result<bool, FoldclipError> {
+        self.commit_checked_tx(
+            |tx, tracked| {
+                let mut thumbnail_hashes_to_prune = HashSet::new();
+                let mut tracked_deletes = Vec::with_capacity(chunk.len());
+                let mut removed_paths = Vec::with_capacity(chunk.len());
+
+                for rel in chunk {
+                    if let Some(removed) = delete_clip_row(tx, rel)? {
+                        if removed.kind == ClipKind::Image {
+                            thumbnail_hashes_to_prune.insert(removed.hash);
+                        }
+                    }
+                    tracked_deletes.push(rel.clone());
+                    if let Ok(sc_rel) = sidecar_path_for(Path::new(rel)) {
+                        let sc_rel_str = to_posix_relative_path(&sc_rel);
+                        if tracked.contains_key(&sc_rel_str) {
+                            tracked_deletes.push(sc_rel_str);
+                        }
+                    }
+                    removed_paths.push(rel.clone());
+                }
+                apply_tracked_file_delta(tx, &tracked_deletes, &[])?;
+                Ok((removed_paths, thumbnail_hashes_to_prune))
+            },
+            |guard, report, (removed_paths, thumbnail_hashes_to_prune)| {
+                for rel in removed_paths {
+                    report.clips_removed += 1;
+                    record_removed_zone(report, &rel);
+                }
+                for hash in thumbnail_hashes_to_prune {
+                    guard.prune_thumbnail_if_unreferenced(&hash)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn commit_orphan_sidecars_batch(&mut self, chunk: &[String]) -> Result<bool, FoldclipError> {
+        self.commit_checked_tx(
+            |tx, _| {
+                apply_tracked_file_delta(tx, chunk, &[])?;
+                Ok(())
+            },
+            |_, _, ()| Ok(()),
+        )
+    }
+
+    fn commit_pending_clip_batch(
+        &mut self,
+        batch: &mut Vec<ParsedPendingClip>,
+    ) -> Result<bool, FoldclipError> {
+        let items = std::mem::take(batch);
+        let folder = self.folder;
+        let config = self.config;
+        let first_thumbnail_sync = self.first_thumbnail_sync;
+
+        self.commit_checked_tx(
+            |tx, tracked| {
+                let mut thumbnail_hashes_to_prune = HashSet::new();
+                let mut thumbnails_to_generate = Vec::new();
+                let mut tracked_deletes = Vec::new();
+                let mut tracked_upserts = Vec::new();
+                let mut added_paths = Vec::new();
+                let mut updated_paths = Vec::new();
+                let mut removed_paths = Vec::new();
+                let mut batch_warnings = Vec::new();
+
+                for entry in items {
+                    match entry {
+                        ParsedPendingClip::Indexed {
+                            item,
+                            indexed,
+                            warnings,
+                        } => {
+                            if let Some(removed) = upsert_clip_row(tx, &indexed)? {
+                                if removed.kind == ClipKind::Image {
+                                    thumbnail_hashes_to_prune.insert(removed.hash);
+                                }
+                            }
+                            if indexed.parsed.kind == ClipKind::Image {
+                                thumbnails_to_generate.push((
+                                    folder.root().join(&indexed.parsed.relative_path),
+                                    indexed.parsed.hash.clone(),
+                                ));
+                            }
+                            if item.is_existing {
+                                updated_paths.push(item.rel_path.clone());
+                            } else {
+                                added_paths.push(item.rel_path.clone());
+                            }
+                            tracked_upserts.push((
+                                item.rel_path,
+                                TrackedEntry {
+                                    entry_kind: EntryKind::Clip,
+                                    stat: item.disk_stat,
+                                },
+                            ));
+                            match (item.sidecar_rel, item.sidecar_stat) {
+                                (Some(sc_rel), Some(sc_stat)) => {
+                                    tracked_upserts.push((
+                                        sc_rel,
+                                        TrackedEntry {
+                                            entry_kind: EntryKind::Sidecar,
+                                            stat: sc_stat,
+                                        },
+                                    ));
+                                }
+                                (Some(sc_rel), None) if tracked.contains_key(&sc_rel) => {
+                                    tracked_deletes.push(sc_rel);
+                                }
+                                _ => {}
+                            }
+                            batch_warnings.extend(warnings);
+                        }
+                        ParsedPendingClip::Failed { item, warnings } => {
+                            batch_warnings.extend(warnings);
+                            if item.is_existing {
+                                if let Some(removed) = delete_clip_row(tx, &item.rel_path)? {
+                                    if removed.kind == ClipKind::Image {
+                                        thumbnail_hashes_to_prune.insert(removed.hash);
+                                    }
+                                }
+                                tracked_deletes.push(item.rel_path.clone());
+                                removed_paths.push(item.rel_path);
+                            }
+                            if let Some(sc_rel) = item.sidecar_rel {
+                                if tracked.contains_key(&sc_rel) {
+                                    tracked_deletes.push(sc_rel);
+                                }
+                            }
+                        }
+                    }
+                }
+                apply_tracked_file_delta(tx, &tracked_deletes, &tracked_upserts)?;
+                Ok((
+                    added_paths,
+                    updated_paths,
+                    removed_paths,
+                    batch_warnings,
+                    thumbnail_hashes_to_prune,
+                    thumbnails_to_generate,
+                ))
+            },
+            |guard,
+             report,
+             (
+                added_paths,
+                updated_paths,
+                removed_paths,
+                batch_warnings,
+                thumbnail_hashes_to_prune,
+                thumbnails_to_generate,
+            )| {
+                for rel in added_paths {
+                    report.clips_added += 1;
+                    record_added_zone(report, &rel);
+                }
+                for rel in updated_paths {
+                    report.clips_updated += 1;
+                    record_updated_zone(report, &rel);
+                }
+                for rel in removed_paths {
+                    report.clips_removed += 1;
+                    record_removed_zone(report, &rel);
+                }
+                report.warnings.extend(batch_warnings);
+
+                for hash in thumbnail_hashes_to_prune {
+                    guard.prune_thumbnail_if_unreferenced(&hash)?;
+                }
+                if !first_thumbnail_sync {
+                    for (source_path, hash) in thumbnails_to_generate {
+                        guard.enqueue_thumbnail(&source_path, &hash, config)?;
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn commit_snippet_plan(
+        &mut self,
+        plan: SnippetUpdatePlan,
+        group_meta_changed: bool,
+    ) -> Result<bool, FoldclipError> {
+        let tracked_deletes: Vec<String> = self
+            .tracked
+            .iter()
+            .filter(|(path, entry)| {
+                matches!(entry.entry_kind, EntryKind::Snippet | EntryKind::GroupMeta)
+                    && !plan.next_snippet_tracked.contains_key(*path)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+
+        let tracked_upserts: Vec<(String, TrackedEntry)> = plan
+            .next_snippet_tracked
+            .iter()
+            .filter(|(path, entry)| self.tracked.get(*path) != Some(*entry))
+            .map(|(path, entry)| (path.clone(), *entry))
+            .collect();
+
+        self.commit_checked_tx(
+            |tx, _| {
+                apply_snippet_group_changes(tx, &plan.groups)?;
+                if group_meta_changed {
+                    replace_all_snippets(tx, &plan.entries)?;
+                } else {
+                    apply_snippet_changes(
+                        tx,
+                        &plan.removed_snippet_paths,
+                        &plan.upserted_snippets,
+                    )?;
+                }
+                apply_tracked_file_delta(tx, &tracked_deletes, &tracked_upserts)?;
+                Ok(())
+            },
+            |_, report, ()| {
+                report.warnings.extend(plan.warnings);
+                report.snippets_added += plan.snippets_added;
+                report.snippets_updated += plan.snippets_updated;
+                report.snippets_unchanged += plan.snippets_unchanged;
+                report.snippets_removed = plan.snippets_removed;
+                Ok(())
+            },
+        )
+    }
+
+    fn finish_thumbnail_backfill(&mut self) -> Result<(), FoldclipError> {
+        if self.first_thumbnail_sync {
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if !guard.thumbnails_backfilled {
+                guard.backfill_missing_thumbnails(self.folder, self.config)?;
+                guard.thumbnails_backfilled = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn stale_abort(self) -> SplitReconcileOutcome {
+        SplitReconcileOutcome {
+            report: self.report,
+            aborted_stale: true,
+        }
+    }
+
+    fn complete(self) -> SplitReconcileOutcome {
+        SplitReconcileOutcome {
+            report: self.report,
+            aborted_stale: false,
+        }
+    }
+}
+
+pub(crate) fn reconcile_split_with_hooks(
     cache: &Mutex<LocalCache>,
     folder: &SyncFolder,
     config: &SyncConfig,
@@ -78,7 +378,7 @@ fn reconcile_split_with_hooks(
     let batch_size = batch_size.max(1);
 
     // Phase 1: Briefly lock LocalCache to read tracked_files, snippet group ids, and generation.
-    let (tracked, db_snippet_group_ids, first_thumbnail_sync, mut expected_gen) = {
+    let (tracked, db_snippet_group_ids, first_thumbnail_sync, expected_gen) = {
         let guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
         (
             guard.load_tracked_entries()?,
@@ -126,179 +426,101 @@ fn reconcile_split_with_hooks(
         .map(|(rel, _)| rel.clone())
         .collect();
 
-    let mut snippets_dirty =
-        has_entry_kind_changes(&tracked, &snapshot.snippets, EntryKind::Snippet)
-            || has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
-    if !snippets_dirty {
-        snippets_dirty = db_snippet_group_ids != disk_snippet_group_ids(folder)?;
-    }
-    let group_meta_changed =
-        has_entry_kind_changes(&tracked, &snapshot.group_metas, EntryKind::GroupMeta);
-
-    if !snippets_dirty {
+    let snippet_status =
+        detect_snippet_changes(&tracked, &snapshot, &db_snippet_group_ids, folder)?;
+    if !snippet_status.dirty {
         report.snippets_unchanged = snapshot.snippets.len();
     }
+
+    let mut session = SplitReconcileSession {
+        cache,
+        folder,
+        config,
+        tracked,
+        first_thumbnail_sync,
+        expected_gen,
+        report,
+        committed_batches: 0,
+        on_after_batch,
+    };
 
     if classification.pending_clips.is_empty()
         && classification.clips_to_remove.is_empty()
         && orphan_sidecars.is_empty()
-        && !snippets_dirty
+        && !snippet_status.dirty
     {
-        if first_thumbnail_sync {
-            let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if !guard.thumbnails_backfilled {
-                guard.backfill_missing_thumbnails(folder, config)?;
-                guard.thumbnails_backfilled = true;
-            }
-        }
-        return Ok(SplitReconcileOutcome {
-            report,
-            aborted_stale: false,
-        });
+        session.finish_thumbnail_backfill()?;
+        return Ok(session.complete());
     }
 
-    let mut committed_batches = 0usize;
-
-    // Phase 3a: Commit removed clips (and their stale sidecar entries) in bounded batches.
+    // Phase 3a: Commit removed clips (and orphan sidecar entries) in bounded batches.
     for chunk in classification.clips_to_remove.chunks(batch_size) {
         if is_stopped(stop_flag) {
-            return Ok(SplitReconcileOutcome {
-                report,
-                aborted_stale: false,
-            });
+            return Ok(session.complete());
         }
-        if !commit_removal_batch(cache, &tracked, chunk, &mut expected_gen, &mut report)? {
-            return Ok(SplitReconcileOutcome {
-                report,
-                aborted_stale: true,
-            });
+        if !session.commit_removal_batch(chunk)? {
+            return Ok(session.stale_abort());
         }
-        committed_batches += 1;
-        on_after_batch(committed_batches);
     }
 
-    if !orphan_sidecars.is_empty() {
-        for chunk in orphan_sidecars.chunks(batch_size) {
-            if is_stopped(stop_flag) {
-                return Ok(SplitReconcileOutcome {
-                    report,
-                    aborted_stale: false,
-                });
-            }
-            if !commit_orphan_sidecars_batch(cache, chunk, &mut expected_gen)? {
-                return Ok(SplitReconcileOutcome {
-                    report,
-                    aborted_stale: true,
-                });
-            }
-            committed_batches += 1;
-            on_after_batch(committed_batches);
+    for chunk in orphan_sidecars.chunks(batch_size) {
+        if is_stopped(stop_flag) {
+            return Ok(session.complete());
+        }
+        if !session.commit_orphan_sidecars_batch(chunk)? {
+            return Ok(session.stale_abort());
         }
     }
 
     // Phase 3b: Parse pending clips unlocked, then commit in bounded batches with lock released
-    // between batches.
+    // between batches. Enforce both count and byte limits before admitting another clip to
+    // the batch so peak memory stays strictly bounded.
     let mut batch: Vec<ParsedPendingClip> = Vec::with_capacity(batch_size);
     let mut batch_indexed_bytes = 0usize;
 
     for item in classification.pending_clips {
         if is_stopped(stop_flag) {
-            return Ok(SplitReconcileOutcome {
-                report,
-                aborted_stale: false,
-            });
+            return Ok(session.complete());
         }
 
         let (parsed_item, item_bytes) = parse_pending_clip_unlocked(folder, config, item);
-        batch_indexed_bytes = batch_indexed_bytes.saturating_add(item_bytes);
-        batch.push(parsed_item);
-
-        if batch.len() >= batch_size || batch_indexed_bytes >= RECONCILE_BATCH_MAX_INDEXED_BYTES {
-            if !commit_pending_clip_batch(
-                cache,
-                folder,
-                config,
-                &tracked,
-                &mut batch,
-                first_thumbnail_sync,
-                &mut expected_gen,
-                &mut report,
-            )? {
-                return Ok(SplitReconcileOutcome {
-                    report,
-                    aborted_stale: true,
-                });
+        if !batch.is_empty()
+            && (batch.len() >= batch_size
+                || batch_indexed_bytes.saturating_add(item_bytes)
+                    > RECONCILE_BATCH_MAX_INDEXED_BYTES)
+        {
+            if !session.commit_pending_clip_batch(&mut batch)? {
+                return Ok(session.stale_abort());
             }
             batch_indexed_bytes = 0;
-            committed_batches += 1;
-            on_after_batch(committed_batches);
         }
+
+        batch_indexed_bytes = batch_indexed_bytes.saturating_add(item_bytes);
+        batch.push(parsed_item);
     }
 
     if !batch.is_empty() {
         if is_stopped(stop_flag) {
-            return Ok(SplitReconcileOutcome {
-                report,
-                aborted_stale: false,
-            });
+            return Ok(session.complete());
         }
-        if !commit_pending_clip_batch(
-            cache,
-            folder,
-            config,
-            &tracked,
-            &mut batch,
-            first_thumbnail_sync,
-            &mut expected_gen,
-            &mut report,
-        )? {
-            return Ok(SplitReconcileOutcome {
-                report,
-                aborted_stale: true,
-            });
+        if !session.commit_pending_clip_batch(&mut batch)? {
+            return Ok(session.stale_abort());
         }
-        committed_batches += 1;
-        on_after_batch(committed_batches);
     }
 
     // Phase 3c: Scan snippets unlocked and commit in one brief locked transaction.
-    if snippets_dirty {
+    if snippet_status.dirty {
         if is_stopped(stop_flag) {
-            return Ok(SplitReconcileOutcome {
-                report,
-                aborted_stale: false,
-            });
+            return Ok(session.complete());
         }
-        let plan = build_snippet_update_plan(folder, &tracked, &snapshot)?;
-        if !commit_snippet_plan(
-            cache,
-            &tracked,
-            plan,
-            group_meta_changed,
-            &mut expected_gen,
-            &mut report,
-        )? {
-            return Ok(SplitReconcileOutcome {
-                report,
-                aborted_stale: true,
-            });
-        }
-        committed_batches += 1;
-        on_after_batch(committed_batches);
-    }
-
-    if first_thumbnail_sync {
-        let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if !guard.thumbnails_backfilled {
-            guard.backfill_missing_thumbnails(folder, config)?;
-            guard.thumbnails_backfilled = true;
+        let plan = build_snippet_update_plan(folder, &session.tracked, &snapshot)?;
+        if !session.commit_snippet_plan(plan, snippet_status.group_meta_changed)? {
+            return Ok(session.stale_abort());
         }
     }
 
-    Ok(SplitReconcileOutcome {
-        report,
-        aborted_stale: false,
-    })
+    session.finish_thumbnail_backfill()?;
+    Ok(session.complete())
 }
 
 fn parse_pending_clip_unlocked(
@@ -341,255 +563,6 @@ fn parse_pending_clip_unlocked(
             (ParsedPendingClip::Failed { item, warnings }, 0)
         }
     }
-}
-
-fn commit_removal_batch(
-    cache: &Mutex<LocalCache>,
-    tracked: &HashMap<String, TrackedEntry>,
-    chunk: &[String],
-    expected_gen: &mut u64,
-    report: &mut ReconcileReport,
-) -> Result<bool, FoldclipError> {
-    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    if guard.mutation_generation() != *expected_gen {
-        return Ok(false);
-    }
-
-    let mut thumbnail_hashes_to_prune: HashSet<String> = HashSet::new();
-    let mut tracked_deletes: Vec<String> = Vec::with_capacity(chunk.len());
-    let mut removed_paths: Vec<String> = Vec::with_capacity(chunk.len());
-
-    {
-        let tx = guard.conn.transaction().map_err(sqlite_err)?;
-        for rel in chunk {
-            if let Some(removed) = delete_clip_row(&tx, rel)? {
-                if removed.kind == ClipKind::Image {
-                    thumbnail_hashes_to_prune.insert(removed.hash);
-                }
-            }
-            tracked_deletes.push(rel.clone());
-            if let Ok(sc_rel) = sidecar_path_for(Path::new(rel)) {
-                let sc_rel_str = to_posix_relative_path(&sc_rel);
-                if tracked.contains_key(&sc_rel_str) {
-                    tracked_deletes.push(sc_rel_str);
-                }
-            }
-            removed_paths.push(rel.clone());
-        }
-        apply_tracked_file_delta(&tx, &tracked_deletes, &[])?;
-        tx.commit().map_err(sqlite_err)?;
-    }
-
-    guard.bump_mutation_generation();
-    *expected_gen = guard.mutation_generation();
-
-    for rel in removed_paths {
-        report.clips_removed += 1;
-        record_removed_zone(report, &rel);
-    }
-    for hash in thumbnail_hashes_to_prune {
-        guard.prune_thumbnail_if_unreferenced(&hash)?;
-    }
-    Ok(true)
-}
-
-fn commit_orphan_sidecars_batch(
-    cache: &Mutex<LocalCache>,
-    chunk: &[String],
-    expected_gen: &mut u64,
-) -> Result<bool, FoldclipError> {
-    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    if guard.mutation_generation() != *expected_gen {
-        return Ok(false);
-    }
-
-    {
-        let tx = guard.conn.transaction().map_err(sqlite_err)?;
-        apply_tracked_file_delta(&tx, chunk, &[])?;
-        tx.commit().map_err(sqlite_err)?;
-    }
-    guard.bump_mutation_generation();
-    *expected_gen = guard.mutation_generation();
-    Ok(true)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn commit_pending_clip_batch(
-    cache: &Mutex<LocalCache>,
-    folder: &SyncFolder,
-    config: &SyncConfig,
-    tracked: &HashMap<String, TrackedEntry>,
-    batch: &mut Vec<ParsedPendingClip>,
-    first_thumbnail_sync: bool,
-    expected_gen: &mut u64,
-    report: &mut ReconcileReport,
-) -> Result<bool, FoldclipError> {
-    let items = std::mem::take(batch);
-    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    if guard.mutation_generation() != *expected_gen {
-        return Ok(false);
-    }
-
-    let mut thumbnail_hashes_to_prune: HashSet<String> = HashSet::new();
-    let mut thumbnails_to_generate: Vec<(PathBuf, String)> = Vec::new();
-    let mut tracked_deletes: Vec<String> = Vec::new();
-    let mut tracked_upserts: Vec<(String, TrackedEntry)> = Vec::new();
-    let mut added_paths: Vec<String> = Vec::new();
-    let mut updated_paths: Vec<String> = Vec::new();
-    let mut removed_paths: Vec<String> = Vec::new();
-    let mut batch_warnings: Vec<ReconcileWarning> = Vec::new();
-
-    {
-        let tx = guard.conn.transaction().map_err(sqlite_err)?;
-        for entry in items {
-            match entry {
-                ParsedPendingClip::Indexed {
-                    item,
-                    indexed,
-                    warnings,
-                } => {
-                    if let Some(removed) = upsert_clip_row(&tx, &indexed)? {
-                        if removed.kind == ClipKind::Image {
-                            thumbnail_hashes_to_prune.insert(removed.hash);
-                        }
-                    }
-                    if indexed.parsed.kind == ClipKind::Image {
-                        thumbnails_to_generate.push((
-                            folder.root().join(&indexed.parsed.relative_path),
-                            indexed.parsed.hash.clone(),
-                        ));
-                    }
-                    if item.is_existing {
-                        updated_paths.push(item.rel_path.clone());
-                    } else {
-                        added_paths.push(item.rel_path.clone());
-                    }
-                    tracked_upserts.push((
-                        item.rel_path,
-                        TrackedEntry {
-                            entry_kind: EntryKind::Clip,
-                            stat: item.disk_stat,
-                        },
-                    ));
-                    match (item.sidecar_rel, item.sidecar_stat) {
-                        (Some(sc_rel), Some(sc_stat)) => {
-                            tracked_upserts.push((
-                                sc_rel,
-                                TrackedEntry {
-                                    entry_kind: EntryKind::Sidecar,
-                                    stat: sc_stat,
-                                },
-                            ));
-                        }
-                        (Some(sc_rel), None) if tracked.contains_key(&sc_rel) => {
-                            tracked_deletes.push(sc_rel);
-                        }
-                        _ => {}
-                    }
-                    batch_warnings.extend(warnings);
-                }
-                ParsedPendingClip::Failed { item, warnings } => {
-                    batch_warnings.extend(warnings);
-                    if item.is_existing {
-                        if let Some(removed) = delete_clip_row(&tx, &item.rel_path)? {
-                            if removed.kind == ClipKind::Image {
-                                thumbnail_hashes_to_prune.insert(removed.hash);
-                            }
-                        }
-                        tracked_deletes.push(item.rel_path.clone());
-                        if let Some(sc_rel) = item.sidecar_rel {
-                            if tracked.contains_key(&sc_rel) {
-                                tracked_deletes.push(sc_rel);
-                            }
-                        }
-                        removed_paths.push(item.rel_path);
-                    }
-                }
-            }
-        }
-        apply_tracked_file_delta(&tx, &tracked_deletes, &tracked_upserts)?;
-        tx.commit().map_err(sqlite_err)?;
-    }
-
-    guard.bump_mutation_generation();
-    *expected_gen = guard.mutation_generation();
-
-    for rel in added_paths {
-        report.clips_added += 1;
-        record_added_zone(report, &rel);
-    }
-    for rel in updated_paths {
-        report.clips_updated += 1;
-        record_updated_zone(report, &rel);
-    }
-    for rel in removed_paths {
-        report.clips_removed += 1;
-        record_removed_zone(report, &rel);
-    }
-    report.warnings.extend(batch_warnings);
-
-    for hash in thumbnail_hashes_to_prune {
-        guard.prune_thumbnail_if_unreferenced(&hash)?;
-    }
-    if !first_thumbnail_sync {
-        for (source_path, hash) in thumbnails_to_generate {
-            guard.enqueue_thumbnail(&source_path, &hash, config)?;
-        }
-    }
-
-    Ok(true)
-}
-
-fn commit_snippet_plan(
-    cache: &Mutex<LocalCache>,
-    tracked: &HashMap<String, TrackedEntry>,
-    plan: SnippetUpdatePlan,
-    group_meta_changed: bool,
-    expected_gen: &mut u64,
-    report: &mut ReconcileReport,
-) -> Result<bool, FoldclipError> {
-    let tracked_deletes: Vec<String> = tracked
-        .iter()
-        .filter(|(path, entry)| {
-            matches!(entry.entry_kind, EntryKind::Snippet | EntryKind::GroupMeta)
-                && !plan.next_snippet_tracked.contains_key(*path)
-        })
-        .map(|(path, _)| path.clone())
-        .collect();
-
-    let tracked_upserts: Vec<(String, TrackedEntry)> = plan
-        .next_snippet_tracked
-        .into_iter()
-        .filter(|(path, entry)| tracked.get(path) != Some(entry))
-        .collect();
-
-    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    if guard.mutation_generation() != *expected_gen {
-        return Ok(false);
-    }
-
-    {
-        let tx = guard.conn.transaction().map_err(sqlite_err)?;
-        apply_snippet_group_changes(&tx, &plan.groups)?;
-        if group_meta_changed {
-            replace_all_snippets(&tx, &plan.entries)?;
-        } else {
-            apply_snippet_changes(&tx, &plan.removed_snippet_paths, &plan.upserted_snippets)?;
-        }
-        apply_tracked_file_delta(&tx, &tracked_deletes, &tracked_upserts)?;
-        tx.commit().map_err(sqlite_err)?;
-    }
-
-    guard.bump_mutation_generation();
-    *expected_gen = guard.mutation_generation();
-
-    report.warnings.extend(plan.warnings);
-    report.snippets_added += plan.snippets_added;
-    report.snippets_updated += plan.snippets_updated;
-    report.snippets_unchanged += plan.snippets_unchanged;
-    report.snippets_removed = plan.snippets_removed;
-
-    Ok(true)
 }
 
 #[cfg(test)]

@@ -281,46 +281,17 @@ pub(super) fn sync_tracked_files(
     old_tracked: &HashMap<String, TrackedEntry>,
     next_tracked: &HashMap<String, TrackedEntry>,
 ) -> Result<(), FoldclipError> {
-    let mut del_stmt = tx
-        .prepare("DELETE FROM tracked_files WHERE relative_path = ?1")
-        .map_err(sqlite_err)?;
-    for path in old_tracked.keys() {
-        if !next_tracked.contains_key(path) {
-            del_stmt.execute(params![path]).map_err(sqlite_err)?;
-        }
-    }
-
-    let mut upsert_stmt = tx
-        .prepare(
-            "
-            INSERT INTO tracked_files (relative_path, entry_kind, byte_size, mtime_sec, mtime_nanos)
-            VALUES (?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(relative_path) DO UPDATE SET
-                entry_kind = excluded.entry_kind,
-                byte_size = excluded.byte_size,
-                mtime_sec = excluded.mtime_sec,
-                mtime_nanos = excluded.mtime_nanos
-            ",
-        )
-        .map_err(sqlite_err)?;
-
-    for (path, entry) in next_tracked {
-        if old_tracked.get(path) == Some(entry) {
-            continue;
-        }
-        let byte_size_i64 = i64::try_from(entry.stat.byte_size).unwrap_or(i64::MAX);
-        upsert_stmt
-            .execute(params![
-                path,
-                entry.entry_kind.as_db_str(),
-                byte_size_i64,
-                entry.stat.mtime_sec,
-                entry.stat.mtime_nanos
-            ])
-            .map_err(sqlite_err)?;
-    }
-
-    Ok(())
+    let removed_paths: Vec<String> = old_tracked
+        .keys()
+        .filter(|path| !next_tracked.contains_key(*path))
+        .cloned()
+        .collect();
+    let upserted: Vec<(String, TrackedEntry)> = next_tracked
+        .iter()
+        .filter(|(path, entry)| old_tracked.get(*path) != Some(*entry))
+        .map(|(path, entry)| (path.clone(), *entry))
+        .collect();
+    apply_tracked_file_delta(tx, &removed_paths, &upserted)
 }
 
 pub(super) fn apply_tracked_file_delta(

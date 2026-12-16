@@ -19,9 +19,13 @@ use crate::clip::{
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
+#[cfg(not(test))]
+use crate::local_cache::reconcile_split;
+#[cfg(test)]
+use crate::local_cache::reconcile_split_with_hooks;
 use crate::local_cache::{
-    reconcile_split, ClearHistoryReport, GcReport, LocalCache, ReconcileReport,
-    ReconcileWarningKind, RECONCILE_BATCH_SIZE,
+    ClearHistoryReport, GcReport, LocalCache, ReconcileReport, ReconcileWarningKind,
+    RECONCILE_BATCH_SIZE,
 };
 
 use crate::self_write_guard::SelfWriteGuard;
@@ -339,6 +343,23 @@ struct LoopState {
     stopped: bool,
 }
 
+impl LoopState {
+    fn take_reload_flags(&mut self) -> (bool, bool) {
+        let reload = self.pending_config_reload;
+        let emit_warnings = self.emit_config_warnings_on_reload;
+        self.pending_config_reload = false;
+        self.emit_config_warnings_on_reload = false;
+        (reload, emit_warnings)
+    }
+}
+
+struct PendingBatchMetadata {
+    storage_changed: bool,
+    config_changed: bool,
+    conflicts: BTreeMap<String, String>,
+    pending_rel_paths: Vec<String>,
+}
+
 impl WorkerContext {
     fn run(mut self, rx: Receiver<WorkerMessage>, watcher: RecommendedWatcher) {
         let _watcher = watcher;
@@ -364,7 +385,7 @@ impl WorkerContext {
                 }
                 let batch = std::mem::take(&mut state.pending_paths);
                 state.debounce_deadline = None;
-                self.flush_debounced_batch(&batch, &mut state);
+                self.flush_pending_batch(&batch, false, &mut state);
                 continue;
             }
 
@@ -376,7 +397,7 @@ impl WorkerContext {
                 let batch = std::mem::take(&mut state.pending_paths);
                 state.debounce_deadline = None;
                 state.reconcile_pending = false;
-                self.run_requested_reconcile(&batch, &mut state);
+                self.flush_pending_batch(&batch, true, &mut state);
                 continue;
             }
 
@@ -497,10 +518,7 @@ impl WorkerContext {
         }
     }
 
-    fn collect_pending_metadata(
-        &self,
-        pending: &BTreeSet<PathBuf>,
-    ) -> (bool, bool, BTreeMap<String, String>, Vec<String>) {
+    fn collect_pending_metadata(&self, pending: &BTreeSet<PathBuf>) -> PendingBatchMetadata {
         let mut storage_changed = false;
         let mut config_changed = false;
         let mut conflicts: BTreeMap<String, String> = BTreeMap::new();
@@ -524,54 +542,39 @@ impl WorkerContext {
             }
         }
 
-        (
+        PendingBatchMetadata {
             storage_changed,
             config_changed,
             conflicts,
             pending_rel_paths,
-        )
+        }
     }
 
-    fn flush_debounced_batch(&mut self, pending: &BTreeSet<PathBuf>, state: &mut LoopState) {
-        let (storage_changed, config_changed, conflicts, pending_rel_paths) =
-            self.collect_pending_metadata(pending);
-
-        if config_changed {
+    fn flush_pending_batch(
+        &mut self,
+        pending: &BTreeSet<PathBuf>,
+        force_reconcile: bool,
+        state: &mut LoopState,
+    ) {
+        let meta = self.collect_pending_metadata(pending);
+        let force = force_reconcile || state.reconcile_pending;
+        if force {
+            state.reconcile_pending = false;
+            let (reload, emit_warnings) = state.take_reload_flags();
+            if meta.config_changed {
+                self.reload_config_if_needed(true);
+            } else if reload {
+                self.reload_config_if_needed(emit_warnings);
+            }
+        } else if meta.config_changed {
             self.reload_config_if_needed(true);
         }
 
-        let force_reconcile = state.reconcile_pending;
-        if force_reconcile {
-            let reload = state.pending_config_reload;
-            let emit_warnings = state.emit_config_warnings_on_reload;
-            state.reconcile_pending = false;
-            state.pending_config_reload = false;
-            state.emit_config_warnings_on_reload = false;
-            if reload && !config_changed {
-                self.reload_config_if_needed(emit_warnings);
-            }
-        }
-
-        if !storage_changed && !force_reconcile {
+        if !meta.storage_changed && !force {
             return;
         }
 
-        self.execute_split_reconcile(&pending_rel_paths, conflicts, state);
-    }
-
-    fn run_requested_reconcile(&mut self, pending: &BTreeSet<PathBuf>, state: &mut LoopState) {
-        let (_, config_changed, conflicts, pending_rel_paths) =
-            self.collect_pending_metadata(pending);
-        let reload = state.pending_config_reload || config_changed;
-        let emit_warnings = state.emit_config_warnings_on_reload || config_changed;
-        state.pending_config_reload = false;
-        state.emit_config_warnings_on_reload = false;
-
-        if reload {
-            self.reload_config_if_needed(emit_warnings);
-        }
-
-        self.execute_split_reconcile(&pending_rel_paths, conflicts, state);
+        self.execute_split_reconcile(&meta.pending_rel_paths, meta.conflicts, state);
     }
 
     fn execute_split_reconcile(
@@ -580,11 +583,7 @@ impl WorkerContext {
         mut conflicts: BTreeMap<String, String>,
         state: &mut LoopState,
     ) {
-        #[cfg(test)]
-        if let Some(hook) = &self.test_hook {
-            hook();
-        }
-
+        #[cfg(not(test))]
         let reconcile_result = reconcile_split(
             &self.cache,
             &self.folder,
@@ -592,6 +591,24 @@ impl WorkerContext {
             RECONCILE_BATCH_SIZE,
             Some(&self.stop_flag),
         );
+        #[cfg(test)]
+        let reconcile_result = {
+            let hook = self.test_hook.as_ref();
+            let on_snapshot = || {
+                if let Some(h) = hook {
+                    h();
+                }
+            };
+            reconcile_split_with_hooks(
+                &self.cache,
+                &self.folder,
+                &self.config,
+                RECONCILE_BATCH_SIZE,
+                Some(&self.stop_flag),
+                &on_snapshot,
+                &|_| {},
+            )
+        };
 
         if let Ok(outcome) = reconcile_result {
             emit_zone_changes(self.listener.as_ref(), &outcome.report);
@@ -864,6 +881,104 @@ mod tests {
         assert!(
             count.load(Ordering::SeqCst) >= 1,
             "idle fallback must run once idle_interval elapses"
+        );
+    }
+
+    #[test]
+    fn stale_abort_automatically_schedules_single_flight_followup_in_watcher() {
+        use std::sync::mpsc;
+
+        use crate::clip::{write_text_history_clip, WriteClipOptions};
+        use crate::config::SyncConfig;
+        use crate::local_cache::SearchOptions;
+
+        struct ChannelListener(mpsc::Sender<CoreEvent>);
+        impl CoreEventListener for ChannelListener {
+            fn on_event(&self, event: CoreEvent) {
+                let _ = self.0.send(event);
+            }
+        }
+
+        let sync_temp = TempDir::new().expect("sync temp");
+        let cache_temp = TempDir::new().expect("cache temp");
+        let folder = SyncFolder::init(sync_temp.path()).expect("init sync");
+        let cache = LocalCache::open(&folder, cache_temp.path()).expect("open cache");
+        let (event_tx, _event_rx) = mpsc::channel();
+
+        let pass_count = Arc::new(AtomicUsize::new(0));
+        let pass_count_hook = Arc::clone(&pass_count);
+        let cache_holder: Arc<Mutex<Option<Arc<Mutex<LocalCache>>>>> = Arc::new(Mutex::new(None));
+        let cache_holder_hook = Arc::clone(&cache_holder);
+        let folder_hook = folder.clone();
+
+        let hook: ReconcileTestHook = Arc::new(move || {
+            let pass = pass_count_hook.fetch_add(1, Ordering::SeqCst);
+            if pass == 0 {
+                // Simulate a concurrent foreground mutation during the unlocked snapshot scan,
+                // bumping `mutation_generation` so pass 0 aborts stale and schedules pass 1.
+                if let Some(cache_arc) = cache_holder_hook
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                {
+                    let mut guard = cache_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard
+                        .reconcile(&folder_hook, &SyncConfig::default())
+                        .expect("foreground reconcile");
+                }
+                let abs = folder_hook
+                    .root()
+                    .join("history/2099-01-01/120000001_dddddddd.txt");
+                std::fs::create_dir_all(abs.parent().expect("parent")).expect("mkdir");
+                std::fs::write(&abs, "after stale abort").expect("write followup file");
+            }
+        });
+
+        let watcher = FileWatcher::start_internal(
+            folder.clone(),
+            cache,
+            Arc::new(ChannelListener(event_tx)),
+            IDLE_RECONCILE_INTERVAL,
+            Some(hook),
+        )
+        .expect("start watcher");
+        *cache_holder.lock().unwrap_or_else(PoisonError::into_inner) = Some(watcher.cache());
+
+        // Write one external file so pass 0 has work to attempt and abort on.
+        write_text_history_clip(
+            &folder,
+            &SyncConfig::default(),
+            "initial pending",
+            &WriteClipOptions::default(),
+        )
+        .expect("write initial");
+        watcher.request_reconcile();
+
+        for _ in 0..200 {
+            let found = {
+                let cache_arc = watcher.cache();
+                let guard = cache_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                guard
+                    .search("after stale abort", SearchOptions::default())
+                    .expect("search")
+            };
+            if found.clips.len() == 1 && pass_count.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        watcher.stop();
+        assert!(pass_count.load(Ordering::SeqCst) >= 2);
+        let cache_arc = watcher.cache();
+        let guard = cache_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(
+            guard
+                .search("after stale abort", SearchOptions::default())
+                .expect("search final")
+                .clips
+                .len(),
+            1
         );
     }
 }
