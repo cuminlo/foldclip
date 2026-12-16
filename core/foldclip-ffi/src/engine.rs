@@ -5,19 +5,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foldclip_core::{
     create_snippet, create_snippet_group, delete_clip, delete_snippet, delete_snippet_group,
-    emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, load_clip_image,
-    load_clip_text, pin_clip, promote_history_clip, read_snippet, unpin_clip, update_snippet,
-    update_snippet_group, write_image_history_clip, write_text_history_clip, FileWatcher,
-    LocalCache, ReconcileReport, SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
+    emit_config_warnings, emit_zone_changes, import_external_batch, list_snippet_groups,
+    list_snippets, load_clip_image, load_clip_text, pin_clip, promote_history_clip, read_snippet,
+    unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
+    write_text_history_clip, CoreEvent as CoreDomainEvent, FileWatcher, LocalCache,
+    ReconcileReport, SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
 };
 
 use crate::error::CoreError;
 use crate::listener::{CoreEventListener, ListenerBridge};
 use crate::types::{
     widen, ClearHistoryReport, ClipSummary, ClipWriteOutcome, ConfigSnapshot,
-    CreateSnippetGroupRequest, CreateSnippetRequest, GcReport, HistoryOverview, MovedClip,
-    PromoteClipOutcome, SearchResults, SearchScope, Snippet, SnippetGroup, SyncConfig,
-    SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
+    CreateSnippetGroupRequest, CreateSnippetRequest, ExternalImportReport, ExternalImportRequest,
+    GcReport, HistoryOverview, MovedClip, PromoteClipOutcome, SearchResults, SearchScope, Snippet,
+    SnippetGroup, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest,
+    WriteClipOptions,
 };
 
 /// Owns the `Sync Folder`, the `Local Cache` and the background file watcher for one client.
@@ -480,6 +482,52 @@ impl CoreEngine {
     /// Returns [`CoreError::NotFound`] if `relative_path` is not a snippet.
     pub fn read_snippet(&self, relative_path: String) -> Result<Snippet, CoreError> {
         Ok(read_snippet(&self.folder, &relative_path)?.into())
+    }
+
+    /// Imports an external batch of clips, snippet groups, and optional Clipy `snippets.xml`
+    /// content, then runs a single `Reconcile` and retention GC pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidInput`] if `request.clipy_snippets_xml` is malformed, or a
+    /// [`CoreError::Io`], [`CoreError::WriteVerificationFailed`], [`CoreError::Serialization`],
+    /// or [`CoreError::LocalCache`] error if persistence, reconciliation, or GC fails.
+    pub fn import_external_batch(
+        &self,
+        request: ExternalImportRequest,
+    ) -> Result<ExternalImportReport, CoreError> {
+        let config = self.load_config()?;
+        let mut execution = import_external_batch(&self.folder, &config, &request.into())?;
+
+        let (reconcile_report, gc_report) = {
+            let mut cache = self.lock_cache();
+            let reconcile_report = cache.reconcile(&self.folder, &config)?;
+            let gc_report = cache.run_gc(&self.folder, &config)?;
+            (reconcile_report, gc_report)
+        };
+
+        execution.report.history_clips_pruned_by_gc = gc_report.clips_removed;
+        for relative_path in &execution.written_relative_paths {
+            if self.folder.root().join(relative_path).is_file() {
+                self.watcher.record_self_write(relative_path)?;
+            } else {
+                self.watcher.record_self_deletion(relative_path);
+            }
+        }
+
+        emit_zone_changes(&self.listener, &reconcile_report);
+        if gc_report.clips_removed > 0 {
+            foldclip_core::CoreEventListener::on_event(
+                &self.listener,
+                CoreDomainEvent::HistoryChanged {
+                    added: 0,
+                    updated: 0,
+                    removed: gc_report.clips_removed,
+                },
+            );
+        }
+
+        Ok(execution.report.into())
     }
 }
 

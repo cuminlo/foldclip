@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use foldclip_core::{atomic_write, blake3_hex, history_relative_path, SyncFolder, WATCH_DEBOUNCE};
 use foldclip_ffi::{
     ClearHistoryReport, ClipOrigin, ClipWriteOutcome, ClipZone, CoreEngine, CoreError, CoreEvent,
-    CoreEventListener, CreateSnippetGroupRequest, CreateSnippetRequest, OrderUpdate,
-    PromoteClipOutcome, PromoteSkipReason, SearchScope, SidecarOption, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest, WriteClipOptions,
+    CoreEventListener, CreateSnippetGroupRequest, CreateSnippetRequest, ExternalImportClip,
+    ExternalImportClipPayload, ExternalImportRequest, OrderUpdate, PromoteClipOutcome,
+    PromoteSkipReason, SearchScope, SidecarOption, UpdateSnippetGroupRequest, UpdateSnippetRequest,
+    WriteClipOptions,
 };
 use tempfile::TempDir;
 
@@ -1246,4 +1247,195 @@ fn promote_history_clip_promotes_to_top_skips_pinned_and_manual_and_suppresses_e
             .promote_history_clip("history/../pinned/secret.txt".into()),
         Err(CoreError::InvalidPath { .. })
     ));
+}
+
+#[test]
+fn import_external_batch_indexes_clips_runs_gc_imports_clipy_xml_and_suppresses_echo() {
+    let harness = open_engine();
+
+    // Configure max_items = 2 so post-import GC prunes excess history clips while sparing pinned.
+    let mut snapshot = harness.engine.config().expect("load config");
+    snapshot.config.history.max_items = 2;
+    snapshot.config.history.max_age_days = 0;
+    harness
+        .engine
+        .update_config(snapshot.config)
+        .expect("update config");
+
+    // Seed one history clip and one pinned clip before batch import.
+    let _ = harness
+        .engine
+        .write_text_clip(
+            "existing history".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("seed existing history");
+    let seed_pinned = harness
+        .engine
+        .write_text_clip(
+            "existing pinned".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("seed pinned");
+    let ClipWriteOutcome::Written(seed_pinned) = seed_pinned else {
+        panic!("expected Written");
+    };
+    let _ = harness
+        .engine
+        .pin_clip(seed_pinned.relative_path)
+        .expect("pin seed clip");
+
+    harness.listener.take();
+
+    let clipy_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<folders>
+  <folder>
+    <title>常用模板</title>
+    <snippets>
+      <snippet>
+        <title>缩进回复</title>
+        <content>  你好，
+  请查收附件。
+  </content>
+      </snippet>
+      <snippet>
+        <title>缩进回复</title>
+        <content>另一段正文</content>
+      </snippet>
+    </snippets>
+  </folder>
+</folders>"#;
+
+    let report = harness
+        .engine
+        .import_external_batch(ExternalImportRequest {
+            clips: vec![
+                // Duplicate of existing history -> deduplicated.
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("existing history".into()),
+                    created_at_ms: Some(BASE_MS + 5_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                // Duplicate of existing pinned -> deduplicated.
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("existing pinned".into()),
+                    created_at_ms: Some(BASE_MS + 6_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                // 3 new history clips with distinct timestamps (with existing 1 -> 4 total -> 2 pruned).
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("oldest imported".into()),
+                    created_at_ms: Some(BASE_MS + 2_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("middle imported".into()),
+                    created_at_ms: Some(BASE_MS + 3_000),
+                    sidecar: SidecarOption::Enabled(ClipOrigin {
+                        source_app: Some("org.p0deje.Maccy".into()),
+                        source_app_name: Some("Maccy".into()),
+                        device: None,
+                    }),
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("newest imported".into()),
+                    created_at_ms: Some(BASE_MS + 4_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                // New pinned image clip (exempt from GC).
+                ExternalImportClip {
+                    zone: ClipZone::Pinned,
+                    payload: ExternalImportClipPayload::Image(SAMPLE_PNG_A.to_vec()),
+                    created_at_ms: Some(BASE_MS + 7_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                // Invalid image -> skipped.
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Image(b"corrupt".to_vec()),
+                    created_at_ms: Some(BASE_MS + 8_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            ],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: Some(clipy_xml.into()),
+        })
+        .expect("import external batch");
+
+    assert_eq!(report.history_clips_imported, 3);
+    assert_eq!(report.pinned_clips_imported, 1);
+    assert_eq!(report.clips_deduplicated, 2);
+    assert_eq!(report.clips_skipped, 1);
+    assert_eq!(report.history_clips_pruned_by_gc, 2);
+    assert_eq!(report.snippet_groups_created, 1);
+    assert_eq!(report.snippet_groups_merged, 0);
+    assert_eq!(report.snippets_imported, 2);
+    assert_eq!(report.snippets_deduplicated, 0);
+    assert_eq!(report.snippets_skipped, 0);
+
+    let overview = harness.engine.history_overview().expect("overview");
+    assert_eq!(overview.total_history_count, 2);
+    assert_eq!(overview.pinned.len(), 2);
+    assert_eq!(overview.visible_history[0].preview_text, "newest imported");
+    assert_eq!(overview.visible_history[1].preview_text, "middle imported");
+    assert_eq!(
+        overview.visible_history[1].source_app.as_deref(),
+        Some("org.p0deje.Maccy")
+    );
+    assert_eq!(
+        harness
+            .engine
+            .load_clip_image(overview.pinned[0].relative_path.clone())
+            .expect("load pinned image"),
+        SAMPLE_PNG_A
+    );
+
+    let groups = harness.engine.list_snippet_groups().expect("groups");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].name, "常用模板");
+    let snippets = harness.engine.list_snippets().expect("snippets");
+    assert_eq!(snippets.len(), 2);
+    assert!(snippets
+        .iter()
+        .any(|s| s.summary.title == "缩进回复" && s.body == "  你好，\n  请查收附件。\n  "));
+    assert!(snippets
+        .iter()
+        .any(|s| s.summary.title == "缩进回复 (2)" && s.body == "另一段正文"));
+
+    // Watcher suppresses echoes for engine-written clips and snippets.
+    thread::sleep(WATCH_DEBOUNCE + Duration::from_millis(250));
+    let events = harness.listener.take();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, CoreEvent::PinnedChanged { added: 1, .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, CoreEvent::SnippetsChanged { added: 2, .. })));
+    assert_eq!(
+        count_matches(&events, |e| matches!(e, CoreEvent::SnippetsChanged { .. })),
+        1,
+        "watcher must not emit duplicate SnippetsChanged events: {events:?}"
+    );
+
+    // Malformed XML returns CoreError::InvalidInput without modifying state.
+    let err = harness
+        .engine
+        .import_external_batch(ExternalImportRequest {
+            clips: Vec::new(),
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: Some("<not-folders/>".into()),
+        })
+        .expect_err("malformed XML fails");
+    assert!(matches!(err, CoreError::InvalidInput { .. }));
 }

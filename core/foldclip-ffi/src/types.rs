@@ -61,6 +61,15 @@ impl From<fc::ClipZone> for ClipZone {
     }
 }
 
+impl From<ClipZone> for fc::ClipZone {
+    fn from(zone: ClipZone) -> Self {
+        match zone {
+            ClipZone::History => Self::History,
+            ClipZone::Pinned => Self::Pinned,
+        }
+    }
+}
+
 /// Lightweight list row for a clip (`Local Cache` summary; full payloads load on demand).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ClipSummary {
@@ -928,4 +937,157 @@ pub struct ConfigSnapshot {
     pub existed: bool,
     /// Warnings generated for missing, invalid or unparseable entries.
     pub warnings: Vec<ConfigWarning>,
+}
+
+/// Payload of an externally imported clip passed into `CoreEngine::import_external_batch`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ExternalImportClipPayload {
+    /// UTF-8 plain text clip.
+    Text(String),
+    /// Encoded image clip bytes (PNG / JPEG / WebP / GIF).
+    Image(Vec<u8>),
+}
+
+impl From<ExternalImportClipPayload> for fc::ExternalImportClipPayload {
+    fn from(payload: ExternalImportClipPayload) -> Self {
+        match payload {
+            ExternalImportClipPayload::Text(text) => Self::Text(text),
+            ExternalImportClipPayload::Image(bytes) => Self::Image(bytes),
+        }
+    }
+}
+
+/// One externally imported `History Clip` or `Pinned Clip`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExternalImportClip {
+    /// Target storage zone (`History` or `Pinned`).
+    pub zone: ClipZone,
+    /// Text or image bytes.
+    pub payload: ExternalImportClipPayload,
+    /// Original UTC creation timestamp in milliseconds (`None` falls back to current UTC time).
+    pub created_at_ms: Option<i64>,
+    /// Optional `Sidecar` provenance metadata.
+    pub sidecar: SidecarOption,
+}
+
+impl From<ExternalImportClip> for fc::ExternalImportClip {
+    fn from(clip: ExternalImportClip) -> Self {
+        Self {
+            zone: clip.zone.into(),
+            payload: clip.payload.into(),
+            created_at_ms: clip.created_at_ms,
+            sidecar: clip.sidecar.into(),
+        }
+    }
+}
+
+/// One externally imported `Snippet` inside a group.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExternalImportSnippet {
+    /// Display title of the snippet.
+    pub title: String,
+    /// Exact UTF-8 static paste body (leading/trailing whitespace preserved).
+    pub body: String,
+    /// Optional 1-based display sort order.
+    pub order: Option<i32>,
+    /// Whether the snippet is enabled.
+    pub enabled: bool,
+}
+
+impl From<ExternalImportSnippet> for fc::ExternalImportSnippet {
+    fn from(snippet: ExternalImportSnippet) -> Self {
+        Self {
+            title: snippet.title,
+            body: snippet.body,
+            order: snippet.order,
+            enabled: snippet.enabled,
+        }
+    }
+}
+
+/// One externally imported `Snippet Group` containing ordered snippets.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExternalImportSnippetGroup {
+    /// Display name of the snippet group.
+    pub name: String,
+    /// Optional 1-based display sort order.
+    pub order: Option<i32>,
+    /// Whether the group is enabled.
+    pub enabled: bool,
+    /// Ordered snippets belonging to this group.
+    pub snippets: Vec<ExternalImportSnippet>,
+}
+
+impl From<ExternalImportSnippetGroup> for fc::ExternalImportSnippetGroup {
+    fn from(group: ExternalImportSnippetGroup) -> Self {
+        Self {
+            name: group.name,
+            order: group.order,
+            enabled: group.enabled,
+            snippets: group.snippets.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Input batch for `CoreEngine::import_external_batch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ExternalImportRequest {
+    /// History and pinned clips to import.
+    pub clips: Vec<ExternalImportClip>,
+    /// Structured snippet groups to import.
+    pub snippet_groups: Vec<ExternalImportSnippetGroup>,
+    /// Optional raw Clipy `snippets.xml` document to parse and import.
+    pub clipy_snippets_xml: Option<String>,
+}
+
+impl From<ExternalImportRequest> for fc::ExternalImportRequest {
+    fn from(request: ExternalImportRequest) -> Self {
+        Self {
+            clips: request.clips.into_iter().map(Into::into).collect(),
+            snippet_groups: request.snippet_groups.into_iter().map(Into::into).collect(),
+            clipy_snippets_xml: request.clipy_snippets_xml,
+        }
+    }
+}
+
+/// Counts reported by `CoreEngine::import_external_batch`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ExternalImportReport {
+    /// Newly written `History Clip` files.
+    pub history_clips_imported: u32,
+    /// Newly written `Pinned Clip` files.
+    pub pinned_clips_imported: u32,
+    /// Clips skipped because an identical BLAKE3 hash already existed.
+    pub clips_deduplicated: u32,
+    /// Clips skipped due to oversized payloads, invalid images, or invalid timestamps.
+    pub clips_skipped: u32,
+    /// Newly created `Snippet Group` directories.
+    pub snippet_groups_created: u32,
+    /// Existing same-named `Snippet Group` directories merged into.
+    pub snippet_groups_merged: u32,
+    /// Newly written `Snippet` files.
+    pub snippets_imported: u32,
+    /// Snippets skipped because an identical title and body already existed in the target group.
+    pub snippets_deduplicated: u32,
+    /// Snippets skipped due to blank group names or empty title+body.
+    pub snippets_skipped: u32,
+    /// `History Clip` entries pruned by post-import retention GC.
+    pub history_clips_pruned_by_gc: u32,
+}
+
+impl From<fc::ExternalImportReport> for ExternalImportReport {
+    fn from(report: fc::ExternalImportReport) -> Self {
+        Self {
+            history_clips_imported: narrow(report.history_clips_imported),
+            pinned_clips_imported: narrow(report.pinned_clips_imported),
+            clips_deduplicated: narrow(report.clips_deduplicated),
+            clips_skipped: narrow(report.clips_skipped),
+            snippet_groups_created: narrow(report.snippet_groups_created),
+            snippet_groups_merged: narrow(report.snippet_groups_merged),
+            snippets_imported: narrow(report.snippets_imported),
+            snippets_deduplicated: narrow(report.snippets_deduplicated),
+            snippets_skipped: narrow(report.snippets_skipped),
+            history_clips_pruned_by_gc: narrow(report.history_clips_pruned_by_gc),
+        }
+    }
 }

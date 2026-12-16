@@ -13,6 +13,10 @@ pub use format::{
     is_supported_snippet_extension, parse_order_prefix, parse_snippet_content,
     read_folder_metadata, render_snippet_content, write_folder_metadata,
 };
+pub(crate) use path::{
+    build_group_metadata_override, default_group_order_and_name, format_prefixed_name,
+    sanitize_fs_segment, DEFAULT_GROUP_FALLBACK_DIR,
+};
 pub(crate) use scan::is_folder_meta_conflict;
 pub use scan::{list_snippet_groups, list_snippets, read_snippet, scan_snippets};
 

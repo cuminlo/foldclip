@@ -241,7 +241,7 @@ pub(crate) fn blake3_file_hex(path: &Path) -> Result<String, FoldclipError> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-pub(super) fn remove_file_if_exists(path: &Path) -> Result<(), FoldclipError> {
+pub(crate) fn remove_file_if_exists(path: &Path) -> Result<(), FoldclipError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),

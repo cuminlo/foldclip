@@ -119,6 +119,10 @@ public final class PreferencesViewModel {
     /// Why the previous Sync Folder switch left data behind, shown until the next switch.
     public private(set) var syncFolderNotice: String?
     public var lastError: String?
+    public private(set) var isImporting = false
+    public private(set) var lastImportReport: ExternalImportReport?
+    public private(set) var importSummaryMessage: String?
+    public private(set) var importErrorMessage: String?
     /// The group whose last recording collided with another group's shortcut.
     public private(set) var shortcutConflict: ShortcutConflict?
     /// The group currently being recorded by `ShortcutRecorderControl`.
@@ -499,6 +503,67 @@ public final class PreferencesViewModel {
     public func copyStignoreTemplate() {
         copyToPasteboard(SyncIgnoreTemplates.stignore)
         statusMessage = "已复制 .stignore 忽略模板。"
+    }
+
+    // MARK: - External Import
+
+    @discardableResult
+    public func importClipySnippetsXML(from url: URL) throws -> ExternalImportReport {
+        isImporting = true
+        defer { isImporting = false }
+        importErrorMessage = nil
+        lastError = nil
+
+        do {
+            let xml = try String(contentsOf: url, encoding: .utf8)
+            let report = try store.importExternalBatch(
+                ExternalImportRequest(clips: [], snippetGroups: [], clipySnippetsXml: xml)
+            )
+            lastImportReport = report
+            let summary = Self.formatImportSummary(report)
+            importSummaryMessage = summary
+            statusMessage = summary
+            refreshStorage()
+            return report
+        } catch {
+            importSummaryMessage = nil
+            importErrorMessage = FoldclipStore.userFacingErrorMessage(for: error)
+            throw error
+        }
+    }
+
+    public static func formatImportSummary(_ report: ExternalImportReport) -> String {
+        var parts: [String] = []
+        if report.historyClipsImported > 0 {
+            parts.append("新增历史 \(report.historyClipsImported) 条")
+        }
+        if report.pinnedClipsImported > 0 {
+            parts.append("新增置顶 \(report.pinnedClipsImported) 条")
+        }
+        if report.snippetGroupsCreated > 0 {
+            parts.append("新建分组 \(report.snippetGroupsCreated) 个")
+        }
+        if report.snippetGroupsMerged > 0 {
+            parts.append("合并分组 \(report.snippetGroupsMerged) 个")
+        }
+        if report.snippetsImported > 0 {
+            parts.append("新增片段 \(report.snippetsImported) 条")
+        }
+        let deduplicated = report.clipsDeduplicated + report.snippetsDeduplicated
+        if deduplicated > 0 {
+            parts.append("去重跳过 \(deduplicated) 条")
+        }
+        let skipped = report.clipsSkipped + report.snippetsSkipped
+        if skipped > 0 {
+            parts.append("忽略无效 \(skipped) 条")
+        }
+        if report.historyClipsPrunedByGc > 0 {
+            parts.append("保留策略清理 \(report.historyClipsPrunedByGc) 条")
+        }
+        guard !parts.isEmpty else {
+            return "导入完成：未发现可导入的条目。"
+        }
+        return "导入完成：" + parts.joined(separator: "，") + "。"
     }
 }
 

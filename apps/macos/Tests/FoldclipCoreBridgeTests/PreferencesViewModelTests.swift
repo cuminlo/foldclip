@@ -575,4 +575,106 @@ struct PreferencesViewModelTests {
         #expect(controller.model.resolvedBlockedApplications.isEmpty)
         #expect(controller.model.recordingAction == nil)
     }
+
+    // MARK: - External Import (Clipy snippets.xml)
+
+    @Test("Importing Clipy snippets.xml preserves whitespace, merges groups, deduplicates, and suffixes title collisions")
+    func importClipySnippetsXMLEndToEnd() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+
+        let xmlURL1 = fixture.root.appendingPathComponent("snippets-1.xml")
+        let xml1 = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <folders>
+          <folder>
+            <title>工作</title>
+            <snippets>
+              <snippet>
+                <title>签名</title>
+                <content>  第一行
+        \t第二行
+          </content>
+              </snippet>
+              <snippet>
+                <title>问候</title>
+                <content>你好！</content>
+              </snippet>
+            </snippets>
+          </folder>
+        </folders>
+        """
+        try Data(xml1.utf8).write(to: xmlURL1)
+
+        let report1 = try model.importClipySnippetsXML(from: xmlURL1)
+        #expect(report1.snippetGroupsCreated == 1)
+        #expect(report1.snippetGroupsMerged == 0)
+        #expect(report1.snippetsImported == 2)
+        #expect(report1.snippetsDeduplicated == 0)
+        #expect(model.importErrorMessage == nil)
+        #expect(model.lastImportReport == report1)
+        let summary1 = try #require(model.importSummaryMessage)
+        #expect(summary1.contains("新建分组 1 个"))
+        #expect(summary1.contains("新增片段 2 条"))
+        #expect(model.stats?.snippetGroupCount == 1)
+        #expect(model.stats?.snippetCount == 2)
+        #expect(store.snippets.contains { $0.summary.title == "签名" && $0.body == "  第一行\n\t第二行\n  " })
+
+        let xmlURL2 = fixture.root.appendingPathComponent("snippets-2.xml")
+        let xml2 = """
+        <folders>
+          <folder>
+            <title>工作</title>
+            <snippets>
+              <snippet>
+                <title>问候</title>
+                <content>你好！</content>
+              </snippet>
+              <snippet>
+                <title>签名</title>
+                <content>新版本签名</content>
+              </snippet>
+            </snippets>
+          </folder>
+        </folders>
+        """
+        try Data(xml2.utf8).write(to: xmlURL2)
+
+        let report2 = try model.importClipySnippetsXML(from: xmlURL2)
+        #expect(report2.snippetGroupsCreated == 0)
+        #expect(report2.snippetGroupsMerged == 1)
+        #expect(report2.snippetsImported == 1)
+        #expect(report2.snippetsDeduplicated == 1)
+        #expect(model.stats?.snippetGroupCount == 1)
+        #expect(model.stats?.snippetCount == 3)
+        #expect(store.snippets.contains { $0.summary.title == "签名 (2)" && $0.body == "新版本签名" })
+    }
+
+    @Test("Importing malformed or missing Clipy snippets.xml surfaces error feedback and leaves state intact")
+    func importClipySnippetsXMLErrorFeedback() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+
+        let malformedURL = fixture.root.appendingPathComponent("broken.xml")
+        try Data("<plist><dict/></plist>".utf8).write(to: malformedURL)
+
+        #expect(throws: Error.self) {
+            try model.importClipySnippetsXML(from: malformedURL)
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.importSummaryMessage == nil)
+        #expect(model.stats?.snippetCount == 0)
+
+        let missingURL = fixture.root.appendingPathComponent("missing.xml")
+        #expect(throws: Error.self) {
+            try model.importClipySnippetsXML(from: missingURL)
+        }
+        #expect(model.importErrorMessage != nil)
+    }
 }

@@ -5,6 +5,7 @@ pub mod clip_scan;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod external_import;
 pub mod image_meta;
 pub mod local_cache;
 pub mod model;
@@ -33,6 +34,11 @@ pub use config::{
 };
 pub use error::FoldclipError;
 pub use event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
+pub use external_import::{
+    import_external_batch, parse_clipy_snippets_xml, ExternalImportClip, ExternalImportClipPayload,
+    ExternalImportExecution, ExternalImportReport, ExternalImportRequest, ExternalImportSnippet,
+    ExternalImportSnippetGroup,
+};
 pub use image_meta::{inspect_image, inspect_image_file, ImageFormat, ImageMetadata};
 pub use local_cache::{
     ClearHistoryReport, GcReport, HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning,

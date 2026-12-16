@@ -434,6 +434,15 @@ public final class FoldclipStore {
         snippetConflicts.removeAll()
     }
 
+    // MARK: - External Import
+
+    @discardableResult
+    public func importExternalBatch(_ request: ExternalImportRequest) throws -> ExternalImportReport {
+        let report = try requireEngine().importExternalBatch(request: request)
+        refresh()
+        return report
+    }
+
     // MARK: - Event handling
 
     private func handle(_ events: [CoreEvent]) {

@@ -431,6 +431,27 @@ private struct SyncStorageTab: View {
                 Button("重建本机缓存") { perform(model) { try model.rebuildLocalCache() } }
                     .help("根据同步文件夹重新建立搜索索引，缩略图会在后台重新生成。")
             }
+            Section("数据导入") {
+                Text("单向只读导入第三方剪贴板数据，不会修改源文件。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: FoldclipTheme.Spacing.sm) {
+                    Button("导入 Clipy snippets.xml…") { chooseClipySnippetsFile() }
+                        .disabled(model.isImporting)
+                }
+                if let importSummary = model.importSummaryMessage {
+                    Label(importSummary, systemImage: "checkmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if let importError = model.importErrorMessage {
+                    Label(importError, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            }
             Section("同步工具忽略模板") {
                 Text("复制推荐的忽略规则，避免同步工具同步 Foldclip 的临时文件与冲突副本。")
                     .font(.caption)
@@ -452,6 +473,20 @@ private struct SyncStorageTab: View {
         LabeledContent(title) {
             Text(value)
                 .monospacedDigit()
+        }
+    }
+
+    private func chooseClipySnippetsFile() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 Clipy snippets.xml"
+        panel.prompt = "导入"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.xml]
+        panel.begin { [model] response in
+            guard response == .OK, let url = panel.url else { return }
+            _ = try? model.importClipySnippetsXML(from: url)
         }
     }
 }

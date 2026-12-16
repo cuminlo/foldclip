@@ -21,10 +21,12 @@ pub use listener::CoreEventListener;
 pub use types::{
     ClearHistoryReport, ClipKind, ClipOrigin, ClipSummary, ClipWriteOutcome, ClipZone,
     ConfigSnapshot, ConfigWarning, CoreEvent, CreateSnippetGroupRequest, CreateSnippetRequest,
-    DisplayConfig, FoldGroup, GcReport, HistoryConfig, HistoryOverview, MovedClip, OrderUpdate,
-    PromoteClipOutcome, PromoteSkipReason, SearchResults, SearchScope, SidecarOption, Snippet,
-    SnippetGroup, SnippetSummary, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest, WriteClipOptions, WrittenClip,
+    DisplayConfig, ExternalImportClip, ExternalImportClipPayload, ExternalImportReport,
+    ExternalImportRequest, ExternalImportSnippet, ExternalImportSnippetGroup, FoldGroup, GcReport,
+    HistoryConfig, HistoryOverview, MovedClip, OrderUpdate, PromoteClipOutcome, PromoteSkipReason,
+    SearchResults, SearchScope, SidecarOption, Snippet, SnippetGroup, SnippetSummary, SyncConfig,
+    SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
+    WrittenClip,
 };
 
 /// Returns the workspace version of the underlying `foldclip-core`.
