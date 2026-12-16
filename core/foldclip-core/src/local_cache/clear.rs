@@ -102,7 +102,8 @@ impl LocalCache {
             }
         }
 
-        let db_rows_removed = self.clear_history_rows()?;
+        let (db_rows_removed, local_rows_removed) = self.clear_history_rows()?;
+        report.clips_removed += local_rows_removed;
         if let Some(guard) = guard {
             for rel_posix in &deleted_paths {
                 guard.record_deletion(rel_posix);
@@ -113,26 +114,32 @@ impl LocalCache {
         Ok((report, db_rows_removed))
     }
 
-    fn clear_history_rows(&mut self) -> Result<usize, FoldclipError> {
+    fn clear_history_rows(&mut self) -> Result<(usize, usize), FoldclipError> {
         let tx = self.conn.transaction().map_err(sqlite_err)?;
-        let history_paths = {
+        let history_entries = {
             let mut stmt = tx
-                .prepare("SELECT relative_path FROM clips WHERE zone = 'history'")
+                .prepare("SELECT relative_path, is_local_only FROM clips WHERE zone = 'history'")
                 .map_err(sqlite_err)?;
             let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+                })
                 .map_err(sqlite_err)?;
-            let mut paths = Vec::new();
+            let mut entries = Vec::new();
             for row in rows {
-                paths.push(row.map_err(sqlite_err)?);
+                entries.push(row.map_err(sqlite_err)?);
             }
-            paths
+            entries
         };
 
         let mut removed = 0;
-        for rel_path in &history_paths {
+        let mut local_removed = 0;
+        for (rel_path, is_local_only) in &history_entries {
             if delete_clip_row(&tx, rel_path)?.is_some() {
                 removed += 1;
+                if *is_local_only {
+                    local_removed += 1;
+                }
             }
         }
 
@@ -143,7 +150,7 @@ impl LocalCache {
         .map_err(sqlite_err)?;
         tx.commit().map_err(sqlite_err)?;
         self.bump_mutation_generation();
-        Ok(removed)
+        Ok((removed, local_removed))
     }
 }
 

@@ -374,6 +374,43 @@ struct FoldclipStoreTests {
         #expect(FoldclipStore.userFacingErrorMessage(for: CocoaError(.fileNoSuchFile)) == "找不到对应的文件或剪贴条目。")
         #expect(FoldclipStore.userFacingErrorMessage(for: FoldclipStoreError.engineNotOpen) == "同步文件夹尚未打开。")
     }
+
+    @Test("File Clip writes stay out of Sync Folder, support search, promote, delete, and cache rebuild")
+    func fileClipEndToEndInStore() throws {
+        let fixture = try makeFixture()
+        let store = try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache)
+        defer { cleanUp(fixture, store) }
+
+        let initialSyncFiles = try TestFixtures.relativeFiles(in: fixture.folderA)
+        let outcome = try store.writeFiles(["/tmp/alpha.txt", "/tmp/beta.png"])
+        guard case let .written(written) = outcome else {
+            Issue.record("expected written outcome")
+            return
+        }
+        #expect(written.kind == .file)
+        #expect(try TestFixtures.relativeFiles(in: fixture.folderA) == initialSyncFiles)
+        #expect(try store.clipFilePaths(relativePath: written.relativePath) == ["/tmp/alpha.txt", "/tmp/beta.png"])
+
+        store.refresh()
+        #expect(store.overview?.visibleHistory.first?.kind == .file)
+        #expect(store.overview?.visibleHistory.first?.fileCount == 2)
+        #expect(try store.search("beta.png").clips.count == 1)
+        #expect(try store.search("tmp").clips.count == 1)
+
+        #expect(throws: (any Error).self) {
+            try store.pin(relativePath: written.relativePath)
+        }
+
+        try store.delete(relativePath: written.relativePath)
+        store.refresh()
+        #expect(store.overview?.visibleHistory.isEmpty == true)
+
+        _ = try store.writeFiles(["/tmp/ephemeral.txt"])
+        store.refresh()
+        #expect(store.overview?.visibleHistory.count == 1)
+        try store.rebuildLocalCache()
+        #expect(store.overview?.visibleHistory.isEmpty == true)
+    }
 }
 
 enum TestError: Error {
@@ -409,7 +446,8 @@ struct ArchitectureGuardTests {
         // The Swift side must not build Sync Folder paths or know the clip metadata format.
         let forbiddenLiterals = ["\"history/", "\"pinned/", "\"snippets/", ".meta.toml", "created_at_ms", "schema = 1"]
         // File system access is only allowed where the Local Cache is wiped, measured or its location
-        // resolved, or where the external importers probe/snapshot the user's external database.
+        // resolved, where the external importers probe/snapshot the user's external database, or
+        // where local-only File Clips stat user-referenced paths for existence, metadata, or icons.
         let allowedDeclarations: Set<String> = [
             "wipeLocalCache",
             "defaultCacheDirectory",
@@ -419,6 +457,9 @@ struct ArchitectureGuardTests {
             "withSnapshot",
             "withSnapshotAsync",
             "prepareSnapshot",
+            "defaultFileExists",
+            "inspectFileMetadata",
+            "fileIcon",
         ]
 
         for file in sourceFiles {

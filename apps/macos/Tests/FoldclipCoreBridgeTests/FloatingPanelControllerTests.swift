@@ -1589,4 +1589,71 @@ struct FloatingPanelControllerTests {
         #expect(!controller.previewIsLoading)
         #expect(textView.string.isEmpty)
     }
+
+    @Test("File Clip metadata inspection reports existing files, directories, and missing items in order without reading content")
+    func fileClipMetadataPreviewAndPanelRestrictions() throws {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileURL = root.appendingPathComponent("note.txt")
+        let folderURL = root.appendingPathComponent("Subdir", isDirectory: true)
+        let missingURL = root.appendingPathComponent("deleted.pdf")
+        try Data("hello world".utf8).write(to: fileURL)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let entries = PreviewPopoverController.inspectFileMetadata(paths: [
+            fileURL.path,
+            folderURL.path,
+            missingURL.path,
+        ])
+        #expect(entries.count == 3)
+        #expect(entries[0] == FilePreviewEntry(
+            path: fileURL.path,
+            name: "note.txt",
+            byteSize: 11,
+            isDirectory: false,
+            exists: true
+        ))
+        #expect(entries[1] == FilePreviewEntry(
+            path: folderURL.path,
+            name: "Subdir",
+            byteSize: nil,
+            isDirectory: true,
+            exists: true
+        ))
+        #expect(entries[2] == FilePreviewEntry(
+            path: missingURL.path,
+            name: "deleted.pdf",
+            byteSize: nil,
+            isDirectory: false,
+            exists: false
+        ))
+
+        // Panel state disables Cmd+P and Cmd+S on File Clips while preserving Enter, Option+Enter, Space, and Delete.
+        let fileClip = TestFixtures.clip(
+            1,
+            kind: .file,
+            preview: "note.txt 等 3 个文件",
+            fileCount: 3,
+            firstFilePath: fileURL.path
+        )
+        let state = PanelNavigationState()
+        state.apply(overview: TestFixtures.overview(visible: [fileClip]))
+
+        let pinEffects = state.handle(.commandP)
+        #expect(pinEffects == [.togglePin(relativePath: fileClip.relativePath)])
+
+        let snippetEffects = state.handle(.commandS)
+        #expect(snippetEffects == [.showNotice("文件条目仅存本机，不支持转存为片段")])
+        #expect(state.pendingSnippetSave == nil)
+
+        let previewEffects = state.handle(.space)
+        #expect(previewEffects == [.preview(.clip(relativePath: fileClip.relativePath))])
+
+        let pasteEffects = state.handle(.enter)
+        #expect(pasteEffects == [.paste(.clip(relativePath: fileClip.relativePath), clipboardOnly: false)])
+
+        let optionPasteEffects = state.handle(.optionEnter)
+        #expect(optionPasteEffects == [.paste(.clip(relativePath: fileClip.relativePath), clipboardOnly: true)])
+    }
 }

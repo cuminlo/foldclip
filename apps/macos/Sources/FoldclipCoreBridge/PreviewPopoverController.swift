@@ -12,9 +12,26 @@ public struct TruncatedPreviewText: Equatable, Sendable {
     }
 }
 
+public struct FilePreviewEntry: Equatable, Hashable, Sendable {
+    public let path: String
+    public let name: String
+    public let byteSize: UInt64?
+    public let isDirectory: Bool
+    public let exists: Bool
+
+    public init(path: String, name: String, byteSize: UInt64?, isDirectory: Bool, exists: Bool) {
+        self.path = path
+        self.name = name
+        self.byteSize = byteSize
+        self.isDirectory = isDirectory
+        self.exists = exists
+    }
+}
+
 public enum PreviewLoadOutcome {
     case text(String, isTruncated: Bool)
     case image(NSImage)
+    case files([FilePreviewEntry])
     case failure(String)
 }
 
@@ -80,6 +97,29 @@ public struct PreviewContentLoader: Sendable {
                 completion(.failure(FoldclipStore.userFacingErrorMessage(for: error)))
                 return {}
             }
+            if kind == .file {
+                let task = Task.detached(priority: .userInitiated) {
+                    guard !Task.isCancelled else { return }
+                    do {
+                        let paths = try engine.loadClipFilePaths(relativePath: relativePath)
+                        guard !Task.isCancelled else { return }
+                        let entries = PreviewPopoverController.inspectFileMetadata(paths: paths)
+                        guard !Task.isCancelled else { return }
+                        await MainActor.run {
+                            guard !Task.isCancelled else { return }
+                            completion(.files(entries))
+                        }
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        let message = FoldclipStore.userFacingErrorMessage(for: error)
+                        await MainActor.run {
+                            guard !Task.isCancelled else { return }
+                            completion(.failure(message))
+                        }
+                    }
+                }
+                return { task.cancel() }
+            }
             if kind == .image {
                 let cachedData = store.cachedClipImageData(relativePath: relativePath)
                 let wasCached = cachedData != nil
@@ -141,7 +181,14 @@ public struct PreviewContentLoader: Sendable {
     public static let immediate = PreviewContentLoader { selection, kind, store, completion in
         switch selection {
         case .clip(let relativePath):
-            if kind == .image {
+            if kind == .file {
+                do {
+                    let paths = try store.clipFilePaths(relativePath: relativePath)
+                    completion(.files(PreviewPopoverController.inspectFileMetadata(paths: paths)))
+                } catch {
+                    completion(.failure(FoldclipStore.userFacingErrorMessage(for: error)))
+                }
+            } else if kind == .image {
                 do {
                     let data = try store.clipImage(relativePath: relativePath)
                     if let decoded = NSImage(data: data) {
@@ -198,6 +245,7 @@ public final class PreviewPopoverController {
     public private(set) var text: String?
     public private(set) var isTruncated = false
     public private(set) var image: NSImage?
+    public private(set) var fileEntries: [FilePreviewEntry]?
     public private(set) var failureText: String?
     public private(set) var isLoading = false
     public private(set) var isShown = false
@@ -218,6 +266,41 @@ public final class PreviewPopoverController {
 
     var panelFrame: CGRect? {
         panel?.frame
+    }
+
+    /// Inspects filesystem metadata (`stat` only, never opening or decoding file contents) for
+    /// a `File Clip`'s ordered paths.
+    nonisolated public static func inspectFileMetadata(paths: [String]) -> [FilePreviewEntry] {
+        let fileManager = FileManager.default
+        return paths.map { path in
+            let lastComponent = (path as NSString).lastPathComponent
+            let name = lastComponent.isEmpty ? path : lastComponent
+            var isDirectory = ObjCBool(false)
+            let exists = fileManager.fileExists(atPath: path, isDirectory: &isDirectory)
+            guard exists else {
+                return FilePreviewEntry(
+                    path: path,
+                    name: name,
+                    byteSize: nil,
+                    isDirectory: false,
+                    exists: false
+                )
+            }
+            let byteSize: UInt64?
+            if isDirectory.boolValue {
+                byteSize = nil
+            } else {
+                let attrs = try? fileManager.attributesOfItem(atPath: path)
+                byteSize = (attrs?[.size] as? NSNumber)?.uint64Value
+            }
+            return FilePreviewEntry(
+                path: path,
+                name: name,
+                byteSize: byteSize,
+                isDirectory: isDirectory.boolValue,
+                exists: true
+            )
+        }
     }
 
     nonisolated public static func truncatePreviewText(
@@ -295,6 +378,7 @@ public final class PreviewPopoverController {
         text = nil
         isTruncated = false
         image = nil
+        fileEntries = nil
         failureText = nil
         shownKey = nil
         contentVersion &+= 1
@@ -314,6 +398,7 @@ public final class PreviewPopoverController {
         text = nil
         isTruncated = false
         image = nil
+        fileEntries = nil
         failureText = nil
         isLoading = true
         contentVersion &+= 1
@@ -338,16 +423,25 @@ public final class PreviewPopoverController {
             text = loadedText
             isTruncated = truncated
             image = nil
+            fileEntries = nil
             failureText = nil
         case .image(let decodedImage):
             text = nil
             isTruncated = false
             image = decodedImage
+            fileEntries = nil
+            failureText = nil
+        case .files(let entries):
+            text = nil
+            isTruncated = false
+            image = nil
+            fileEntries = entries
             failureText = nil
         case .failure(let message):
             text = nil
             isTruncated = false
             image = nil
+            fileEntries = nil
             failureText = message
         }
         contentVersion &+= 1
@@ -522,6 +616,8 @@ struct PreviewPopoverView: View {
                         .adaptiveImageOutline(cornerRadius: Self.imageCornerRadius)
                         .padding(FoldclipTheme.Spacing.sm)
                 }
+            } else if let fileEntries = controller.fileEntries {
+                FilePreviewListView(entries: fileEntries)
             } else if let text = controller.text {
                 VStack(spacing: 0) {
                     PreviewTextView(
@@ -566,5 +662,94 @@ struct PreviewPopoverView: View {
                 .fill(FoldclipTheme.Border.adaptiveStrokeColor(for: colorScheme))
                 .frame(height: 1)
         }
+    }
+}
+
+private struct FilePreviewListView: View {
+    let entries: [FilePreviewEntry]
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var missingCount: Int {
+        entries.filter { !$0.exists }.count
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            summaryHeader
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: FoldclipTheme.Spacing.sm) {
+                    ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                        entryRow(entry)
+                    }
+                }
+                .padding(FoldclipTheme.Spacing.md)
+            }
+        }
+    }
+
+    private var summaryHeader: some View {
+        HStack(spacing: FoldclipTheme.Spacing.xs) {
+            Image(systemName: "doc.on.doc")
+                .font(.system(size: 12))
+                .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
+            Text("文件引用 · \(entries.count) 项")
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+            Spacer(minLength: 0)
+            if missingCount > 0 {
+                Text("\(missingCount) 项缺失")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(.horizontal, FoldclipTheme.Spacing.md)
+        .padding(.vertical, FoldclipTheme.Spacing.sm)
+        .background(FoldclipTheme.Surface.footerFillColor(for: colorScheme))
+    }
+
+    private func entryRow(_ entry: FilePreviewEntry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: FoldclipTheme.Spacing.xs) {
+                Image(systemName: entry.exists ? (entry.isDirectory ? "folder.fill" : "doc.fill") : "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(entry.exists ? FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme) : .red)
+                Text(entry.name)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(entry.exists ? Color.primary : Color.red)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: FoldclipTheme.Spacing.xs)
+                Text(metaBadge(for: entry))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(entry.exists ? Color.secondary : Color.red)
+            }
+            Text(entry.path)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(entry.exists ? .secondary : .tertiary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .padding(FoldclipTheme.Spacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: FoldclipTheme.Radius.control, style: .continuous)
+                .fill(entry.exists ? FoldclipTheme.Surface.controlFillColor(for: colorScheme) : Color.red.opacity(0.08))
+        )
+        .opacity(entry.exists ? 1 : 0.85)
+    }
+
+    private func metaBadge(for entry: FilePreviewEntry) -> String {
+        if !entry.exists {
+            return "已移动或不存在"
+        }
+        if entry.isDirectory {
+            return "文件夹"
+        }
+        if let byteSize = entry.byteSize {
+            return ByteCountFormatter.string(fromByteCount: Int64(clamping: byteSize), countStyle: .file)
+        }
+        return "文件"
     }
 }

@@ -381,6 +381,11 @@ fn inspect_clip_file_inner(
     let max_mb = match kind {
         ClipKind::Text => config.history.max_text_size_mb,
         ClipKind::Image => config.history.max_image_size_mb,
+        ClipKind::File => {
+            return Err(FoldclipError::InvalidPath(format!(
+                "file clips cannot live in sync folder: {posix_rel}"
+            )));
+        }
     };
     let max_bytes = u64::from(max_mb).saturating_mul(BYTES_PER_MIB);
     if byte_size > max_bytes {
@@ -423,6 +428,7 @@ fn inspect_clip_file_inner(
                 Some(image_meta.height),
             )
         }
+        ClipKind::File => unreachable!("ClipKind::File already rejected above"),
     };
 
     let filename_ts = match zone {

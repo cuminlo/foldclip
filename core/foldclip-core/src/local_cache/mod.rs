@@ -2,6 +2,7 @@
 //! `Fold Group` pagination, and hybrid CJK/Latin search.
 
 mod clear;
+mod file_clip;
 mod gc;
 mod query;
 mod reconcile;
@@ -13,6 +14,7 @@ mod store;
 mod thumbnails;
 
 pub use clear::ClearHistoryReport;
+pub use file_clip::{is_local_file_clip_path, LOCAL_FILE_CLIP_PREFIX};
 pub use gc::GcReport;
 #[cfg(not(test))]
 pub(crate) use split_reconcile::reconcile_split;
@@ -42,7 +44,7 @@ pub(super) fn remove_file_if_present(path: &Path) -> Result<bool, FoldclipError>
 pub const INDEX_DB_FILE_NAME: &str = "index.db";
 
 /// Current `Local Cache` SQLite schema version (`PRAGMA user_version`).
-pub const CURRENT_CACHE_SCHEMA: i32 = 1;
+pub const CURRENT_CACHE_SCHEMA: i32 = 2;
 
 /// Text size threshold (2 MiB) above which FTS5 indexing truncates to [`MAX_LARGE_TEXT_INDEX_BYTES`].
 pub const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;

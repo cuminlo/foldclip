@@ -130,6 +130,8 @@ public enum PanelEffect: Hashable {
     case delete(PanelSelection)
     /// Space: open the side preview.
     case preview(PanelSelection)
+    /// Non-blocking informational toast (e.g. unsupported action on a File Clip).
+    case showNotice(String)
     /// Esc with nothing left to undo.
     case closePanel
 }
@@ -729,7 +731,11 @@ public final class PanelNavigationState {
     }
 
     private func beginSnippetSave() -> [PanelEffect] {
-        guard let clip = activeRow?.clip, clip.kind == .text else { return [] }
+        guard let clip = activeRow?.clip else { return [] }
+        if clip.kind == .file {
+            return [.showNotice("文件条目仅存本机，不支持转存为片段")]
+        }
+        guard clip.kind == .text else { return [] }
         if activeFlyoutGroup != nil {
             closeFlyout(selectingHeader: true)
         }
@@ -795,17 +801,48 @@ public enum PanelRowPresentation {
         "\(group.startRank)–\(group.endRank)"
     }
 
-    /// Single-line primary text for a clip row; supplies a readable placeholder for images.
+    /// Single-line primary text for a clip row; supplies a readable placeholder for images and files.
     public static func clipPrimaryText(for clip: ClipSummary) -> String {
         let normalized = singleLine(clip.previewText)
-        if clip.kind == .image {
+        switch clip.kind {
+        case .image:
             if !normalized.isEmpty { return normalized }
             if let width = clip.imageWidth, let height = clip.imageHeight, width > 0, height > 0 {
                 return "图片 \(width)×\(height)"
             }
             return "图片"
+        case .file:
+            if !normalized.isEmpty { return normalized }
+            if let firstPath = clip.firstFilePath, !firstPath.isEmpty {
+                let name = (firstPath as NSString).lastPathComponent
+                let count = Int(clip.fileCount ?? 1)
+                if count <= 1 {
+                    return name.isEmpty ? firstPath : name
+                }
+                return "\(name.isEmpty ? firstPath : name) 等 \(count) 个文件"
+            }
+            return "文件"
+        case .text:
+            return normalized.isEmpty ? clip.previewText : normalized
         }
-        return normalized.isEmpty ? clip.previewText : normalized
+    }
+
+    /// Weak parent directory name for single-file `File Clip` rows.
+    public static func clipSecondaryPathHint(for clip: ClipSummary) -> String? {
+        guard clip.kind == .file,
+              (clip.fileCount ?? 1) <= 1,
+              let firstPath = clip.firstFilePath,
+              !firstPath.isEmpty
+        else {
+            return nil
+        }
+        let parent = (firstPath as NSString).deletingLastPathComponent
+        guard !parent.isEmpty, parent != firstPath else { return nil }
+        let parentName = (parent as NSString).lastPathComponent
+        if parentName.isEmpty || parentName == "/" {
+            return parent
+        }
+        return parentName
     }
 
     /// Single-line snippet body preview when distinct from the title and non-empty.

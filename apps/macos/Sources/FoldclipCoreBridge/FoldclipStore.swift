@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 public enum FoldclipStoreError: LocalizedError, Equatable {
     case engineNotOpen
@@ -133,6 +134,7 @@ public final class FoldclipStore {
     @ObservationIgnored private let eventRelay = CoreEventRelay()
     @ObservationIgnored private let imageCache = ImageDataCache()
     @ObservationIgnored private let thumbnailCache = NSCache<NSString, NSImage>()
+    @ObservationIgnored private let fileIconCache = NSCache<NSString, NSImage>()
     @ObservationIgnored private var pendingRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var needsOverviewRefresh = false
     @ObservationIgnored private var needsSnippetRefresh = false
@@ -173,6 +175,7 @@ public final class FoldclipStore {
         self.cacheDirectory = cacheDirectory
         self.inactivityThreshold = inactivityThreshold
         thumbnailCache.countLimit = 400
+        fileIconCache.countLimit = 200
         eventRelay.consume = { [weak self] events in
             self?.handle(events)
         }
@@ -203,6 +206,7 @@ public final class FoldclipStore {
         engine = nil
         imageCache.removeAll()
         thumbnailCache.removeAllObjects()
+        fileIconCache.removeAllObjects()
         snippetBodyByPath.removeAll()
         cachedImageCount = 0
     }
@@ -234,6 +238,7 @@ public final class FoldclipStore {
         imageCache.removeAll()
         cachedImageCount = 0
         thumbnailCache.removeAllObjects()
+        fileIconCache.removeAllObjects()
         do {
             try engine?.trimMemory()
         } catch {
@@ -293,6 +298,8 @@ public final class FoldclipStore {
             return try writeText(text, sidecar: sidecar)
         case .image(let png, let sidecar):
             return try writeImage(pngData: png, sidecar: sidecar)
+        case .files(let paths, let sidecar):
+            return try writeFiles(paths, sidecar: sidecar)
         }
     }
 
@@ -304,6 +311,11 @@ public final class FoldclipStore {
     @discardableResult
     public func writeImage(pngData: Data, sidecar: SidecarOption = .disabled) throws -> ClipWriteOutcome {
         try requireEngine().writeImageClip(bytes: pngData, options: WriteClipOptions(createdAtMs: nil, sidecar: sidecar))
+    }
+
+    @discardableResult
+    public func writeFiles(_ paths: [String], sidecar: SidecarOption = .disabled) throws -> ClipWriteOutcome {
+        try requireEngine().writeFileClip(paths: paths, options: WriteClipOptions(createdAtMs: nil, sidecar: sidecar))
     }
 
     @discardableResult
@@ -355,6 +367,10 @@ public final class FoldclipStore {
         try requireEngine().loadClipText(relativePath: relativePath)
     }
 
+    public func clipFilePaths(relativePath: String) throws -> [String] {
+        try requireEngine().loadClipFilePaths(relativePath: relativePath)
+    }
+
     /// Loads an image clip as PNG bytes, served from the in-memory cache when possible.
     public func clipImage(relativePath: String) throws -> Data {
         if let cached = imageCache.data(for: relativePath) {
@@ -393,6 +409,35 @@ public final class FoldclipStore {
         guard let image = NSImage(contentsOfFile: path) else { return nil }
         thumbnailCache.setObject(image, forKey: path as NSString)
         return image
+    }
+
+    /// Small 16x16 system icon for a `File Clip`, cached in a bounded `NSCache`.
+    public func fileIcon(for summary: ClipSummary) -> NSImage? {
+        guard summary.kind == .file, let path = summary.firstFilePath else { return nil }
+        let fileManager = FileManager.default
+        var isDirectory = ObjCBool(false)
+        let exists = fileManager.fileExists(atPath: path, isDirectory: &isDirectory)
+        let ext = (path as NSString).pathExtension.lowercased()
+        let cacheKey: String
+        if exists {
+            cacheKey = isDirectory.boolValue ? "dir" : "path:\(path)"
+        } else {
+            cacheKey = ext.isEmpty ? "missing:file" : "missing:\(ext)"
+        }
+        if let cached = fileIconCache.object(forKey: cacheKey as NSString) {
+            return cached
+        }
+        let icon: NSImage
+        if exists {
+            icon = NSWorkspace.shared.icon(forFile: path)
+        } else if !ext.isEmpty, let type = UTType(filenameExtension: ext) {
+            icon = NSWorkspace.shared.icon(for: type)
+        } else {
+            icon = NSWorkspace.shared.icon(for: .item)
+        }
+        icon.size = NSSize(width: 16, height: 16)
+        fileIconCache.setObject(icon, forKey: cacheKey as NSString)
+        return icon
     }
 
     public func config() throws -> ConfigSnapshot {
@@ -643,7 +688,7 @@ public extension CoreError {
         case .InvalidConfig(let message):
             "配置无效：\(message)"
         case .PayloadTooLarge(let kind, _, let maxBytes):
-            "内容超出体积上限（\(kind == .image ? "图片" : "文本")上限为 \(ByteCountFormatter.string(fromByteCount: Int64(clamping: maxBytes), countStyle: .file))）。"
+            "内容超出体积上限（\(kind == .image ? "图片" : (kind == .file ? "文件" : "文本"))上限为 \(ByteCountFormatter.string(fromByteCount: Int64(clamping: maxBytes), countStyle: .file))）。"
         case .InvalidImage:
             "无法解码该图片。"
         case .InvalidTimestamp(let valueMs):

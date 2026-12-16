@@ -11,6 +11,7 @@ pub(super) fn kind_to_db(kind: ClipKind) -> &'static str {
     match kind {
         ClipKind::Text => "text",
         ClipKind::Image => "image",
+        ClipKind::File => "file",
     }
 }
 
@@ -30,6 +31,7 @@ pub(super) fn db_to_kind(raw: &str) -> rusqlite::Result<ClipKind> {
     match raw {
         "text" => Ok(ClipKind::Text),
         "image" => Ok(ClipKind::Image),
+        "file" => Ok(ClipKind::File),
         other => Err(rusqlite::Error::FromSqlConversionFailure(
             2,
             rusqlite::types::Type::Text,
@@ -79,6 +81,20 @@ pub(super) fn map_clip_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Clip
         })
         .transpose()?;
 
+    let file_count_i64: Option<i64> = row.get(13)?;
+    let file_count = file_count_i64
+        .map(|v| {
+            u32::try_from(v).map_err(|_| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    13,
+                    rusqlite::types::Type::Integer,
+                    format!("invalid file_count: {v}").into(),
+                )
+            })
+        })
+        .transpose()?;
+    let first_file_path: Option<String> = row.get(14)?;
+
     Ok(ClipSummary {
         id: row.get(0)?,
         zone: db_to_zone(&zone_raw)?,
@@ -94,6 +110,8 @@ pub(super) fn map_clip_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Clip
         image_width,
         image_height,
         thumbnail_path,
+        file_count,
+        first_file_path,
     })
 }
 

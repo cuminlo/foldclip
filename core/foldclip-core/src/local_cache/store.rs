@@ -92,8 +92,9 @@ pub(super) fn upsert_clip_row(
         INSERT INTO clips (
             id, zone, kind, hash, created_at_ms, preview_text, byte_size,
             relative_path, sidecar_relative_path, source_app, source_app_name,
-            device, image_width, image_height, indexed_text
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            device, image_width, image_height, indexed_text,
+            is_local_only, file_count, first_file_path
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, NULL, NULL)
         ",
         params![
             parsed.relative_path,

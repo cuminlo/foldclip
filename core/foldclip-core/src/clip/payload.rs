@@ -84,11 +84,13 @@ fn read_clip_bytes(
     let supported = match kind {
         ClipKind::Text => is_supported_text_extension(ext),
         ClipKind::Image => is_supported_image_extension(ext),
+        ClipKind::File => false,
     };
     if !supported {
         let label = match kind {
             ClipKind::Text => "text",
             ClipKind::Image => "image",
+            ClipKind::File => "file",
         };
         return Err(FoldclipError::InvalidPath(format!(
             "clip is not a supported {label} file: {}",
@@ -99,6 +101,7 @@ fn read_clip_bytes(
     let max_mb = match kind {
         ClipKind::Text => config.history.max_text_size_mb,
         ClipKind::Image => config.history.max_image_size_mb,
+        ClipKind::File => 0,
     };
     let max_bytes = u64::from(max_mb).saturating_mul(BYTES_PER_MIB);
     let byte_size = file.byte_size;

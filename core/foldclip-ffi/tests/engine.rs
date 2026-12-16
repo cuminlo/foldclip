@@ -1694,3 +1694,105 @@ fn chunked_external_import_abort_reconciles_written_files_and_supports_retry() {
     assert_eq!(retry_report.history_clips_imported, 1);
     assert_eq!(retry_report.clips_deduplicated, 1);
 }
+
+#[test]
+fn file_clip_lifecycle_via_core_engine() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    let ClipWriteOutcome::Written(first) = harness
+        .engine
+        .write_file_clip(
+            vec!["/tmp/a.txt".into(), "/tmp/b.txt".into()],
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write file clip")
+    else {
+        panic!("expected Written outcome");
+    };
+    assert_eq!(first.kind, foldclip_ffi::ClipKind::File);
+    assert_eq!(
+        harness
+            .engine
+            .load_clip_file_paths(first.relative_path.clone())
+            .expect("load paths"),
+        vec!["/tmp/a.txt".to_owned(), "/tmp/b.txt".to_owned()]
+    );
+    assert_eq!(count_matches(&harness.listener.take(), is_history_added), 1);
+
+    // Duplicate ordered list updates timestamp and emits updated: 1.
+    let ClipWriteOutcome::Written(dedup) = harness
+        .engine
+        .write_file_clip(
+            vec!["/tmp/a.txt".into(), "/tmp/b.txt".into()],
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("dedup write")
+    else {
+        panic!("expected Written outcome");
+    };
+    assert_eq!(dedup.replaced_paths, vec![first.relative_path.clone()]);
+    assert_eq!(
+        count_matches(&harness.listener.take(), |e| matches!(
+            e,
+            CoreEvent::HistoryChanged { updated: 1, .. }
+        )),
+        1
+    );
+
+    // Pinning a File Clip is rejected.
+    let pin_err = harness
+        .engine
+        .pin_clip(first.relative_path.clone())
+        .expect_err("pin file clip must fail");
+    assert!(matches!(pin_err, CoreError::InvalidInput { .. }));
+
+    // Search hits both file name and directory name.
+    let search = harness
+        .engine
+        .search("tmp".into(), SearchScope::ClipsOnly, 20)
+        .expect("search");
+    assert_eq!(search.clips.len(), 1);
+    assert_eq!(search.clips[0].file_count, Some(2));
+    assert_eq!(
+        search.clips[0].first_file_path.as_deref(),
+        Some("/tmp/a.txt")
+    );
+
+    // Promote updates timestamp and emits HistoryChanged.
+    let promoted = harness
+        .engine
+        .promote_history_clip(first.relative_path.clone())
+        .expect("promote file clip");
+    assert!(matches!(promoted, PromoteClipOutcome::Promoted(_)));
+    assert_eq!(
+        count_matches(&harness.listener.take(), |e| matches!(
+            e,
+            CoreEvent::HistoryChanged { updated: 1, .. }
+        )),
+        1
+    );
+
+    // Delete removes the entry and emits removed: 1.
+    harness
+        .engine
+        .delete_clip(first.relative_path.clone())
+        .expect("delete file clip");
+    assert_eq!(
+        count_matches(&harness.listener.take(), |e| matches!(
+            e,
+            CoreEvent::HistoryChanged { removed: 1, .. }
+        )),
+        1
+    );
+    assert!(matches!(
+        harness.engine.load_clip_file_paths(first.relative_path),
+        Err(CoreError::NotFound { .. })
+    ));
+}

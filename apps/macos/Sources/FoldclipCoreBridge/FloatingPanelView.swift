@@ -410,6 +410,7 @@ struct PanelRowView: View {
     let groupName: String?
     let snippetBodyPreview: String?
     let thumbnail: NSImage?
+    let fileIcon: NSImage?
     @Environment(\.colorScheme) private var colorScheme
 
     @MainActor
@@ -433,6 +434,7 @@ struct PanelRowView: View {
             )
         }
         self.thumbnail = row.clip.flatMap(store.thumbnail(for:))
+        self.fileIcon = row.clip.flatMap { $0.kind == .file ? store.fileIcon(for: $0) : nil }
     }
 
     var body: some View {
@@ -489,7 +491,8 @@ struct PanelRowView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(iconColor)
             case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
-                if clip.kind == .image {
+                switch clip.kind {
+                case .image:
                     if let thumbnail {
                         Image(nsImage: thumbnail)
                             .resizable()
@@ -502,7 +505,18 @@ struct PanelRowView: View {
                             .foregroundStyle(iconColor)
                             .frame(width: 24, height: 18)
                     }
-                } else {
+                case .file:
+                    if let fileIcon {
+                        Image(nsImage: fileIcon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Image(systemName: "doc")
+                            .font(.system(size: 12))
+                            .foregroundStyle(iconColor)
+                    }
+                case .text:
                     Image(systemName: "doc.text")
                         .font(.system(size: 12))
                         .foregroundStyle(iconColor)
@@ -543,7 +557,20 @@ struct PanelRowView: View {
                     .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
             }
         case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
-            rowTitleText(PanelRowPresentation.clipPrimaryText(for: clip))
+            if let pathHint = PanelRowPresentation.clipSecondaryPathHint(for: clip) {
+                HStack(spacing: FoldclipTheme.Spacing.compact) {
+                    rowTitleText(PanelRowPresentation.clipPrimaryText(for: clip))
+                        .layoutPriority(1)
+                    Text(pathHint)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(0)
+                }
+            } else {
+                rowTitleText(PanelRowPresentation.clipPrimaryText(for: clip))
+            }
         case .snippet(let snippet), .searchSnippet(let snippet):
             HStack(spacing: FoldclipTheme.Spacing.compact) {
                 rowTitleText(snippet.title)

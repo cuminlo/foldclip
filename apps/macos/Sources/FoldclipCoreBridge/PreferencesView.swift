@@ -433,6 +433,9 @@ private struct SyncStorageTab: View {
                 Button("重建本机缓存") { perform(model) { try model.rebuildLocalCache() } }
                     .disabled(model.isImporting)
                     .help("根据同步文件夹重新建立搜索索引，缩略图会在后台重新生成。")
+                Text("仅存本机的文件引用历史（File Clip）保存在本机缓存中，重建本机缓存或切换同步文件夹时会一并清空。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("数据导入") {
                 Text("单向只读导入第三方剪贴板数据，不会修改源文件。")

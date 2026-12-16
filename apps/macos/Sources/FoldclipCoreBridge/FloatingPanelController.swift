@@ -449,6 +449,10 @@ public final class FloatingPanelController {
         preview.failureText
     }
 
+    var previewFileEntries: [FilePreviewEntry]? {
+        preview.fileEntries
+    }
+
     var previewIsLoading: Bool {
         preview.isLoading
     }
@@ -824,6 +828,8 @@ public final class FloatingPanelController {
                     previewOwner = state.focusTarget
                     showPreview(for: selection)
                 }
+            case .showNotice(let message):
+                notify(message)
             case .closePanel:
                 hide(restoreFocus: true)
             }
@@ -847,7 +853,13 @@ public final class FloatingPanelController {
         if outcome.promotedRelativePath != nil {
             dependencies.store.refresh()
         }
-        if let message = notice(for: outcome, clipboardOnly: clipboardOnly, isImage: request.imagePNGData != nil) {
+        let isFile = request.filePaths?.isEmpty == false
+        if let message = notice(
+            for: outcome,
+            clipboardOnly: clipboardOnly,
+            isImage: request.imagePNGData != nil,
+            isFile: isFile
+        ) {
             notify(message)
         }
     }
@@ -859,19 +871,29 @@ public final class FloatingPanelController {
             guard let clip = state.clip(forRelativePath: relativePath) else {
                 throw CocoaError(.fileNoSuchFile)
             }
-            if clip.kind == .image {
+            switch clip.kind {
+            case .image:
                 return AutoPasteRequest(
                     text: "",
                     sourceRelativePath: relativePath,
                     isHistoryClip: clip.zone == .history,
                     imagePNGData: try dependencies.store.clipImage(relativePath: relativePath)
                 )
+            case .file:
+                let paths = try dependencies.store.clipFilePaths(relativePath: relativePath)
+                return AutoPasteRequest(
+                    text: paths.joined(separator: "\n"),
+                    sourceRelativePath: relativePath,
+                    isHistoryClip: clip.zone == .history,
+                    filePaths: paths
+                )
+            case .text:
+                return AutoPasteRequest(
+                    text: try dependencies.store.clipText(relativePath: relativePath),
+                    sourceRelativePath: relativePath,
+                    isHistoryClip: clip.zone == .history
+                )
             }
-            return AutoPasteRequest(
-                text: try dependencies.store.clipText(relativePath: relativePath),
-                sourceRelativePath: relativePath,
-                isHistoryClip: clip.zone == .history
-            )
         case .snippet(let relativePath):
             let body = dependencies.store.snippets.first { $0.summary.relativePath == relativePath }?.body
                 ?? (try? dependencies.store.clipText(relativePath: relativePath))
@@ -880,7 +902,7 @@ public final class FloatingPanelController {
         }
     }
 
-    private func notice(for outcome: AutoPasteOutcome, clipboardOnly: Bool, isImage: Bool) -> String? {
+    private func notice(for outcome: AutoPasteOutcome, clipboardOnly: Bool, isImage: Bool, isFile: Bool) -> String? {
         if let notice = outcome.notice {
             switch notice {
             case .accessibilityNotGranted:
@@ -889,14 +911,21 @@ public final class FloatingPanelController {
                 return "已复制到剪贴板"
             case .pasteDispatchFailed:
                 return "已复制 — 请按 ⌘V 粘贴"
+            case .missingFiles(let count):
+                return "有 \(count) 个文件已移动或不存在，已取消粘贴（按 ⌥↵ 可复制路径）"
             }
         }
         guard clipboardOnly else { return nil }
+        if isFile { return "已复制文件路径" }
         return isImage ? "已复制图片" : "已复制为纯文本"
     }
 
     private func togglePin(relativePath: String) {
         guard let clip = state.clip(forRelativePath: relativePath) else { return }
+        if clip.kind == .file {
+            notify("文件条目仅存本机，不支持置顶")
+            return
+        }
         do {
             if clip.zone == .pinned {
                 try dependencies.store.unpin(relativePath: relativePath)

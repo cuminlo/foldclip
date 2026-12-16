@@ -41,10 +41,11 @@ pub use external_import::{
 };
 pub use image_meta::{inspect_image, inspect_image_file, ImageFormat, ImageMetadata};
 pub use local_cache::{
-    ClearHistoryReport, GcReport, HistoryOverview, LocalCache, ReconcileReport, ReconcileWarning,
-    ReconcileWarningKind, SearchOptions, SearchResults, SearchScope, CURRENT_CACHE_SCHEMA,
-    INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES, MAX_LARGE_TEXT_INDEX_BYTES,
-    THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION,
+    is_local_file_clip_path, ClearHistoryReport, GcReport, HistoryOverview, LocalCache,
+    ReconcileReport, ReconcileWarning, ReconcileWarningKind, SearchOptions, SearchResults,
+    SearchScope, CURRENT_CACHE_SCHEMA, INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES,
+    LOCAL_FILE_CLIP_PREFIX, MAX_LARGE_TEXT_INDEX_BYTES, THUMBNAILS_DIR_NAME,
+    THUMBNAIL_MAX_DIMENSION,
 };
 pub use model::{
     ClipKind, ClipSummary, ClipZone, FoldGroup, SidecarMetadata, Snippet, SnippetGroup,

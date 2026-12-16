@@ -7,6 +7,7 @@ struct StubPasteboardSnapshot: PasteboardSnapshot {
     var typeIdentifiers: [String]
     var strings: [String: String] = [:]
     var payloads: [String: Data] = [:]
+    var fileURLs: [String]? = nil
 
     func string(forTypeIdentifier identifier: String) -> String? {
         strings[identifier]
@@ -14,6 +15,18 @@ struct StubPasteboardSnapshot: PasteboardSnapshot {
 
     func data(forTypeIdentifier identifier: String) -> Data? {
         payloads[identifier]
+    }
+
+    func fileURLStrings() -> [String] {
+        if let fileURLs {
+            return fileURLs
+        }
+        guard typeIdentifiers.contains(PasteboardTypeIdentifier.fileURL),
+              let single = strings[PasteboardTypeIdentifier.fileURL]
+        else {
+            return []
+        }
+        return [single]
     }
 
     static func text(_ text: String, changeCount: Int = 1) -> StubPasteboardSnapshot {
@@ -48,6 +61,8 @@ final class StubApplicationProvider: FrontmostApplicationProviding {
 final class RecordingClipboardWriter: PasteboardWriting {
     var texts: [String] = []
     var images: [Data] = []
+    var fileURLBatches: [[URL]] = []
+    var fileFallbackTexts: [String] = []
     var markingFlags: [Bool] = []
     var nextChangeCount = 100
 
@@ -60,6 +75,14 @@ final class RecordingClipboardWriter: PasteboardWriting {
 
     func write(pngData: Data, markingInternal: Bool) -> Int {
         images.append(pngData)
+        markingFlags.append(markingInternal)
+        defer { nextChangeCount += 1 }
+        return nextChangeCount
+    }
+
+    func write(fileURLs: [URL], fallbackPlainText: String, markingInternal: Bool) -> Int {
+        fileURLBatches.append(fileURLs)
+        fileFallbackTexts.append(fallbackPlainText)
         markingFlags.append(markingInternal)
         defer { nextChangeCount += 1 }
         return nextChangeCount
@@ -154,7 +177,9 @@ enum TestFixtures {
         preview: String? = nil,
         sourceAppName: String? = "Editor",
         imageWidth: UInt32? = nil,
-        imageHeight: UInt32? = nil
+        imageHeight: UInt32? = nil,
+        fileCount: UInt32? = nil,
+        firstFilePath: String? = nil
     ) -> ClipSummary {
         ClipSummary(
             id: "clip-\(rank)",
@@ -170,7 +195,9 @@ enum TestFixtures {
             device: "Mac",
             imageWidth: imageWidth,
             imageHeight: imageHeight,
-            thumbnailPath: nil
+            thumbnailPath: nil,
+            fileCount: fileCount,
+            firstFilePath: firstFilePath
         )
     }
 
