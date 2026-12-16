@@ -33,6 +33,9 @@ public final class SnippetManagerWindowController: NSWindowController, NSWindowD
         if model.selection == nil {
             model.selectGroup(model.groups.first?.id)
         }
+        if draft.expandedGroups.isEmpty, let selected = model.selectedGroupID {
+            draft.expandedGroups.insert(selected)
+        }
         guard let window else { return }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()

@@ -34,56 +34,38 @@ public enum FoldclipTheme {
     }
 }
 
-public struct AdaptiveImageOutlineModifier: ViewModifier {
+public struct AdaptiveOutlineModifier: ViewModifier {
     private let cornerRadius: CGFloat
+    private let clipsToShape: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
-    public init(cornerRadius: CGFloat = FoldclipTheme.Radius.row) {
+    public init(cornerRadius: CGFloat, clipsToShape: Bool) {
         self.cornerRadius = cornerRadius
+        self.clipsToShape = clipsToShape
     }
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .clipShape(shape)
-            .overlay(
-                shape.strokeBorder(
-                    FoldclipTheme.Border.adaptiveStrokeColor(for: colorScheme),
-                    lineWidth: FoldclipTheme.Border.onePixel(for: displayScale)
-                )
-            )
-    }
-}
-
-public struct AdaptiveSurfaceOutlineModifier: ViewModifier {
-    private let cornerRadius: CGFloat
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
-
-    public init(cornerRadius: CGFloat = FoldclipTheme.Radius.panel) {
-        self.cornerRadius = cornerRadius
-    }
-
-    public func body(content: Content) -> some View {
-        content
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        FoldclipTheme.Border.adaptiveStrokeColor(for: colorScheme),
-                        lineWidth: FoldclipTheme.Border.onePixel(for: displayScale)
-                    )
-            )
+        let stroke = shape.strokeBorder(
+            FoldclipTheme.Border.adaptiveStrokeColor(for: colorScheme),
+            lineWidth: FoldclipTheme.Border.onePixel(for: displayScale)
+        )
+        if clipsToShape {
+            content.clipShape(shape).overlay(stroke)
+        } else {
+            content.overlay(stroke)
+        }
     }
 }
 
 public extension View {
     func adaptiveImageOutline(cornerRadius: CGFloat = FoldclipTheme.Radius.row) -> some View {
-        modifier(AdaptiveImageOutlineModifier(cornerRadius: cornerRadius))
+        modifier(AdaptiveOutlineModifier(cornerRadius: cornerRadius, clipsToShape: true))
     }
 
     func adaptiveSurfaceOutline(cornerRadius: CGFloat = FoldclipTheme.Radius.panel) -> some View {
-        modifier(AdaptiveSurfaceOutlineModifier(cornerRadius: cornerRadius))
+        modifier(AdaptiveOutlineModifier(cornerRadius: cornerRadius, clipsToShape: false))
     }
 }
 

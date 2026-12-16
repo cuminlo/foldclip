@@ -90,8 +90,7 @@ struct SnippetManagerView: View {
             .help("直接新建片段（无分组时自动创建「默认片段」）")
 
             Button {
-                draft.nameText = ""
-                draft.isCreatingGroup = true
+                beginCreatingGroup()
             } label: {
                 Label("新建分组", systemImage: "folder.badge.plus")
                     .labelStyle(.titleAndIcon)
@@ -157,7 +156,7 @@ struct SnippetManagerView: View {
                             : draft.expandedGroups.subtracting([group.id])
                     }
                 )) {
-                    ForEach(model.store.snippets.filter { $0.summary.groupId == group.id }, id: \.summary.relativePath) { snippet in
+                    ForEach(model.snippets(inGroup: group.id), id: \.summary.relativePath) { snippet in
                         SnippetRow(
                             title: snippet.summary.title,
                             isEnabled: snippet.summary.enabled,
@@ -170,7 +169,7 @@ struct SnippetManagerView: View {
                     }
                 } label: {
                     GroupRow(
-                        name: SnippetManagerViewModel.displayName(for: group),
+                        name: group.displayName,
                         isBuiltIn: SnippetManagerViewModel.isBuiltInUncategorized(group.id),
                         isEnabled: group.enabled,
                         count: group.snippetCount
@@ -202,7 +201,7 @@ struct SnippetManagerView: View {
         }
         .disabled(isBuiltIn)
         Divider()
-        Button("删除…", role: .destructive) {
+        Button("删除", role: .destructive) {
             perform { try model.deleteGroup(groupID: group.id) }
         }
         .disabled(isBuiltIn)
@@ -279,7 +278,7 @@ struct SnippetManagerView: View {
 
                     VStack(alignment: .leading, spacing: FoldclipTheme.Spacing.xs) {
                         HStack(spacing: FoldclipTheme.Spacing.sm) {
-                            Text(SnippetManagerViewModel.displayName(for: group))
+                            Text(group.displayName)
                                 .font(.title2.weight(.semibold))
                             if isBuiltIn {
                                 statusBadge("内置只读", tint: .secondary)
@@ -308,7 +307,7 @@ struct SnippetManagerView: View {
 
                 if isBuiltIn {
                     Label {
-                        Text("内置「未分组」用于收纳直接放置在片段根目录下的片段。其显示名称、排序与启用状态受只读保护，无法修改或删除。")
+                        Text("内置「未分组」用于收纳直接保存在同步文件夹中未归入任何分组的片段。其显示名称、排序与启用状态受只读保护，无法修改或删除。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     } icon: {
@@ -411,7 +410,7 @@ struct SnippetManagerView: View {
                 }
                 .accessibilityIdentifier("snippetTitle")
 
-                Text(SnippetManagerViewModel.displayName(for: group))
+                Text(group.displayName)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, FoldclipTheme.Spacing.sm)
@@ -516,8 +515,7 @@ struct SnippetManagerView: View {
                 .buttonStyle(.borderedProminent)
 
                 Button {
-                    draft.nameText = ""
-                    draft.isCreatingGroup = true
+                    beginCreatingGroup()
                 } label: {
                     Label("新建分组", systemImage: "folder.badge.plus")
                 }
@@ -536,6 +534,11 @@ struct SnippetManagerView: View {
     }
 
     // MARK: - Actions
+
+    private func beginCreatingGroup() {
+        draft.nameText = ""
+        draft.isCreatingGroup = true
+    }
 
     private func createQuickSnippet(inGroup explicitGroupID: String? = nil) {
         perform {
@@ -578,10 +581,7 @@ private struct GroupRow: View {
                 .foregroundStyle(isEnabled ? .primary : .secondary)
                 .lineLimit(1)
             if !isEnabled {
-                Image(systemName: "pause.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help("已禁用")
+                DisabledStatusIcon()
             }
             Spacer(minLength: 4)
             Text("\(count)")
@@ -611,11 +611,17 @@ private struct SnippetRow: View {
                     .help("存在同步冲突")
             }
             if !isEnabled {
-                Image(systemName: "pause.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help("已禁用")
+                DisabledStatusIcon()
             }
         }
+    }
+}
+
+private struct DisabledStatusIcon: View {
+    var body: some View {
+        Image(systemName: "pause.circle")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .help("已禁用")
     }
 }

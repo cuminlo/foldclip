@@ -482,4 +482,30 @@ struct SnippetManagerViewModelTests {
         #expect(!model.groups.contains(where: { $0.id == work.id }))
         #expect(model.selection == nil)
     }
+
+    @Test("Deleting a group with dirty drafts clears selection cleanly without stale errors, and quick-create preserves auto-save errors")
+    func deleteDirtyGroupAndQuickCreateSaveErrorPreservation() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+
+        let alpha = try model.createGroup(named: "Alpha")
+        let beta = try model.createGroup(named: "Beta")
+        model.selectGroup(alpha.id)
+        model.setGroupName("Alpha Dirty")
+        #expect(model.isGroupNameDirty)
+
+        try model.deleteGroup(groupID: alpha.id)
+        #expect(model.lastError == nil)
+        #expect(model.selection == .group(beta.id))
+        #expect(!model.isGroupNameDirty)
+
+        // Blank group name auto-save failure should remain visible after creating a quick snippet.
+        model.setGroupName("   ")
+        let created = try model.createQuickSnippet()
+        #expect(created.summary.title == "未命名片段")
+        #expect(model.selection == .snippet(created.summary.relativePath))
+        #expect(model.lastError == SnippetManagerError.blankName.errorDescription)
+    }
 }
