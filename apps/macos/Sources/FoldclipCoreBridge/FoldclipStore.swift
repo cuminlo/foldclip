@@ -399,6 +399,12 @@ public final class FoldclipStore {
         try requireEngine().reconcile()
     }
 
+    /// Enqueues a non-blocking background Reconcile on the core's single-flight queue.
+    /// No-op when the engine is closed.
+    public func requestReconcile() {
+        engine?.requestReconcile()
+    }
+
     // MARK: - Snippets
 
     @discardableResult
@@ -639,5 +645,47 @@ public extension CoreError {
         case .Serialization(let message):
             "数据格式解析失败：\(message)"
         }
+    }
+}
+
+/// Observes `NSWorkspace.didWakeNotification` and triggers an asynchronous background Reconcile
+/// without blocking the main thread.
+@MainActor
+public final class SystemWakeReconcileObserver {
+    private let notificationCenter: NotificationCenter
+    private let onWake: @MainActor () -> Void
+    private var observer: NSObjectProtocol?
+
+    public init(
+        notificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        onWake: @escaping @MainActor () -> Void
+    ) {
+        self.notificationCenter = notificationCenter
+        self.onWake = onWake
+    }
+
+    deinit {
+        if let observer {
+            notificationCenter.removeObserver(observer)
+        }
+    }
+
+    public func start() {
+        guard observer == nil else { return }
+        observer = notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onWake()
+            }
+        }
+    }
+
+    public func stop() {
+        guard let observer else { return }
+        notificationCenter.removeObserver(observer)
+        self.observer = nil
     }
 }

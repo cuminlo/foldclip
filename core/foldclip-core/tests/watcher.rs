@@ -386,3 +386,25 @@ fn watcher_emits_config_warning_on_startup_and_config_change() {
         .expect("config change warning");
     assert!(matches!(changed, CoreEvent::ConfigWarning { .. }));
 }
+
+#[test]
+fn watcher_request_reconcile_returns_immediately_and_indexes_changes() {
+    let env = WatcherEnv::start();
+    let _clip = write_history_clip(&env.folder, "requested background clip", BASE_TS_MS);
+
+    let start = Instant::now();
+    env.watcher.request_reconcile();
+    assert!(start.elapsed() < Duration::from_millis(50));
+
+    let event = next_matching(&env, |event| {
+        matches!(event, CoreEvent::HistoryChanged { .. })
+    });
+    assert_eq!(
+        event,
+        CoreEvent::HistoryChanged {
+            added: 1,
+            updated: 0,
+            removed: 0,
+        }
+    );
+}

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import FoldclipCoreBridge
@@ -174,6 +175,33 @@ struct FoldclipStoreTests {
         }
         #expect(store.overview?.visibleHistory.count == 2)
         #expect(store.stats?.historyCount == 2)
+    }
+
+    @Test("Background requestReconcile and system wake notification index external changes without blocking")
+    func backgroundRequestReconcileAndWakeObserver() async throws {
+        let fixture = try makeFixture()
+        let store = try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache)
+        defer { cleanUp(fixture, store) }
+
+        let wakeCenter = NotificationCenter()
+        var wakeTriggerCount = 0
+        let observer = SystemWakeReconcileObserver(notificationCenter: wakeCenter) {
+            wakeTriggerCount += 1
+            store.requestReconcile()
+        }
+        observer.start()
+        defer { observer.stop() }
+
+        let external = fixture.folderA.appendingPathComponent("history/2099-01-03/040506000_facefeed.txt")
+        try FileManager.default.createDirectory(at: external.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("wake reconciled payload".utf8).write(to: external)
+
+        wakeCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        for _ in 0..<200 where store.overview?.visibleHistory.isEmpty ?? true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(wakeTriggerCount == 1)
+        #expect(try store.search("wake reconciled").clips.map(\.relativePath) == ["history/2099-01-03/040506000_facefeed.txt"])
     }
 
     @Test("Pin, unpin, delete and clear history update the summary state")

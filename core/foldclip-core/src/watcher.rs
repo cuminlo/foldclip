@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -19,7 +20,8 @@ use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
 use crate::local_cache::{
-    ClearHistoryReport, GcReport, LocalCache, ReconcileReport, ReconcileWarningKind,
+    reconcile_split, ClearHistoryReport, GcReport, LocalCache, ReconcileReport,
+    ReconcileWarningKind, RECONCILE_BATCH_SIZE,
 };
 
 use crate::self_write_guard::SelfWriteGuard;
@@ -37,17 +39,25 @@ pub const GC_INITIAL_DELAY: Duration = Duration::from_secs(15);
 /// Cumulative number of newly added History Clips that triggers one garbage collection pass.
 pub const GC_ADDED_HISTORY_THRESHOLD: usize = 20;
 
+/// Periodic idle fallback interval for background `Reconcile` when no reconcile completed recently.
+pub const IDLE_RECONCILE_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
 enum WorkerMessage {
     Event(Result<Event, notify::Error>),
     HistoryClipAdded,
+    RequestReconcile,
     Stop,
 }
+
+#[cfg(test)]
+type ReconcileTestHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Handle to a running background `Sync Folder` watcher thread.
 ///
 /// The watcher collects relevant filesystem events over a sliding [`WATCH_DEBOUNCE`] window,
-/// suppresses engine self-writes via [`SelfWriteGuard`], reconciles the `Sync Folder` into
-/// [`LocalCache`] in one batch, and dispatches [`CoreEvent`] notifications to the listener.
+/// suppresses engine self-writes via [`SelfWriteGuard`], runs split-phase non-blocking
+/// `Reconcile` on a single-flight background queue with a 5-minute idle fallback, and dispatches
+/// [`CoreEvent`] notifications to the listener.
 pub struct FileWatcher {
     folder: SyncFolder,
     cache: Arc<Mutex<LocalCache>>,
@@ -55,6 +65,9 @@ pub struct FileWatcher {
     listener: Arc<dyn CoreEventListener>,
     stop_tx: Mutex<Option<Sender<WorkerMessage>>>,
     join_handle: Mutex<Option<JoinHandle<()>>>,
+    stop_flag: Arc<AtomicBool>,
+    request_queued: Arc<AtomicBool>,
+    last_reconcile_completed_at: Arc<Mutex<Instant>>,
 }
 
 impl FileWatcher {
@@ -71,8 +84,25 @@ impl FileWatcher {
     /// or `Local Cache` errors if the initial `Reconcile` fails.
     pub fn start(
         folder: SyncFolder,
+        cache: LocalCache,
+        listener: Arc<dyn CoreEventListener>,
+    ) -> Result<Self, FoldclipError> {
+        Self::start_internal(
+            folder,
+            cache,
+            listener,
+            IDLE_RECONCILE_INTERVAL,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn start_internal(
+        folder: SyncFolder,
         mut cache: LocalCache,
         listener: Arc<dyn CoreEventListener>,
+        idle_interval: Duration,
+        #[cfg(test)] test_hook: Option<ReconcileTestHook>,
     ) -> Result<Self, FoldclipError> {
         let initial_config = SyncConfig::load_from_folder(folder.root())?;
         let initial_warnings = initial_config.warnings;
@@ -102,6 +132,10 @@ impl FileWatcher {
         let guard = SelfWriteGuard::new();
         let guard_for_worker = guard.clone();
         let listener_for_worker = Arc::clone(&listener);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let request_queued = Arc::new(AtomicBool::new(false));
+        let last_reconcile_completed_at = Arc::new(Mutex::new(Instant::now()));
+
         let context = WorkerContext {
             folder: folder_for_worker,
             cache: cache_for_worker,
@@ -111,6 +145,12 @@ impl FileWatcher {
             config: initial_config.config,
             gc_deadline: Some(Instant::now() + GC_INITIAL_DELAY),
             history_added_since_gc: 0,
+            idle_interval,
+            stop_flag: Arc::clone(&stop_flag),
+            request_queued: Arc::clone(&request_queued),
+            last_reconcile_completed_at: Arc::clone(&last_reconcile_completed_at),
+            #[cfg(test)]
+            test_hook,
         };
         let join_handle = std::thread::Builder::new()
             .name("foldclip-file-watcher".to_owned())
@@ -123,7 +163,40 @@ impl FileWatcher {
             listener,
             stop_tx: Mutex::new(Some(tx)),
             join_handle: Mutex::new(Some(join_handle)),
+            stop_flag,
+            request_queued,
+            last_reconcile_completed_at,
         })
+    }
+
+    /// Enqueues a non-blocking background `Reconcile` on the watcher's single-flight queue and
+    /// returns immediately. Duplicate requests while a scan is queued or running are coalesced
+    /// into at most one follow-up pass.
+    pub fn request_reconcile(&self) {
+        if self.stop_flag.load(Ordering::Acquire) {
+            return;
+        }
+        if self.request_queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let sender = self.stop_tx.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = sender.as_ref() {
+            if tx.send(WorkerMessage::RequestReconcile).is_err() {
+                self.request_queued.store(false, Ordering::Release);
+            }
+        } else {
+            self.request_queued.store(false, Ordering::Release);
+        }
+    }
+
+    /// Records that a synchronous `Reconcile` completed now so the periodic idle fallback skips
+    /// redundant scanning while active reconciles are occurring.
+    pub fn note_reconcile_completed(&self) {
+        let mut last = self
+            .last_reconcile_completed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *last = Instant::now();
     }
 
     /// Returns a shared handle to the `Local Cache` updated by this watcher.
@@ -170,6 +243,7 @@ impl FileWatcher {
     ///
     /// The [`LocalCache`] and [`SelfWriteGuard`] stay usable; only filesystem observation ends.
     pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Release);
         let sender = self
             .stop_tx
             .lock()
@@ -247,24 +321,78 @@ struct WorkerContext {
     config: SyncConfig,
     gc_deadline: Option<Instant>,
     history_added_since_gc: usize,
+    idle_interval: Duration,
+    stop_flag: Arc<AtomicBool>,
+    request_queued: Arc<AtomicBool>,
+    last_reconcile_completed_at: Arc<Mutex<Instant>>,
+    #[cfg(test)]
+    test_hook: Option<ReconcileTestHook>,
+}
+
+struct LoopState {
+    pending_paths: BTreeSet<PathBuf>,
+    debounce_deadline: Option<Instant>,
+    idle_deadline: Instant,
+    reconcile_pending: bool,
+    pending_config_reload: bool,
+    emit_config_warnings_on_reload: bool,
+    stopped: bool,
 }
 
 impl WorkerContext {
     fn run(mut self, rx: Receiver<WorkerMessage>, watcher: RecommendedWatcher) {
         let _watcher = watcher;
-        let mut pending: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut deadline: Option<Instant> = None;
+        let mut state = LoopState {
+            pending_paths: BTreeSet::new(),
+            debounce_deadline: None,
+            idle_deadline: Instant::now() + self.idle_interval,
+            reconcile_pending: false,
+            pending_config_reload: false,
+            emit_config_warnings_on_reload: false,
+            stopped: false,
+        };
 
-        loop {
+        while !state.stopped {
             let now = Instant::now();
-            if deadline.is_some_and(|flush_at| flush_at <= now) {
-                let batch = std::mem::take(&mut pending);
-                deadline = None;
-                if let Some(report) = self.flush_batch(&batch) {
-                    self.after_reconcile(&report);
+            if state
+                .debounce_deadline
+                .is_some_and(|flush_at| flush_at <= now)
+            {
+                self.drain_ready_messages(&rx, &mut state);
+                if state.stopped {
+                    break;
+                }
+                let batch = std::mem::take(&mut state.pending_paths);
+                state.debounce_deadline = None;
+                self.flush_debounced_batch(&batch, &mut state);
+                continue;
+            }
+
+            if state.reconcile_pending {
+                self.drain_ready_messages(&rx, &mut state);
+                if state.stopped {
+                    break;
+                }
+                let batch = std::mem::take(&mut state.pending_paths);
+                state.debounce_deadline = None;
+                state.reconcile_pending = false;
+                self.run_requested_reconcile(&batch, &mut state);
+                continue;
+            }
+
+            if state.idle_deadline <= now {
+                state.idle_deadline = now + self.idle_interval;
+                let last_completed = *self
+                    .last_reconcile_completed_at
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if now.saturating_duration_since(last_completed) >= self.idle_interval {
+                    state.reconcile_pending = true;
+                    state.pending_config_reload = true;
                 }
                 continue;
             }
+
             if self.gc_deadline.is_some_and(|gc_at| gc_at <= now) {
                 self.gc_deadline = None;
                 self.history_added_since_gc = 0;
@@ -272,51 +400,69 @@ impl WorkerContext {
                 continue;
             }
 
-            let next_deadline = match (deadline, self.gc_deadline) {
-                (Some(flush_at), Some(gc_at)) => Some(flush_at.min(gc_at)),
-                (Some(flush_at), None) => Some(flush_at),
-                (None, Some(gc_at)) => Some(gc_at),
-                (None, None) => None,
+            let next_deadline = self.next_wake_deadline(&state);
+            let timeout = next_deadline.saturating_duration_since(Instant::now());
+            let message = match rx.recv_timeout(timeout) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
             };
-            let message = match next_deadline {
-                None => match rx.recv() {
-                    Ok(message) => message,
-                    Err(_) => break,
-                },
-                Some(at) => {
-                    let timeout = at.saturating_duration_since(Instant::now());
-                    match rx.recv_timeout(timeout) {
-                        Ok(message) => message,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
-                }
-            };
+            self.handle_message(message, &mut state);
+        }
+    }
 
-            match message {
-                WorkerMessage::Stop => break,
-                WorkerMessage::Event(Ok(event)) => {
-                    if matches!(event.kind, EventKind::Access(_)) {
+    fn next_wake_deadline(&self, state: &LoopState) -> Instant {
+        let mut next = state.idle_deadline;
+        if let Some(flush_at) = state.debounce_deadline {
+            next = next.min(flush_at);
+        }
+        if let Some(gc_at) = self.gc_deadline {
+            next = next.min(gc_at);
+        }
+        next
+    }
+
+    fn drain_ready_messages(&mut self, rx: &Receiver<WorkerMessage>, state: &mut LoopState) {
+        while !state.stopped {
+            match rx.try_recv() {
+                Ok(message) => self.handle_message(message, state),
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn handle_message(&mut self, message: WorkerMessage, state: &mut LoopState) {
+        match message {
+            WorkerMessage::Stop => {
+                state.stopped = true;
+            }
+            WorkerMessage::Event(Ok(event)) => {
+                if matches!(event.kind, EventKind::Access(_)) {
+                    return;
+                }
+                let mut relevant = false;
+                for path in event.paths {
+                    let Some(relative) = normalize_event_path(&self.roots, &path) else {
                         continue;
-                    }
-                    let mut relevant = false;
-                    for path in event.paths {
-                        let Some(relative) = normalize_event_path(&self.roots, &path) else {
-                            continue;
-                        };
-                        if is_relevant_relative_path(&relative) {
-                            pending.insert(relative);
-                            relevant = true;
-                        }
-                    }
-                    if relevant {
-                        deadline = Some(Instant::now() + WATCH_DEBOUNCE);
+                    };
+                    if is_relevant_relative_path(&relative) {
+                        state.pending_paths.insert(relative);
+                        relevant = true;
                     }
                 }
-                WorkerMessage::Event(Err(_)) => {}
-                WorkerMessage::HistoryClipAdded => {
-                    self.record_history_additions(1);
+                if relevant {
+                    state.debounce_deadline = Some(Instant::now() + WATCH_DEBOUNCE);
                 }
+            }
+            WorkerMessage::Event(Err(_)) => {}
+            WorkerMessage::HistoryClipAdded => {
+                self.record_history_additions(1);
+            }
+            WorkerMessage::RequestReconcile => {
+                self.request_queued.store(false, Ordering::Release);
+                state.reconcile_pending = true;
+                state.pending_config_reload = true;
+                state.emit_config_warnings_on_reload = true;
             }
         }
     }
@@ -342,7 +488,19 @@ impl WorkerContext {
         );
     }
 
-    fn flush_batch(&mut self, pending: &BTreeSet<PathBuf>) -> Option<ReconcileReport> {
+    fn reload_config_if_needed(&mut self, emit_warnings: bool) {
+        if let Ok(loaded) = SyncConfig::load_from_folder(self.folder.root()) {
+            self.config = loaded.config;
+            if emit_warnings {
+                emit_config_warnings(self.listener.as_ref(), &loaded.warnings);
+            }
+        }
+    }
+
+    fn collect_pending_metadata(
+        &self,
+        pending: &BTreeSet<PathBuf>,
+    ) -> (bool, bool, BTreeMap<String, String>, Vec<String>) {
         let mut storage_changed = false;
         let mut config_changed = false;
         let mut conflicts: BTreeMap<String, String> = BTreeMap::new();
@@ -366,34 +524,99 @@ impl WorkerContext {
             }
         }
 
+        (
+            storage_changed,
+            config_changed,
+            conflicts,
+            pending_rel_paths,
+        )
+    }
+
+    fn flush_debounced_batch(&mut self, pending: &BTreeSet<PathBuf>, state: &mut LoopState) {
+        let (storage_changed, config_changed, conflicts, pending_rel_paths) =
+            self.collect_pending_metadata(pending);
+
         if config_changed {
-            if let Ok(loaded) = SyncConfig::load_from_folder(self.folder.root()) {
-                self.config = loaded.config;
-                emit_config_warnings(self.listener.as_ref(), &loaded.warnings);
+            self.reload_config_if_needed(true);
+        }
+
+        let force_reconcile = state.reconcile_pending;
+        if force_reconcile {
+            let reload = state.pending_config_reload;
+            let emit_warnings = state.emit_config_warnings_on_reload;
+            state.reconcile_pending = false;
+            state.pending_config_reload = false;
+            state.emit_config_warnings_on_reload = false;
+            if reload && !config_changed {
+                self.reload_config_if_needed(emit_warnings);
             }
         }
 
-        if !storage_changed {
-            return None;
+        if !storage_changed && !force_reconcile {
+            return;
         }
 
-        let reconcile_result = {
-            let mut cache_guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            cache_guard.reconcile(&self.folder, &self.config)
-        };
-        let mut reconcile_report = None;
-        if let Ok(report) = reconcile_result {
-            emit_zone_changes(self.listener.as_ref(), &report);
-            for warning in &report.warnings {
+        self.execute_split_reconcile(&pending_rel_paths, conflicts, state);
+    }
+
+    fn run_requested_reconcile(&mut self, pending: &BTreeSet<PathBuf>, state: &mut LoopState) {
+        let (_, config_changed, conflicts, pending_rel_paths) =
+            self.collect_pending_metadata(pending);
+        let reload = state.pending_config_reload || config_changed;
+        let emit_warnings = state.emit_config_warnings_on_reload || config_changed;
+        state.pending_config_reload = false;
+        state.emit_config_warnings_on_reload = false;
+
+        if reload {
+            self.reload_config_if_needed(emit_warnings);
+        }
+
+        self.execute_split_reconcile(&pending_rel_paths, conflicts, state);
+    }
+
+    fn execute_split_reconcile(
+        &mut self,
+        pending_rel_paths: &[String],
+        mut conflicts: BTreeMap<String, String>,
+        state: &mut LoopState,
+    ) {
+        #[cfg(test)]
+        if let Some(hook) = &self.test_hook {
+            hook();
+        }
+
+        let reconcile_result = reconcile_split(
+            &self.cache,
+            &self.folder,
+            &self.config,
+            RECONCILE_BATCH_SIZE,
+            Some(&self.stop_flag),
+        );
+
+        if let Ok(outcome) = reconcile_result {
+            emit_zone_changes(self.listener.as_ref(), &outcome.report);
+            for warning in &outcome.report.warnings {
                 if warning.kind == ReconcileWarningKind::ConflictSnippet
-                    && pending_touches(&pending_rel_paths, &warning.relative_path)
+                    && pending_touches(pending_rel_paths, &warning.relative_path)
                 {
                     conflicts
                         .entry(warning.relative_path.clone())
                         .or_insert_with(|| warning.message.clone());
                 }
             }
-            reconcile_report = Some(report);
+            self.after_reconcile(&outcome.report);
+
+            if outcome.aborted_stale {
+                if !self.stop_flag.load(Ordering::Acquire) {
+                    state.reconcile_pending = true;
+                }
+            } else {
+                let mut last = self
+                    .last_reconcile_completed_at
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *last = Instant::now();
+            }
         }
 
         for (relative_path, message) in conflicts {
@@ -402,7 +625,6 @@ impl WorkerContext {
                 message,
             });
         }
-        reconcile_report
     }
 }
 
@@ -509,4 +731,139 @@ fn conflict_message(relative_path: &str) -> String {
 
 fn notify_error(err: notify::Error) -> FoldclipError {
     FoldclipError::Io(std::io::Error::other(err))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+
+    use super::{FileWatcher, ReconcileTestHook, IDLE_RECONCILE_INTERVAL};
+    use crate::event::{CoreEvent, CoreEventListener};
+    use crate::local_cache::LocalCache;
+    use crate::sync_folder::SyncFolder;
+
+    struct NoopListener;
+    impl CoreEventListener for NoopListener {
+        fn on_event(&self, _event: CoreEvent) {}
+    }
+
+    #[test]
+    fn single_flight_coalesces_concurrent_request_reconcile_calls() {
+        let sync_temp = TempDir::new().expect("sync temp");
+        let cache_temp = TempDir::new().expect("cache temp");
+        let folder = SyncFolder::init(sync_temp.path()).expect("init sync");
+        let cache = LocalCache::open(&folder, cache_temp.path()).expect("open cache");
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let gate_pair = Arc::new((Mutex::new((false, false)), Condvar::new()));
+
+        let count_hook = Arc::clone(&count);
+        let gate_hook = Arc::clone(&gate_pair);
+        let hook: ReconcileTestHook = Arc::new(move || {
+            let n = count_hook.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                let (lock, cvar) = &*gate_hook;
+                let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                state.0 = true;
+                cvar.notify_all();
+                while !state.1 {
+                    state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        });
+
+        let watcher = FileWatcher::start_internal(
+            folder,
+            cache,
+            Arc::new(NoopListener),
+            IDLE_RECONCILE_INTERVAL,
+            Some(hook),
+        )
+        .expect("start watcher");
+
+        // Trigger the first background reconcile and wait until it enters the hook.
+        watcher.request_reconcile();
+        {
+            let (lock, cvar) = &*gate_pair;
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while !state.0 {
+                state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+
+        // Fire 10 concurrent request_reconcile() calls while the first reconcile is in flight.
+        std::thread::scope(|scope| {
+            for _ in 0..10 {
+                scope.spawn(|| {
+                    watcher.request_reconcile();
+                });
+            }
+        });
+
+        // Release the in-flight reconcile and allow the coalesced follow-up pass to complete.
+        {
+            let (lock, cvar) = &*gate_pair;
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            state.1 = true;
+            cvar.notify_all();
+        }
+
+        std::thread::sleep(Duration::from_millis(150));
+        watcher.stop();
+
+        // At most 1 in-flight + 1 coalesced follow-up pass.
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn idle_fallback_skips_when_recently_reconciled_and_runs_after_interval() {
+        let sync_temp = TempDir::new().expect("sync temp");
+        let cache_temp = TempDir::new().expect("cache temp");
+        let folder = SyncFolder::init(sync_temp.path()).expect("init sync");
+        let cache = LocalCache::open(&folder, cache_temp.path()).expect("open cache");
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let count_hook = Arc::clone(&count);
+        let hook: ReconcileTestHook = Arc::new(move || {
+            count_hook.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let idle_interval = Duration::from_millis(100);
+        let watcher = FileWatcher::start_internal(
+            folder,
+            cache,
+            Arc::new(NoopListener),
+            idle_interval,
+            Some(hook),
+        )
+        .expect("start watcher");
+
+        // Keep marking reconciles as completed within idle_interval; periodic ticks must skip.
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(45));
+            watcher.note_reconcile_completed();
+        }
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            0,
+            "idle ticks must skip when a reconcile completed within idle_interval"
+        );
+
+        // Now let idle_interval elapse without any reconcile; the fallback timer must trigger.
+        for _ in 0..20 {
+            if count.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        watcher.stop();
+        assert!(
+            count.load(Ordering::SeqCst) >= 1,
+            "idle fallback must run once idle_interval elapses"
+        );
+    }
 }

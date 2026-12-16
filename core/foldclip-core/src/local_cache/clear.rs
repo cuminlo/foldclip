@@ -142,6 +142,7 @@ impl LocalCache {
         )
         .map_err(sqlite_err)?;
         tx.commit().map_err(sqlite_err)?;
+        self.bump_mutation_generation();
         Ok(removed)
     }
 }

@@ -17,6 +17,7 @@ final class FoldclipServices {
     let autoPaste: AutoPasteService
     let panel: FloatingPanelController
     let hotKeys: GlobalHotKeyManager
+    let wakeObserver: SystemWakeReconcileObserver
     /// The Preferences and Snippet Manager windows are built on first use so launching stays cheap.
     lazy var preferencesWindow = PreferencesWindowController(
         store: store,
@@ -73,6 +74,9 @@ final class FoldclipServices {
             )
         )
         hotKeys = GlobalHotKeyManager(preferences: preferences, handler: Self.handleHotKey(panel: panel))
+        wakeObserver = SystemWakeReconcileObserver { [store] in
+            store.requestReconcile()
+        }
     }
 
     /// Menu actions; both windows are singletons that are re-shown on every activation.
@@ -83,15 +87,6 @@ final class FoldclipServices {
             clearHistory: { [panel] in panel.clearHistoryWithConfirmation() },
             openSnippetManager: { [weak self] in self?.snippetManagerWindow.show() },
             openPreferences: { [weak self] in self?.preferencesWindow.show() },
-            reconcile: { [store, panel] in
-                do {
-                    try store.reconcile()
-                    store.refresh()
-                    panel.showNotice("已完成同步文件夹对账")
-                } catch {
-                    panel.showNotice(FoldclipStore.userFacingErrorMessage(for: error))
-                }
-            },
             dismissConflicts: { [store] in store.clearSnippetConflicts() },
             quit: { NSApplication.shared.terminate(nil) }
         )
@@ -123,6 +118,7 @@ final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
         services.monitor.start()
         services.status.install()
         services.hotKeys.start()
+        services.wakeObserver.start()
         services.preferences.preferences.theme.applyToApplication()
 
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -140,6 +136,7 @@ final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        services?.wakeObserver.stop()
         services?.hotKeys.stop()
         services?.monitor.stop()
         services?.status.remove()

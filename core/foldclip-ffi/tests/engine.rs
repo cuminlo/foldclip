@@ -1439,3 +1439,47 @@ fn import_external_batch_indexes_clips_runs_gc_imports_clipy_xml_and_suppresses_
         .expect_err("malformed XML fails");
     assert!(matches!(err, CoreError::InvalidInput { .. }));
 }
+
+#[test]
+fn request_reconcile_is_non_blocking_and_synchronous_reconcile_still_works() {
+    let harness = open_engine();
+    let _ = harness.listener.take();
+
+    let rel_async = write_external_clip(&harness.folder, 1, "async reconcile clip");
+    let start = Instant::now();
+    harness.engine.request_reconcile();
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "request_reconcile must return immediately"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = harness
+            .engine
+            .search("async reconcile".into(), SearchScope::ClipsOnly, 10)
+            .expect("search");
+        if found.clips.len() == 1 {
+            assert_eq!(found.clips[0].relative_path, rel_async);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background request_reconcile to index clip"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let events = harness.listener.take();
+    assert!(events.iter().any(is_history_added));
+
+    // Synchronous reconcile() remains intact for CLI and direct tests.
+    let rel_sync = write_external_clip(&harness.folder, 2, "manual foreground check");
+    harness.engine.reconcile().expect("sync reconcile");
+    let found_sync = harness
+        .engine
+        .search("manual foreground".into(), SearchScope::ClipsOnly, 10)
+        .expect("search sync");
+    assert_eq!(found_sync.clips.len(), 1);
+    assert_eq!(found_sync.clips[0].relative_path, rel_sync);
+}

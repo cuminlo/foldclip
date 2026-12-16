@@ -303,12 +303,14 @@ public final class PreferencesViewModel {
         }
     }
 
-    public func reconcileNow() throws {
-        try store.reconcile()
-        store.refresh()
-        loadConfig()
-        refreshStorage()
-        statusMessage = "已完成同步文件夹对账。"
+    public func rescanSyncFolder() {
+        guard store.isEngineOpen else {
+            lastError = FoldclipStoreError.engineNotOpen.errorDescription
+            return
+        }
+        lastError = nil
+        store.requestReconcile()
+        statusMessage = "已在后台触发同步目录重新扫描。"
     }
 
     public func revealSyncFolderInFinder() {

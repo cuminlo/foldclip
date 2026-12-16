@@ -42,13 +42,13 @@ struct StatusBarControllerTests {
             "清空历史…",
             "---",
             "管理片段…",
-            "立即对账",
             "---",
             "设置…",
             "---",
             "退出 Foldclip"
         ])
         #expect(!menu.items.contains { $0.title == "偏好设置…" })
+        #expect(!menu.items.contains { $0.title == "立即对账" })
         #expect(!menu.items.contains { $0.title == "暂停录制" || $0.title == "恢复录制" })
 
         let expectedTemplatedTitles: Set<String> = [
@@ -56,7 +56,6 @@ struct StatusBarControllerTests {
             "打开片段列表",
             "清空历史…",
             "管理片段…",
-            "立即对账",
             "设置…"
         ]
         for item in menu.items where expectedTemplatedTitles.contains(item.title) {

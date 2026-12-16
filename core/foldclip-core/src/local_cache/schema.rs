@@ -81,6 +81,7 @@ impl LocalCache {
             db_path,
             thumbnails: super::thumbnails::ThumbnailQueue::start()?,
             thumbnails_backfilled: false,
+            mutation_generation: 0,
         };
         cache.ensure_schema()?;
         Ok(cache)

@@ -102,8 +102,6 @@ private struct GeneralTab: View {
                     }
                     HStack(spacing: FoldclipTheme.Spacing.sm) {
                         Button("选择目录…") { chooseSyncFolder() }
-                        Button("立即对账") { perform(model) { try model.reconcileNow() } }
-                            .help("当其他设备修改了同步文件夹内容后，重新扫描并更新本机缓存。")
                         if model.preferences.preferences.customSyncFolderPath != nil {
                             Button("恢复默认") { model.useDefaultSyncFolder() }
                         }
@@ -421,7 +419,9 @@ private struct SyncStorageTab: View {
                 statRow("置顶条目", value: "\(model.stats?.pinnedCount ?? 0)")
                 statRow("片段分组", value: "\(model.stats?.snippetGroupCount ?? 0)")
                 statRow("片段", value: "\(model.stats?.snippetCount ?? 0)")
-                Button("立即对账") { perform(model) { try model.reconcileNow() } }
+                Button("重新扫描同步目录") { model.rescanSyncFolder() }
+                    .disabled(model.syncFolderPath == nil)
+                    .help("在后台重新扫描同步文件夹并更新本机缓存，不阻塞界面。")
             }
             Section("本机缓存") {
                 LabeledContent("位置") {

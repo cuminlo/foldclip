@@ -417,8 +417,8 @@ struct PreferencesViewModelTests {
         #expect(model.cacheDirectoryPath == fixture.cache.path)
     }
 
-    @Test("Reconcile, cache rebuild, storage stats and ignore-template copy work from the Sync & Storage tab")
-    func syncAndStorageActions() throws {
+    @Test("Rescan, cache rebuild, storage stats and ignore-template copy work from the Sync & Storage tab")
+    func syncAndStorageActions() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -434,14 +434,17 @@ struct PreferencesViewModelTests {
         #expect(model.localCacheBytes > 0)
         #expect(model.stats?.historyCount == 0)
 
-        let external = fixture.folderA.appendingPathComponent("history/2026-01-03/040506000_cafebabe.txt")
+        let external = fixture.folderA.appendingPathComponent("history/2099-01-03/040506000_cafebabe.txt")
         try FileManager.default.createDirectory(at: external.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("reconciled clip".utf8).write(to: external)
-        try model.reconcileNow()
+        model.rescanSyncFolder()
         #expect(model.lastError == nil)
+        #expect(model.statusMessage != nil)
+        for _ in 0..<200 where (model.stats?.historyCount ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(model.stats?.historyCount == 1)
         #expect(try store.search("reconciled").clips.count == 1)
-        #expect(model.statusMessage != nil)
 
         try model.rebuildLocalCache()
         #expect(model.lastError == nil)

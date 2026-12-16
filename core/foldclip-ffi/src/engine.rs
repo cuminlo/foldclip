@@ -242,6 +242,13 @@ impl CoreEngine {
         Ok(())
     }
 
+    /// Enqueues a non-blocking background `Reconcile` on the watcher's single-flight queue and
+    /// returns immediately. Duplicate requests while a scan is queued or running are coalesced
+    /// into at most one follow-up pass.
+    pub fn request_reconcile(&self) {
+        self.watcher.request_reconcile();
+    }
+
     /// Runs `History Clip` garbage collection now and emits `HistoryChanged` for removed clips.
     ///
     /// # Errors
@@ -505,6 +512,7 @@ impl CoreEngine {
             let gc_report = cache.run_gc(&self.folder, &config)?;
             (reconcile_report, gc_report)
         };
+        self.watcher.note_reconcile_completed();
 
         execution.report.history_clips_pruned_by_gc = gc_report.clips_removed;
         let guard = self.watcher.self_write_guard();
@@ -542,7 +550,9 @@ impl CoreEngine {
     }
 
     fn reconcile_cache(&self, config: &CoreSyncConfig) -> Result<ReconcileReport, CoreError> {
-        Ok(self.lock_cache().reconcile(&self.folder, config)?)
+        let report = self.lock_cache().reconcile(&self.folder, config)?;
+        self.watcher.note_reconcile_completed();
+        Ok(report)
     }
 
     /// Records the engine's own writes so the watcher skips them, re-indexes the folder once and

@@ -30,6 +30,198 @@ pub(super) struct SnippetIndexEntry {
     pub(super) indexed_body: String,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct PendingClip {
+    pub(super) rel_path: String,
+    pub(super) disk_stat: FileStat,
+    pub(super) sidecar_rel: Option<String>,
+    pub(super) sidecar_stat: Option<FileStat>,
+    pub(super) is_existing: bool,
+}
+
+pub(super) struct ClipClassification {
+    pub(super) pending_clips: Vec<PendingClip>,
+    pub(super) clips_to_remove: Vec<String>,
+    pub(super) unchanged_tracked: HashMap<String, TrackedEntry>,
+}
+
+pub(super) fn classify_clip_changes(
+    tracked: &HashMap<String, TrackedEntry>,
+    snapshot: &DiskSnapshot,
+    report: &mut ReconcileReport,
+) -> ClipClassification {
+    let mut pending_clips = Vec::new();
+    let mut clips_to_remove = Vec::new();
+    let mut unchanged_tracked = HashMap::new();
+
+    for (rel_path, disk_stat) in &snapshot.clips {
+        let sidecar_rel = sidecar_path_for(Path::new(rel_path))
+            .ok()
+            .map(|path| to_posix_relative_path(&path));
+        let tracked_clip = tracked.get(rel_path);
+        let sidecar_disk = sidecar_rel
+            .as_deref()
+            .and_then(|rel| snapshot.sidecars.get(rel))
+            .copied();
+        let sidecar_tracked = sidecar_rel.as_deref().and_then(|rel| tracked.get(rel));
+
+        let clip_unchanged = tracked_clip
+            .is_some_and(|entry| entry.entry_kind == EntryKind::Clip && entry.stat == *disk_stat);
+        let sidecar_unchanged = match (sidecar_disk, sidecar_tracked) {
+            (None, None) => true,
+            (Some(d), Some(t)) => t.entry_kind == EntryKind::Sidecar && t.stat == d,
+            _ => false,
+        };
+
+        if clip_unchanged && sidecar_unchanged {
+            report.clips_unchanged += 1;
+            unchanged_tracked.insert(
+                rel_path.clone(),
+                TrackedEntry {
+                    entry_kind: EntryKind::Clip,
+                    stat: *disk_stat,
+                },
+            );
+            if let (Some(sc_rel), Some(sc_stat)) = (sidecar_rel, sidecar_disk) {
+                unchanged_tracked.insert(
+                    sc_rel,
+                    TrackedEntry {
+                        entry_kind: EntryKind::Sidecar,
+                        stat: sc_stat,
+                    },
+                );
+            }
+        } else {
+            pending_clips.push(PendingClip {
+                rel_path: rel_path.clone(),
+                disk_stat: *disk_stat,
+                sidecar_rel,
+                sidecar_stat: sidecar_disk,
+                is_existing: tracked_clip.is_some(),
+            });
+        }
+    }
+
+    for (rel_path, entry) in tracked {
+        if entry.entry_kind == EntryKind::Clip && !snapshot.clips.contains_key(rel_path) {
+            clips_to_remove.push(rel_path.clone());
+        }
+    }
+
+    ClipClassification {
+        pending_clips,
+        clips_to_remove,
+        unchanged_tracked,
+    }
+}
+
+pub(super) struct SnippetUpdatePlan {
+    pub(super) groups: Vec<crate::model::SnippetGroup>,
+    pub(super) entries: Vec<SnippetIndexEntry>,
+    pub(super) upserted_snippets: Vec<SnippetIndexEntry>,
+    pub(super) removed_snippet_paths: Vec<String>,
+    pub(super) next_snippet_tracked: HashMap<String, TrackedEntry>,
+    pub(super) warnings: Vec<ReconcileWarning>,
+    pub(super) snippets_added: usize,
+    pub(super) snippets_updated: usize,
+    pub(super) snippets_unchanged: usize,
+    pub(super) snippets_removed: usize,
+}
+
+pub(super) fn build_snippet_update_plan(
+    folder: &SyncFolder,
+    tracked: &HashMap<String, TrackedEntry>,
+    snapshot: &DiskSnapshot,
+) -> Result<SnippetUpdatePlan, FoldclipError> {
+    let catalog = scan_snippets(folder)?;
+    let mut warnings = Vec::new();
+    for warning in catalog.warnings {
+        warnings.push(ReconcileWarning {
+            relative_path: warning.relative_path,
+            kind: map_snippet_warning_kind(warning.kind),
+            message: warning.message,
+        });
+    }
+
+    let mut old_snippet_paths: HashSet<String> = tracked
+        .iter()
+        .filter(|(_, entry)| entry.entry_kind == EntryKind::Snippet)
+        .map(|(path, _)| path.clone())
+        .collect();
+
+    let mut entries = Vec::with_capacity(catalog.snippets.len());
+    let mut upserted_snippets = Vec::new();
+    let mut next_snippet_tracked = HashMap::new();
+    let mut snippets_added = 0;
+    let mut snippets_updated = 0;
+    let mut snippets_unchanged = 0;
+
+    for snippet in catalog.snippets {
+        let rel = snippet.summary.relative_path.clone();
+        let existed = old_snippet_paths.remove(&rel);
+        if let Some(stat) = snapshot.snippets.get(&rel) {
+            next_snippet_tracked.insert(
+                rel.clone(),
+                TrackedEntry {
+                    entry_kind: EntryKind::Snippet,
+                    stat: *stat,
+                },
+            );
+        }
+
+        let indexed_body = truncate_for_index(&snippet.body);
+        let entry = SnippetIndexEntry {
+            summary: snippet.summary,
+            indexed_body,
+        };
+
+        if !existed {
+            snippets_added += 1;
+            upserted_snippets.push(entry.clone());
+        } else {
+            let file_unchanged = tracked
+                .get(&rel)
+                .zip(snapshot.snippets.get(&rel))
+                .is_some_and(|(t, d)| t.stat == *d);
+            let meta_changed = has_ancestor_group_meta_changed(&rel, tracked, snapshot);
+            if file_unchanged && !meta_changed {
+                snippets_unchanged += 1;
+            } else {
+                snippets_updated += 1;
+                upserted_snippets.push(entry.clone());
+            }
+        }
+        entries.push(entry);
+    }
+
+    for (rel_path, stat) in &snapshot.group_metas {
+        next_snippet_tracked.insert(
+            rel_path.clone(),
+            TrackedEntry {
+                entry_kind: EntryKind::GroupMeta,
+                stat: *stat,
+            },
+        );
+    }
+
+    let mut removed_snippet_paths: Vec<String> = old_snippet_paths.into_iter().collect();
+    removed_snippet_paths.sort();
+    let snippets_removed = removed_snippet_paths.len();
+
+    Ok(SnippetUpdatePlan {
+        groups: catalog.groups,
+        entries,
+        upserted_snippets,
+        removed_snippet_paths,
+        next_snippet_tracked,
+        warnings,
+        snippets_added,
+        snippets_updated,
+        snippets_unchanged,
+        snippets_removed,
+    })
+}
+
 impl LocalCache {
     /// Incrementally reconciles the on-disk `Sync Folder` state into `Local Cache` inside a single
     /// SQLite transaction.
@@ -54,72 +246,10 @@ impl LocalCache {
         let mut report = ReconcileReport::default();
 
         // Phase 1: Classify clips purely from stat + paired sidecar stat (no file reads).
-        struct PendingClip {
-            rel_path: String,
-            disk_stat: FileStat,
-            sidecar_rel: Option<String>,
-            sidecar_stat: Option<FileStat>,
-            is_existing: bool,
-        }
-
-        let mut pending_clips: Vec<PendingClip> = Vec::new();
-        let mut clips_to_remove: Vec<String> = Vec::new();
-        let mut next_tracked: HashMap<String, TrackedEntry> = HashMap::new();
-
-        for (rel_path, disk_stat) in &snapshot.clips {
-            let sidecar_rel = sidecar_path_for(Path::new(rel_path))
-                .ok()
-                .map(|path| to_posix_relative_path(&path));
-            let tracked_clip = tracked.get(rel_path);
-            let sidecar_disk = sidecar_rel
-                .as_deref()
-                .and_then(|rel| snapshot.sidecars.get(rel))
-                .copied();
-            let sidecar_tracked = sidecar_rel.as_deref().and_then(|rel| tracked.get(rel));
-
-            let clip_unchanged = tracked_clip.is_some_and(|entry| {
-                entry.entry_kind == EntryKind::Clip && entry.stat == *disk_stat
-            });
-            let sidecar_unchanged = match (sidecar_disk, sidecar_tracked) {
-                (None, None) => true,
-                (Some(d), Some(t)) => t.entry_kind == EntryKind::Sidecar && t.stat == d,
-                _ => false,
-            };
-
-            if clip_unchanged && sidecar_unchanged {
-                report.clips_unchanged += 1;
-                next_tracked.insert(
-                    rel_path.clone(),
-                    TrackedEntry {
-                        entry_kind: EntryKind::Clip,
-                        stat: *disk_stat,
-                    },
-                );
-                if let (Some(sc_rel), Some(sc_stat)) = (sidecar_rel, sidecar_disk) {
-                    next_tracked.insert(
-                        sc_rel,
-                        TrackedEntry {
-                            entry_kind: EntryKind::Sidecar,
-                            stat: sc_stat,
-                        },
-                    );
-                }
-            } else {
-                pending_clips.push(PendingClip {
-                    rel_path: rel_path.clone(),
-                    disk_stat: *disk_stat,
-                    sidecar_rel,
-                    sidecar_stat: sidecar_disk,
-                    is_existing: tracked_clip.is_some(),
-                });
-            }
-        }
-
-        for (rel_path, entry) in &tracked {
-            if entry.entry_kind == EntryKind::Clip && !snapshot.clips.contains_key(rel_path) {
-                clips_to_remove.push(rel_path.clone());
-            }
-        }
+        let classification = classify_clip_changes(&tracked, &snapshot, &mut report);
+        let pending_clips = classification.pending_clips;
+        let clips_to_remove = classification.clips_to_remove;
+        let mut next_tracked = classification.unchanged_tracked;
 
         // Phase 2: Check whether any snippet or group metadata file (including conflict copies) changed.
         let mut snippets_dirty =
@@ -164,6 +294,7 @@ impl LocalCache {
                 self.backfill_missing_thumbnails(folder, config)?;
                 self.thumbnails_backfilled = true;
             }
+            self.bump_mutation_generation();
             return Ok(report);
         }
 
@@ -253,85 +384,25 @@ impl LocalCache {
         }
 
         if snippets_dirty {
-            let catalog = scan_snippets(folder)?;
-            for warning in catalog.warnings {
-                report.warnings.push(ReconcileWarning {
-                    relative_path: warning.relative_path,
-                    kind: map_snippet_warning_kind(warning.kind),
-                    message: warning.message,
-                });
-            }
+            let plan = build_snippet_update_plan(folder, &tracked, &snapshot)?;
+            report.warnings.extend(plan.warnings);
+            report.snippets_added += plan.snippets_added;
+            report.snippets_updated += plan.snippets_updated;
+            report.snippets_unchanged += plan.snippets_unchanged;
+            report.snippets_removed = plan.snippets_removed;
+            next_tracked.extend(plan.next_snippet_tracked);
 
-            let mut old_snippet_paths: HashSet<String> = tracked
-                .iter()
-                .filter(|(_, entry)| entry.entry_kind == EntryKind::Snippet)
-                .map(|(path, _)| path.clone())
-                .collect();
-
-            let mut entries = Vec::with_capacity(catalog.snippets.len());
-            let mut upserted_snippets = Vec::new();
-            for snippet in catalog.snippets {
-                let rel = snippet.summary.relative_path.clone();
-                let existed = old_snippet_paths.remove(&rel);
-                if let Some(stat) = snapshot.snippets.get(&rel) {
-                    next_tracked.insert(
-                        rel.clone(),
-                        TrackedEntry {
-                            entry_kind: EntryKind::Snippet,
-                            stat: *stat,
-                        },
-                    );
-                }
-
-                let indexed_body = truncate_for_index(&snippet.body);
-                let entry = SnippetIndexEntry {
-                    summary: snippet.summary,
-                    indexed_body,
-                };
-
-                if !existed {
-                    report.snippets_added += 1;
-                    upserted_snippets.push(entry.clone());
-                } else {
-                    let file_unchanged = tracked
-                        .get(&rel)
-                        .zip(snapshot.snippets.get(&rel))
-                        .is_some_and(|(t, d)| t.stat == *d);
-                    let meta_changed = has_ancestor_group_meta_changed(&rel, &tracked, &snapshot);
-                    if file_unchanged && !meta_changed {
-                        report.snippets_unchanged += 1;
-                    } else {
-                        report.snippets_updated += 1;
-                        upserted_snippets.push(entry.clone());
-                    }
-                }
-                entries.push(entry);
-            }
-
-            for (rel_path, stat) in &snapshot.group_metas {
-                next_tracked.insert(
-                    rel_path.clone(),
-                    TrackedEntry {
-                        entry_kind: EntryKind::GroupMeta,
-                        stat: *stat,
-                    },
-                );
-            }
-
-            let mut removed_snippet_paths: Vec<String> = old_snippet_paths.into_iter().collect();
-            removed_snippet_paths.sort();
-            report.snippets_removed = removed_snippet_paths.len();
-
-            apply_snippet_group_changes(&tx, &catalog.groups)?;
+            apply_snippet_group_changes(&tx, &plan.groups)?;
             if group_meta_changed {
-                replace_all_snippets(&tx, &entries)?;
+                replace_all_snippets(&tx, &plan.entries)?;
             } else {
-                apply_snippet_changes(&tx, &removed_snippet_paths, &upserted_snippets)?;
+                apply_snippet_changes(&tx, &plan.removed_snippet_paths, &plan.upserted_snippets)?;
             }
         }
 
         sync_tracked_files(&tx, &tracked, &next_tracked)?;
         tx.commit().map_err(sqlite_err)?;
+        self.bump_mutation_generation();
 
         for hash in thumbnail_hashes_to_prune {
             self.prune_thumbnail_if_unreferenced(&hash)?;
@@ -348,24 +419,26 @@ impl LocalCache {
         Ok(report)
     }
 
+    pub(super) fn load_snippet_group_ids(&self) -> Result<HashSet<String>, FoldclipError> {
+        let mut db_ids: HashSet<String> = HashSet::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM snippet_groups")
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sqlite_err)?;
+        for row in rows {
+            db_ids.insert(row.map_err(sqlite_err)?);
+        }
+        Ok(db_ids)
+    }
+
     /// Returns true when the cached `snippet_groups` ids differ from the group ids the
     /// on-disk structure implies, so Phase 3 must resync the groups table even when no
     /// tracked snippet or metadata file changed.
     fn snippet_groups_stale(&self, folder: &SyncFolder) -> Result<bool, FoldclipError> {
-        let mut db_ids: HashSet<String> = HashSet::new();
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM snippet_groups")
-                .map_err(sqlite_err)?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(sqlite_err)?;
-            for row in rows {
-                db_ids.insert(row.map_err(sqlite_err)?);
-            }
-        }
-
+        let db_ids = self.load_snippet_group_ids()?;
         Ok(db_ids != disk_snippet_group_ids(folder)?)
     }
 }
@@ -375,7 +448,9 @@ impl LocalCache {
 /// when it directly contains a supported snippet file, a `_folder.toml`, or (top-level
 /// only) has no child directories; the root group is emitted when it directly contains
 /// a supported snippet file.
-fn disk_snippet_group_ids(folder: &SyncFolder) -> Result<HashSet<String>, FoldclipError> {
+pub(super) fn disk_snippet_group_ids(
+    folder: &SyncFolder,
+) -> Result<HashSet<String>, FoldclipError> {
     let mut ids = HashSet::new();
     collect_group_ids(&folder.snippets_dir(), None, &mut ids)?;
     Ok(ids)
@@ -440,7 +515,7 @@ fn collect_group_ids(
     Ok(())
 }
 
-fn has_entry_kind_changes(
+pub(super) fn has_entry_kind_changes(
     tracked: &HashMap<String, TrackedEntry>,
     disk: &HashMap<String, FileStat>,
     kind: EntryKind,
@@ -505,7 +580,7 @@ fn clip_is_pinned(rel_path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn record_added_zone(report: &mut ReconcileReport, rel_path: &str) {
+pub(super) fn record_added_zone(report: &mut ReconcileReport, rel_path: &str) {
     if clip_is_pinned(rel_path) {
         report.pinned_added += 1;
     } else {
@@ -513,7 +588,7 @@ fn record_added_zone(report: &mut ReconcileReport, rel_path: &str) {
     }
 }
 
-fn record_updated_zone(report: &mut ReconcileReport, rel_path: &str) {
+pub(super) fn record_updated_zone(report: &mut ReconcileReport, rel_path: &str) {
     if clip_is_pinned(rel_path) {
         report.pinned_updated += 1;
     } else {
@@ -521,7 +596,7 @@ fn record_updated_zone(report: &mut ReconcileReport, rel_path: &str) {
     }
 }
 
-fn record_removed_zone(report: &mut ReconcileReport, rel_path: &str) {
+pub(super) fn record_removed_zone(report: &mut ReconcileReport, rel_path: &str) {
     if clip_is_pinned(rel_path) {
         report.pinned_removed += 1;
     } else {
@@ -529,7 +604,7 @@ fn record_removed_zone(report: &mut ReconcileReport, rel_path: &str) {
     }
 }
 
-fn map_clip_warning_kind(kind: ClipWarningKind) -> ReconcileWarningKind {
+pub(super) fn map_clip_warning_kind(kind: ClipWarningKind) -> ReconcileWarningKind {
     match kind {
         ClipWarningKind::InvalidUtf8 => ReconcileWarningKind::InvalidUtf8,
         ClipWarningKind::PayloadTooLarge => ReconcileWarningKind::PayloadTooLarge,
@@ -539,14 +614,17 @@ fn map_clip_warning_kind(kind: ClipWarningKind) -> ReconcileWarningKind {
     }
 }
 
-fn map_snippet_warning_kind(kind: SnippetWarningKind) -> ReconcileWarningKind {
+pub(super) fn map_snippet_warning_kind(kind: SnippetWarningKind) -> ReconcileWarningKind {
     match kind {
         SnippetWarningKind::GroupMetadataConflict => ReconcileWarningKind::ConflictSnippet,
         SnippetWarningKind::SkippedFile => ReconcileWarningKind::InvalidSnippetMetadata,
     }
 }
 
-fn clip_error_to_warning(relative_path: &str, err: &FoldclipError) -> Option<ReconcileWarning> {
+pub(super) fn clip_error_to_warning(
+    relative_path: &str,
+    err: &FoldclipError,
+) -> Option<ReconcileWarning> {
     let kind = match err {
         FoldclipError::InvalidUtf8 { .. } => ReconcileWarningKind::InvalidUtf8,
         FoldclipError::PayloadTooLarge { .. } => ReconcileWarningKind::PayloadTooLarge,

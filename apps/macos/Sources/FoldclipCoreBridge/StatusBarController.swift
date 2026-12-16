@@ -12,7 +12,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         public var clearHistory: () -> Void
         public var openSnippetManager: () -> Void
         public var openPreferences: () -> Void
-        public var reconcile: () -> Void
         public var dismissConflicts: () -> Void
         public var quit: () -> Void
 
@@ -22,7 +21,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             clearHistory: @escaping () -> Void = {},
             openSnippetManager: @escaping () -> Void = {},
             openPreferences: @escaping () -> Void = {},
-            reconcile: @escaping () -> Void = {},
             dismissConflicts: @escaping () -> Void = {},
             quit: @escaping () -> Void = {}
         ) {
@@ -31,7 +29,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             self.clearHistory = clearHistory
             self.openSnippetManager = openSnippetManager
             self.openPreferences = openPreferences
-            self.reconcile = reconcile
             self.dismissConflicts = dismissConflicts
             self.quit = quit
         }
@@ -151,7 +148,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(item(actions.openSnippetManager, "管理片段…", nil, systemImage: "folder"))
-        menu.addItem(item(actions.reconcile, "立即对账", nil, systemImage: "arrow.triangle.2.circlepath"))
         menu.addItem(.separator())
         menu.addItem(item(
             actions.openPreferences,

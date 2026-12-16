@@ -114,6 +114,7 @@ impl LocalCache {
         }
         sync_tracked_files(&tx, &tracked, &next_tracked)?;
         tx.commit().map_err(sqlite_err)?;
+        self.bump_mutation_generation();
 
         for clip in &clips_to_remove {
             if !self.has_image_clip_with_hash(&clip.hash)? {

@@ -8,11 +8,13 @@ mod reconcile;
 mod row_map;
 mod schema;
 mod snapshot;
+mod split_reconcile;
 mod store;
 mod thumbnails;
 
 pub use clear::ClearHistoryReport;
 pub use gc::GcReport;
+pub(crate) use split_reconcile::reconcile_split;
 pub use thumbnails::{THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION};
 
 use std::fs;
@@ -44,6 +46,9 @@ pub const LARGE_TEXT_INDEX_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Maximum UTF-8 bytes indexed in `Local Cache` for payloads exceeding 2 MiB (64 KiB).
 pub const MAX_LARGE_TEXT_INDEX_BYTES: usize = 64 * 1024;
+
+/// Maximum number of clips committed per SQLite transaction during split-phase background `Reconcile`.
+pub const RECONCILE_BATCH_SIZE: usize = 100;
 
 const DEFAULT_SEARCH_LIMIT: usize = 50;
 pub(super) const MINIMUM_TRIGRAM_TERM_CHARS: usize = 3;
@@ -191,4 +196,16 @@ pub struct LocalCache {
     pub(super) db_path: PathBuf,
     pub(super) thumbnails: ThumbnailQueue,
     pub(super) thumbnails_backfilled: bool,
+    pub(super) mutation_generation: u64,
+}
+
+impl LocalCache {
+    #[must_use]
+    pub(crate) fn mutation_generation(&self) -> u64 {
+        self.mutation_generation
+    }
+
+    pub(super) fn bump_mutation_generation(&mut self) {
+        self.mutation_generation = self.mutation_generation.wrapping_add(1);
+    }
 }

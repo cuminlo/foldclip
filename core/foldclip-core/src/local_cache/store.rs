@@ -322,3 +322,48 @@ pub(super) fn sync_tracked_files(
 
     Ok(())
 }
+
+pub(super) fn apply_tracked_file_delta(
+    tx: &Transaction<'_>,
+    removed_paths: &[String],
+    upserted: &[(String, TrackedEntry)],
+) -> Result<(), FoldclipError> {
+    if !removed_paths.is_empty() {
+        let mut del_stmt = tx
+            .prepare("DELETE FROM tracked_files WHERE relative_path = ?1")
+            .map_err(sqlite_err)?;
+        for path in removed_paths {
+            del_stmt.execute(params![path]).map_err(sqlite_err)?;
+        }
+    }
+
+    if !upserted.is_empty() {
+        let mut upsert_stmt = tx
+            .prepare(
+                "
+                INSERT INTO tracked_files (relative_path, entry_kind, byte_size, mtime_sec, mtime_nanos)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(relative_path) DO UPDATE SET
+                    entry_kind = excluded.entry_kind,
+                    byte_size = excluded.byte_size,
+                    mtime_sec = excluded.mtime_sec,
+                    mtime_nanos = excluded.mtime_nanos
+                ",
+            )
+            .map_err(sqlite_err)?;
+        for (path, entry) in upserted {
+            let byte_size_i64 = i64::try_from(entry.stat.byte_size).unwrap_or(i64::MAX);
+            upsert_stmt
+                .execute(params![
+                    path,
+                    entry.entry_kind.as_db_str(),
+                    byte_size_i64,
+                    entry.stat.mtime_sec,
+                    entry.stat.mtime_nanos
+                ])
+                .map_err(sqlite_err)?;
+        }
+    }
+
+    Ok(())
+}
