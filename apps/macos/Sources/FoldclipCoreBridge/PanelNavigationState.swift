@@ -55,6 +55,10 @@ public enum PanelRow: Hashable, Identifiable {
         }
     }
 
+    public var isPinnedClip: Bool {
+        clip?.zone == .pinned
+    }
+
     public var isGroupHeader: Bool {
         switch self {
         case .foldGroup, .snippetGroup: return true
@@ -84,6 +88,17 @@ public enum PanelRow: Hashable, Identifiable {
         guard (1...10).contains(slot) else { return nil }
         let key = slotLabel(slot)
         return plainNumberKeysEnabled ? key : "⌘\(key)"
+    }
+}
+
+/// Formatted trailing shortcut metadata for a panel row.
+public struct PanelRowShortcut: Equatable, Hashable, Sendable {
+    public let label: String
+    public let isPlainDigit: Bool
+
+    public init(label: String, isPlainDigit: Bool) {
+        self.label = label
+        self.isPlainDigit = isPlainDigit
     }
 }
 
@@ -218,8 +233,8 @@ public final class PanelNavigationState {
         return overview?.visibleHistory ?? []
     }
 
-    /// Shortcut text shown on the trailing edge of `row` when it is an active digit target.
-    public func shortcutLabel(for row: PanelRow) -> String? {
+    /// Shortcut metadata shown on the trailing edge of `row` when it is an active digit target.
+    public func shortcut(for row: PanelRow) -> PanelRowShortcut? {
         guard !isSearching, mode == .history, let slot = row.slot else { return nil }
         switch row {
         case .recent:
@@ -229,7 +244,15 @@ public final class PanelNavigationState {
         default:
             return nil
         }
-        return PanelRow.shortcutLabel(for: slot, plainNumberKeysEnabled: plainNumberKeySelectionEnabled)
+        guard let label = PanelRow.shortcutLabel(for: slot, plainNumberKeysEnabled: plainNumberKeySelectionEnabled) else {
+            return nil
+        }
+        return PanelRowShortcut(label: label, isPlainDigit: plainNumberKeySelectionEnabled)
+    }
+
+    /// Shortcut text shown on the trailing edge of `row` when it is an active digit target.
+    public func shortcutLabel(for row: PanelRow) -> String? {
+        shortcut(for: row)?.label
     }
 
     // MARK: - Lifecycle

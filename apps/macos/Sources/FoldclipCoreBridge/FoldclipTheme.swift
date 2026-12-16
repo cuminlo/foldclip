@@ -10,6 +10,7 @@ public enum FoldclipTheme {
         public static let control: CGFloat = 8
         public static let row: CGFloat = 6
         public static let keycap: CGFloat = 5
+        public static let thumbnail: CGFloat = 3
 
         public static func inner(outer: CGFloat, padding: CGFloat) -> CGFloat {
             max(0, outer - padding)
@@ -17,7 +18,9 @@ public enum FoldclipTheme {
     }
 
     public enum Spacing {
+        public static let xxs: CGFloat = 2
         public static let xs: CGFloat = 4
+        public static let compact: CGFloat = 6
         public static let sm: CGFloat = 8
         public static let md: CGFloat = 12
         public static let lg: CGFloat = 16

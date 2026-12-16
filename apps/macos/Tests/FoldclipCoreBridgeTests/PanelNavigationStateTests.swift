@@ -598,6 +598,12 @@ struct PanelNavigationStateTests {
         #expect(!PanelRow.searchClip(clip).isGroupChild)
         #expect(!PanelRow.searchSnippet(snippet).isGroupChild)
         #expect(!PanelRow.snippetGroup(sGroup).isGroupChild)
+
+        let pinnedClip = TestFixtures.clip(2, zone: .pinned)
+        #expect(PanelRow.pinned(pinnedClip).isPinnedClip)
+        #expect(PanelRow.searchClip(pinnedClip).isPinnedClip)
+        #expect(!PanelRow.recent(clip, slot: 1).isPinnedClip)
+        #expect(!PanelRow.searchClip(clip).isPinnedClip)
     }
 
     @MainActor
@@ -630,13 +636,13 @@ struct PanelNavigationStateTests {
 
         // Collapsed history: recent 1..10 get ⌘1..⌘0; pinned, slot 11, and foldGroup get nil.
         #expect(state.shortcutLabel(for: state.rows[0]) == nil)
-        #expect(state.shortcutLabel(for: state.rows[1]) == "⌘1")
+        #expect(state.shortcut(for: state.rows[1]) == PanelRowShortcut(label: "⌘1", isPlainDigit: false))
         #expect(state.shortcutLabel(for: state.rows[10]) == "⌘0")
         #expect(state.shortcutLabel(for: state.rows[11]) == nil)
         #expect(state.shortcutLabel(for: state.rows[12]) == nil)
 
         state.plainNumberKeySelectionEnabled = true
-        #expect(state.shortcutLabel(for: state.rows[1]) == "1")
+        #expect(state.shortcut(for: state.rows[1]) == PanelRowShortcut(label: "1", isPlainDigit: true))
         #expect(state.shortcutLabel(for: state.rows[10]) == "0")
 
         // Expanded Fold Group: foldedClip gets 1..0; recent rows lose digit labels.
