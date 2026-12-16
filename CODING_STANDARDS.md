@@ -48,3 +48,8 @@ Foldclip 的审查期标准。工具链（`cargo fmt`、`cargo clippy -- -D warn
 - **按职责拆分实现文件**：当单个实现文件（不含 `#[cfg(test)]` 测试代码）聚合了多项正交职责（例如 SQLite 表结构初始化、磁盘 stat 快照、事务性对账与搜索查询）、变得难以浏览或审查，或复杂到职责已不再清晰时，应将其拆分为目录模块（`<module>/mod.rs` 加各单一职责的私有子模块文件）。没有固定的行数目标：应依据内聚性、清晰度与复杂度评判每个实现文件，而非依据目录总规模。
 - **保持公共 API 与可见性边界**：拆分模块时，所有 `pub mod` 路径、`pub` 签名与 crate 根的 `pub use` 重导出保持不变。将内部子模块声明为私有 `mod`（由 `mod.rs` 重导出公共项，并通过 `pub(super)` / `pub(crate)` 共享内部辅助函数），绝不为了让测试访问而把私有项或 `pub(crate)` 项放宽为 `pub`。
 - **分离单元测试与集成测试**：保持 `#[cfg(test)] mod tests` 简洁，聚焦私有或 `pub(crate)` 实现细节。端到端公共 API 测试、跨模块工作流与共享二进制夹具放到 `tests/`（仅当某项被多个集成测试二进制共用时才提供共享辅助代码，以保持 `dead_code` lint 干净）。
+
+### macOS UI 一致性（SwiftUI / AppKit）
+
+- **视觉 token 复用**：圆角、间距、自适应描边与键帽样式优先复用 [`FoldclipTheme`](apps/macos/Sources/FoldclipCoreBridge/FoldclipTheme.swift) 定义的 token 与修饰符（如 `Radius.inner(outer:padding:)`、`adaptiveSurfaceOutline`、`adaptiveImageOutline`、`KeycapBadge`），避免在视图中散落硬编码圆角或重复的样式定义。
+- **单层系统材质与图层去重**：浮层窗口保持单层 `.ultraThinMaterial` 或 `NSVisualEffectView`；跨控制器复用的 `NSHostingView` / `CALayer` 圆角与描边配置应抽为共享辅助函数，而非多处复制。

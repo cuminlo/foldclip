@@ -401,6 +401,46 @@ struct ArchitectureGuardTests {
         }
     }
 
+    @Test("PanelRowView never uses row-level shadow, blur, or animations")
+    func panelRowViewNeverUsesExpensiveModifiers() throws {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let floatingPanelView = testsDirectory
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/FoldclipCoreBridge/FloatingPanelView.swift")
+        let source = try String(contentsOf: floatingPanelView, encoding: .utf8)
+        let lines = source.components(separatedBy: "\n")
+        let startIndex = try #require(lines.firstIndex { $0.contains("struct PanelRowView") })
+
+        var braceDepth = 0
+        var opened = false
+        var rowLines: [String] = []
+        for line in lines[startIndex...] {
+            rowLines.append(line)
+            for char in line {
+                if char == "{" {
+                    braceDepth += 1
+                    opened = true
+                } else if char == "}" {
+                    braceDepth -= 1
+                }
+            }
+            if opened && braceDepth == 0 {
+                break
+            }
+        }
+        #expect(opened && braceDepth == 0)
+
+        let forbiddenPatterns = [".shadow(", ".blur(", ".animation(", "withAnimation"]
+        for line in rowLines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.hasPrefix("//") else { continue }
+            for pattern in forbiddenPatterns where trimmed.contains(pattern) {
+                Issue.record("FloatingPanelView.swift PanelRowView uses forbidden row-level modifier `\(pattern)` — \(trimmed)")
+            }
+        }
+    }
+
     /// Name of the type member declared on `line` (indentation ≤ 4 spaces), if any.
     private func declarationName(in line: String) -> String? {
         let indent = line.prefix { $0 == " " }.count
