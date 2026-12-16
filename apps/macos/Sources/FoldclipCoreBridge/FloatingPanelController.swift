@@ -553,7 +553,16 @@ public final class FloatingPanelController {
         isSearchFocused = focused
     }
 
+    static func hasMarkedText(in responder: NSResponder?) -> Bool {
+        guard let client = responder as? any NSTextInputClient else { return false }
+        return client.hasMarkedText()
+    }
+
     private func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
+        let hasMarkedText = Self.hasMarkedText(in: panel?.firstResponder)
+        if hasMarkedText {
+            return event
+        }
         // The "Save as Snippet" form owns Return and text editing; Esc is routed here.
         if state.pendingSnippetSave != nil {
             if PanelKeyTranslator.key(for: event, context: .typing) == .escape {
@@ -565,7 +574,8 @@ public final class FloatingPanelController {
         let context = PanelKeyContext(
             searchFocused: isSearchFocused,
             searchTextEmpty: !state.isSearching,
-            plainNumberKeysEnabled: state.plainNumberKeySelectionEnabled
+            plainNumberKeysEnabled: state.plainNumberKeySelectionEnabled,
+            hasMarkedText: hasMarkedText
         )
         guard let key = PanelKeyTranslator.key(for: event, context: context) else { return event }
         perform(state.handle(key))

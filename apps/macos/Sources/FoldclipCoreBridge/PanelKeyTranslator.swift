@@ -10,11 +10,19 @@ public struct PanelKeyContext: Equatable, Sendable {
     public var searchTextEmpty: Bool
     /// `LocalPreferences.plainNumberKeySelectionEnabled`.
     public var plainNumberKeysEnabled: Bool
+    /// Active IME composition (marked text) owns the keyboard until committed or cancelled.
+    public var hasMarkedText: Bool
 
-    public init(searchFocused: Bool, searchTextEmpty: Bool, plainNumberKeysEnabled: Bool) {
+    public init(
+        searchFocused: Bool,
+        searchTextEmpty: Bool,
+        plainNumberKeysEnabled: Bool,
+        hasMarkedText: Bool = false
+    ) {
         self.searchFocused = searchFocused
         self.searchTextEmpty = searchTextEmpty
         self.plainNumberKeysEnabled = plainNumberKeysEnabled
+        self.hasMarkedText = hasMarkedText
     }
 
     public static let typing = PanelKeyContext(searchFocused: true, searchTextEmpty: false, plainNumberKeysEnabled: false)
@@ -35,6 +43,7 @@ public enum PanelKeyTranslator {
     }
 
     public static func key(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags, context: PanelKeyContext) -> PanelKey? {
+        guard !context.hasMarkedText else { return nil }
         let modifiers = modifierFlags.intersection(.deviceIndependentFlagsMask)
             .intersection([.command, .option, .control, .shift])
         let code = Int(keyCode)

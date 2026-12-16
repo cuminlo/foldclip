@@ -2,7 +2,7 @@ import AppKit
 import Carbon
 import Foundation
 import Testing
-import FoldclipCoreBridge
+@testable import FoldclipCoreBridge
 
 @Suite("PanelKeyTranslator")
 struct PanelKeyTranslatorTests {
@@ -82,6 +82,81 @@ struct PanelKeyTranslatorTests {
         #expect(key(kVK_ANSI_P, [.control, .shift], context: context) == nil)
         #expect(key(kVK_ANSI_V, .option, context: context) == nil)
         #expect(key(kVK_F5, context: context) == nil)
+    }
+
+    @Test("IME marked text passes every key through to the input method")
+    func imeMarkedTextPassesAllKeysThrough() {
+        let contexts = [
+            Context(searchFocused: true, searchTextEmpty: true, plainNumberKeysEnabled: false, hasMarkedText: true),
+            Context(searchFocused: true, searchTextEmpty: false, plainNumberKeysEnabled: false, hasMarkedText: true),
+            Context(searchFocused: true, searchTextEmpty: true, plainNumberKeysEnabled: true, hasMarkedText: true),
+            Context(searchFocused: false, searchTextEmpty: true, plainNumberKeysEnabled: true, hasMarkedText: true),
+        ]
+        let digitKeyCodes = [
+            kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4,
+            kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9,
+        ]
+        let navigationKeyCodes = [
+            kVK_Space,
+            kVK_UpArrow, kVK_DownArrow, kVK_LeftArrow, kVK_RightArrow,
+            kVK_Return, kVK_ANSI_KeypadEnter, kVK_Tab, kVK_Escape,
+        ]
+        let modifiedShortcuts: [(Int, NSEvent.ModifierFlags)] = [
+            (kVK_ANSI_1, .command),
+            (kVK_ANSI_0, .command),
+            (kVK_ANSI_P, .command),
+            (kVK_ANSI_S, .command),
+            (kVK_Delete, .command),
+            (kVK_Return, .option),
+            (kVK_Delete, .option),
+            (kVK_ANSI_P, .control),
+            (kVK_ANSI_N, .control),
+            (kVK_Tab, .shift),
+            (kVK_DownArrow, .shift),
+        ]
+
+        for context in contexts {
+            for code in digitKeyCodes + navigationKeyCodes {
+                #expect(key(code, context: context) == nil)
+            }
+            for (code, flags) in modifiedShortcuts {
+                #expect(key(code, flags, context: context) == nil)
+            }
+        }
+    }
+
+    @Test("Explicit hasMarkedText false preserves Space preview and typing behavior")
+    func nonMarkedTextPreservesBehavior() {
+        let focusedEmpty = Context(searchFocused: true, searchTextEmpty: true, plainNumberKeysEnabled: false, hasMarkedText: false)
+        let focusedTyping = Context(searchFocused: true, searchTextEmpty: false, plainNumberKeysEnabled: true, hasMarkedText: false)
+        let browsingWithDigits = Context(searchFocused: false, searchTextEmpty: true, plainNumberKeysEnabled: true, hasMarkedText: false)
+
+        #expect(key(kVK_Space, context: focusedEmpty) == .space)
+        #expect(key(kVK_Space, context: focusedTyping) == nil)
+        #expect(key(kVK_UpArrow, context: focusedEmpty) == .up)
+        #expect(key(kVK_Escape, context: focusedTyping) == .escape)
+        #expect(key(kVK_ANSI_1, context: browsingWithDigits) == .digit(1))
+        #expect(key(kVK_ANSI_S, .command, context: focusedEmpty) == .commandS)
+    }
+
+    @MainActor
+    @Test("First responder marked text detection inspects NSTextInputClient state")
+    func firstResponderMarkedTextDetection() {
+        #expect(FloatingPanelController.hasMarkedText(in: nil) == false)
+        #expect(FloatingPanelController.hasMarkedText(in: NSResponder()) == false)
+
+        let textView = NSTextView()
+        #expect(FloatingPanelController.hasMarkedText(in: textView) == false)
+
+        textView.setMarkedText(
+            "ni",
+            selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        #expect(FloatingPanelController.hasMarkedText(in: textView) == true)
+
+        textView.unmarkText()
+        #expect(FloatingPanelController.hasMarkedText(in: textView) == false)
     }
 }
 
