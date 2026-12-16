@@ -149,7 +149,7 @@ public final class FoldclipStore {
     /// the engine is closed.
     public var syncFolderPath: String? {
         guard let engine else { return nil }
-        return (try? engine.syncFolderPath()).map(Self.displayPath)
+        return Self.displayPath(engine.syncFolderPath())
     }
 
     /// The core reports roots with a trailing separator; preferences and UI never carry one.

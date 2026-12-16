@@ -26,7 +26,7 @@ gh workflow run ci.yml --ref <branch>
 - 本地开发无需编译 Rust，先拉取预编译产物，即可直接执行 SwiftPM 测试与 `.app` 打包：
   ```bash
   scripts/fetch-macos-ffi.sh          # 默认拉取当前分支（或回退 main）最新成功 CI 的 macos-ffi-arm64
-  swift test --package-path apps/macos # 一并编译 FoldclipCoreBridge / FoldclipApp 并运行全部测试
+  swift test --package-path apps/macos -Xswiftc -warnings-as-errors # 一并编译 FoldclipCoreBridge / FoldclipApp 并运行全部测试
   scripts/bundle-macos-app.sh         # 输出到 apps/macos/dist/Foldclip.app（已 gitignore）
   ```
 - **Swift 6.4 CLT 注意事项**：直接运行 `swift test --package-path apps/macos`（不要串联 `swift build && swift test`）；若刚执行过 `swift build` 后首次 `swift test` 报 `TestingMacros` 插件未找到，单独重跑一次 `swift test --package-path apps/macos` 即可。

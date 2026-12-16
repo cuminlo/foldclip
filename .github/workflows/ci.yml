@@ -172,9 +172,9 @@ jobs:
 
       - name: Build and test macOS SwiftPM package
         run: |
-          swift build --package-path apps/macos -c debug
-          swift test --package-path apps/macos
-          swift build --package-path apps/macos -c release
+          swift build --package-path apps/macos -c debug -Xswiftc -warnings-as-errors
+          swift test --package-path apps/macos -Xswiftc -warnings-as-errors
+          swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
 
       - name: Bundle and verify Foldclip.app
         run: |

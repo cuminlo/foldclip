@@ -115,8 +115,8 @@ if [ -z "$binary_path" ]; then
     exit 1
   fi
 
-  swift build --package-path "$repo_root/apps/macos" -c "$configuration"
-  bin_dir=$(swift build --package-path "$repo_root/apps/macos" -c "$configuration" --show-bin-path)
+  swift build --package-path "$repo_root/apps/macos" -c "$configuration" -Xswiftc -warnings-as-errors
+  bin_dir=$(swift build --package-path "$repo_root/apps/macos" -c "$configuration" -Xswiftc -warnings-as-errors --show-bin-path)
   binary_path="$bin_dir/FoldclipApp"
 fi
 
