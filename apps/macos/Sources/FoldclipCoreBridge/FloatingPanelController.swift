@@ -353,6 +353,8 @@ public final class FloatingPanelController {
         public var screens: any PanelScreenProviding = NSScreenProvider()
         public var mouseLocation: any MouseLocationProviding = EventMouseLocationProvider()
         public var textCursor: (any TextCursorLocating)? = AccessibilityTextCursorLocator()
+        public var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        public var doubleClickInterval: () -> TimeInterval = { NSEvent.doubleClickInterval }
 
         public init(
             store: FoldclipStore,
@@ -381,6 +383,11 @@ public final class FloatingPanelController {
     public let draft = PanelViewDraft()
     public private(set) var isShown = false
 
+    private struct RowClickRecord {
+        let rowID: String
+        let timestamp: TimeInterval
+    }
+
     private let toast: ToastController
     private let preview: PreviewPopoverController
     private var panel: FloatingPanel?
@@ -390,6 +397,7 @@ public final class FloatingPanelController {
     private var hoveredRowIndex: Int?
     private var hoverExpandTask: Task<Void, Never>?
     private var previewIsHoverDriven = false
+    private var lastRowClick: RowClickRecord?
 
     public init(
         state: PanelNavigationState,
@@ -411,6 +419,7 @@ public final class FloatingPanelController {
     /// Shows the panel (or switches its mode when already visible) and focuses the search field.
     public func show(mode: PanelMode = .history) {
         let panel = ensurePanel()
+        lastRowClick = nil
         dependencies.focusRestorer.rememberFrontmostApplication(dependencies.frontmostApplication.frontmostApplication)
         syncStore()
         if isShown {
@@ -447,6 +456,7 @@ public final class FloatingPanelController {
         preview.dismiss()
         hoverExpandTask?.cancel()
         hoveredRowIndex = nil
+        lastRowClick = nil
         dependencies.store.notePanelHidden()
         if restoreFocus {
             _ = dependencies.focusRestorer.restoreFrontmostApplication()
@@ -578,6 +588,7 @@ public final class FloatingPanelController {
             hasMarkedText: hasMarkedText
         )
         guard let key = PanelKeyTranslator.key(for: event, context: context) else { return event }
+        lastRowClick = nil
         perform(state.handle(key))
         return nil
     }
@@ -771,15 +782,35 @@ public final class FloatingPanelController {
 
     // MARK: - Mouse
 
-    /// Single click selects (group headers toggle their accordion); double click pastes.
-    func click(index: Int, paste: Bool) {
-        guard state.rows.indices.contains(index) else { return }
-        if paste, let selection = state.selection(for: state.rows[index]) {
-            perform([.paste(selection, clipboardOnly: false)])
-        } else if state.rows[index].isGroupHeader {
+    /// Single click selects immediately (group headers toggle their accordion); a second click
+    /// on the same selected item within `NSEvent.doubleClickInterval` pastes.
+    func click(index: Int) {
+        hoverExpandTask?.cancel()
+        guard state.rows.indices.contains(index) else {
+            lastRowClick = nil
+            return
+        }
+        let row = state.rows[index]
+        if row.isGroupHeader {
+            lastRowClick = nil
             clickGroupHeader(index)
+            return
+        }
+
+        let wasSelected = state.selectedRow?.id == row.id
+        let now = dependencies.now()
+        let interval = dependencies.doubleClickInterval()
+        let isDoubleClick = wasSelected && lastRowClick.map {
+            $0.rowID == row.id && now >= $0.timestamp && now - $0.timestamp <= interval
+        } ?? false
+
+        state.select(index: index)
+
+        if isDoubleClick, let selection = state.selection(for: row) {
+            lastRowClick = nil
+            perform([.paste(selection, clipboardOnly: false)])
         } else {
-            state.select(index: index)
+            lastRowClick = RowClickRecord(rowID: row.id, timestamp: now)
         }
     }
 
@@ -788,10 +819,14 @@ public final class FloatingPanelController {
         switch state.rows[index] {
         case .foldGroup(let group):
             state.toggleFoldGroup(group.index)
-            state.select(index: index)
+            if let headerIndex = state.foldHeaderIndex(group.index) {
+                state.select(index: headerIndex)
+            }
         case .snippetGroup(let group):
             state.toggleSnippetGroup(group.id)
-            state.select(index: index)
+            if let headerIndex = state.snippetHeaderIndex(group.id) {
+                state.select(index: headerIndex)
+            }
         default:
             break
         }

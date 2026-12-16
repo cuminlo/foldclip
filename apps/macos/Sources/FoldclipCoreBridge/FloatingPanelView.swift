@@ -206,11 +206,8 @@ struct FloatingPanelView: View {
             groupName: row.snippet.map(state.groupName(for:)),
             thumbnail: row.clip.flatMap(store.thumbnail(for:))
         )
-        .onTapGesture(count: 2) {
-            controller.click(index: index, paste: true)
-        }
         .onTapGesture {
-            controller.click(index: index, paste: false)
+            controller.click(index: index)
         }
         .onHover { hovering in
             controller.hover(index: index, isHovering: hovering)
