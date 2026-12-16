@@ -842,4 +842,35 @@ struct PanelNavigationStateTests {
         #expect(PanelRowPresentation.trailingTag(for: .foldGroup(TestFixtures.foldGroup(0, startRank: 10)), groupName: nil) == nil)
         #expect(PanelRowPresentation.trailingTag(for: .snippetGroup(sGroup), groupName: nil) == nil)
     }
+
+    @MainActor
+    @Test("Hover selection updates index without bumping scroll request tokens while keyboard navigation bumps them")
+    func scrollRequestTokenDecoupling() {
+        let (state, source) = makeState()
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14)]
+        let initialMainScrollID = state.selectionScrollRequestID
+
+        // Pointer hover selection updates selectedIndex without scrolling.
+        state.select(index: 3, focusMainList: true)
+        #expect(state.selectedIndex == 3)
+        #expect(state.focusTarget == .mainList)
+        #expect(state.selectionScrollRequestID == initialMainScrollID)
+
+        // Keyboard navigation bumps selectionScrollRequestID.
+        state.handle(.down)
+        #expect(state.selectedIndex == 4)
+        #expect(state.selectionScrollRequestID == initialMainScrollID + 1)
+
+        // Flyout open bumps flyoutScrollRequestID; flyout hover selection does not.
+        state.openFoldGroup(1, focusFlyout: false)
+        let flyoutScrollID = state.flyoutScrollRequestID
+        state.selectFlyout(index: 1, focusFlyout: true)
+        #expect(state.flyoutSelectedIndex == 1)
+        #expect(state.flyoutScrollRequestID == flyoutScrollID)
+
+        // Flyout keyboard navigation bumps flyoutScrollRequestID.
+        state.handle(.up)
+        #expect(state.flyoutSelectedIndex == 0)
+        #expect(state.flyoutScrollRequestID == flyoutScrollID + 1)
+    }
 }

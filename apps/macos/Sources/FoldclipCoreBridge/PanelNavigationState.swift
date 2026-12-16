@@ -200,8 +200,10 @@ public final class PanelNavigationState {
     public var snippetSaveGroupID: String?
     /// Incremented to ask the view to focus the search field.
     public var focusRequestID = 0
-    /// Option is held: hovering a row opens its preview.
-    public var isOptionKeyDown = false
+    /// Incremented only when selection moves via keyboard/programmatic navigation (never hover).
+    public private(set) var selectionScrollRequestID = 0
+    /// Incremented only when flyout selection moves via keyboard/programmatic navigation (never hover).
+    public private(set) var flyoutScrollRequestID = 0
     public private(set) var lastError: String?
 
     public init(dataSource: DataSource = .unavailable) {
@@ -319,6 +321,7 @@ public final class PanelNavigationState {
         lastError = nil
         requestFocus()
         rebuildRows()
+        selectionScrollRequestID &+= 1
     }
 
     public func requestFocus() {
@@ -383,6 +386,7 @@ public final class PanelNavigationState {
         }
         runSearch()
         rebuildRows()
+        selectionScrollRequestID &+= 1
     }
 
     private func runSearch() {
@@ -412,6 +416,7 @@ public final class PanelNavigationState {
         runSearch()
         selectedIndex = 0
         rebuildRows()
+        selectionScrollRequestID &+= 1
     }
 
     public func toggleMode() {
@@ -478,6 +483,7 @@ public final class PanelNavigationState {
         if focusFlyout && !flyoutRows.isEmpty {
             focusTarget = .flyout
             flyoutSelectedIndex = 0
+            flyoutScrollRequestID &+= 1
         }
     }
 
@@ -489,6 +495,7 @@ public final class PanelNavigationState {
         activeFlyoutGroup = group
         flyoutRows = newRows
         flyoutSelectedIndex = 0
+        flyoutScrollRequestID &+= 1
         focusTarget = focusFlyout ? .flyout : .mainList
     }
 
@@ -503,6 +510,7 @@ public final class PanelNavigationState {
         focusTarget = .mainList
         if selectingHeader, let index = rows.firstIndex(where: { $0.id == active.headerRowID }) {
             selectedIndex = index
+            selectionScrollRequestID &+= 1
         }
     }
 
@@ -523,26 +531,43 @@ public final class PanelNavigationState {
 
     // MARK: - Selection
 
-    public func select(index: Int) {
-        guard rows.indices.contains(index), index != selectedIndex else { return }
-        selectedIndex = index
+    public func select(index: Int, scrollToSelection: Bool = false, focusMainList: Bool = false) {
+        guard rows.indices.contains(index) else { return }
+        if focusMainList {
+            focusTarget = .mainList
+        }
+        if index != selectedIndex {
+            selectedIndex = index
+        }
+        if scrollToSelection {
+            selectionScrollRequestID &+= 1
+        }
     }
 
     public func moveSelection(_ delta: Int) {
-        selectedIndex = min(max(selectedIndex + delta, 0), max(rows.count - 1, 0))
+        guard !rows.isEmpty else {
+            selectedIndex = 0
+            return
+        }
+        selectedIndex = min(max(selectedIndex + delta, 0), rows.count - 1)
+        selectionScrollRequestID &+= 1
     }
 
-    public func selectFlyout(index: Int, focusFlyout: Bool = false) {
+    public func selectFlyout(index: Int, focusFlyout: Bool = false, scrollToSelection: Bool = false) {
         guard flyoutRows.indices.contains(index) else { return }
         flyoutSelectedIndex = index
         if focusFlyout {
             focusTarget = .flyout
+        }
+        if scrollToSelection {
+            flyoutScrollRequestID &+= 1
         }
     }
 
     public func moveFlyoutSelection(_ delta: Int) {
         guard !flyoutRows.isEmpty else { return }
         flyoutSelectedIndex = min(max(flyoutSelectedIndex + delta, 0), flyoutRows.count - 1)
+        flyoutScrollRequestID &+= 1
     }
 
     // MARK: - Rows
@@ -700,9 +725,11 @@ public final class PanelNavigationState {
         if expandedFoldGroupIndex != nil {
             if let index = flyoutRows.firstIndex(where: { $0.clip?.relativePath == clip.relativePath }) {
                 flyoutSelectedIndex = index
+                flyoutScrollRequestID &+= 1
             }
         } else if let index = rows.firstIndex(where: { $0.id == PanelRow.recent(clip, slot: 1).id }) {
             selectedIndex = index
+            selectionScrollRequestID &+= 1
         }
         return [.paste(.clip(relativePath: clip.relativePath), clipboardOnly: false)]
     }

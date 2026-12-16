@@ -290,6 +290,7 @@ public final class PreviewPopoverController {
     public private(set) var image: NSImage?
     public private(set) var failureText: String?
     public private(set) var isShown = false
+    var onHoverChange: ((Bool) -> Void)?
 
     private var panel: NonKeyPanel?
     private var shownKey: String?
@@ -429,6 +430,9 @@ struct PreviewPopoverView: View {
             }
         }
         .floatingPanelSurface()
+        .onHover { hovering in
+            controller.onHoverChange?(hovering)
+        }
     }
 }
 
@@ -448,8 +452,6 @@ public final class FloatingPanelController {
         public var screens: any PanelScreenProviding = NSScreenProvider()
         public var mouseLocation: any MouseLocationProviding = EventMouseLocationProvider()
         public var textCursor: (any TextCursorLocating)? = AccessibilityTextCursorLocator()
-        public var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-        public var doubleClickInterval: () -> TimeInterval = { NSEvent.doubleClickInterval }
         public var scheduleDelay: DelayScheduler = FloatingPanelController.liveDelayScheduler
 
         public init(
@@ -472,6 +474,12 @@ public final class FloatingPanelController {
     static let hoverFlyoutOpenDelay = Duration.milliseconds(180)
     /// Grace window while the pointer moves diagonally from a group header into the flyout.
     static let flyoutCloseGraceDelay = Duration.milliseconds(240)
+    /// Hover delay before a clip/snippet row opens the side preview.
+    static let hoverPreviewOpenDelay = Duration.milliseconds(200)
+    /// Debounce delay when switching hovered rows while a hover preview is already open.
+    static let hoverPreviewSwitchDelay = Duration.milliseconds(80)
+    /// Grace window while moving from a row into the preview popover (or out before auto-closing).
+    static let previewCloseGraceDelay = Duration.milliseconds(240)
     private static let fallbackHeaderTopOffset: CGFloat = 40
     private static let animationDuration = 0.12
     private static let appearShift: CGFloat = 10
@@ -495,9 +503,21 @@ public final class FloatingPanelController {
     public let draft = PanelViewDraft()
     public private(set) var isShown = false
 
-    private struct RowClickRecord {
-        let rowID: String
-        let timestamp: TimeInterval
+    private enum PreviewSource {
+        case hover
+        case explicit
+    }
+
+    private enum HoverPreviewTarget: Equatable {
+        case mainList(index: Int, rowID: String)
+        case flyout(index: Int, rowID: String)
+
+        var owner: PanelFocusTarget {
+            switch self {
+            case .mainList: return .mainList
+            case .flyout: return .flyout
+            }
+        }
     }
 
     private let toast: ToastController
@@ -505,7 +525,6 @@ public final class FloatingPanelController {
     private let flyout: GroupFlyoutController
     private var panel: FloatingPanel?
     nonisolated(unsafe) private var keyMonitor: Any?
-    nonisolated(unsafe) private var flagsMonitor: Any?
     nonisolated(unsafe) private var scrollWheelMonitor: Any?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
@@ -513,11 +532,16 @@ public final class FloatingPanelController {
     private var hoveredRowIndex: Int?
     private var hoveredFlyoutIndex: Int?
     private var isPointerInFlyout = false
+    private var isPointerInPreview = false
     private var flyoutTriggeredByPointer = false
     private var cancelFlyoutOpen: CancelHandle?
     private var cancelFlyoutClose: CancelHandle?
-    private var previewIsHoverDriven = false
-    private var lastRowClick: RowClickRecord?
+    private var previewSource: PreviewSource?
+    private var previewOwner: PanelFocusTarget?
+    private var cancelPreviewOpen: CancelHandle?
+    private var cancelPreviewClose: CancelHandle?
+    private var pointerLocationAtShow: CGPoint?
+    private var hasPointerMovedSinceShow = false
     private var interactiveHeaderRects: [String: CGRect] = [:]
     private var groupHeaderRects: [String: CGRect] = [:]
     private var lastSyncedFlyoutGroup: ActiveFlyoutGroup?
@@ -533,6 +557,9 @@ public final class FloatingPanelController {
         self.toast = toast ?? ToastController()
         self.preview = preview ?? PreviewPopoverController()
         self.flyout = GroupFlyoutController()
+        self.preview.onHoverChange = { [weak self] inside in
+            self?.setPointerInsidePreview(inside)
+        }
         state.plainNumberKeySelectionEnabled = dependencies.preferences.preferences.plainNumberKeySelectionEnabled
         observeStore()
         observePreferences()
@@ -549,9 +576,6 @@ public final class FloatingPanelController {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
         }
-        if let flagsMonitor {
-            NSEvent.removeMonitor(flagsMonitor)
-        }
         if let scrollWheelMonitor {
             NSEvent.removeMonitor(scrollWheelMonitor)
         }
@@ -567,6 +591,14 @@ public final class FloatingPanelController {
 
     var isPreviewShown: Bool {
         preview.isShown
+    }
+
+    var previewText: String? {
+        preview.text
+    }
+
+    var previewImage: NSImage? {
+        preview.image
     }
 
     var isFlyoutShown: Bool {
@@ -586,11 +618,12 @@ public final class FloatingPanelController {
     /// Shows the panel (or switches its mode when already visible) and focuses the search field.
     public func show(mode: PanelMode = .history) {
         let panel = ensurePanel()
-        lastRowClick = nil
+        pointerLocationAtShow = dependencies.mouseLocation.mouseLocation
+        hasPointerMovedSinceShow = false
         dependencies.focusRestorer.rememberFrontmostApplication(dependencies.frontmostApplication.frontmostApplication)
         syncStore()
         if isShown {
-            state.switchMode(mode)
+            switchMode(mode)
         } else {
             state.prepareForDisplay(mode: mode)
         }
@@ -629,14 +662,17 @@ public final class FloatingPanelController {
         isShown = false
         panel.cancelPendingDrag()
         cancelFlyoutTimers()
+        cancelPreviewTimers()
         hoveredRowIndex = nil
         hoveredFlyoutIndex = nil
         isPointerInFlyout = false
+        isPointerInPreview = false
         flyoutTriggeredByPointer = false
+        pointerLocationAtShow = nil
+        hasPointerMovedSinceShow = false
         lastSyncedFlyoutGroup = nil
         flyout.dismiss()
         dismissPreview()
-        lastRowClick = nil
         dependencies.store.notePanelHidden()
         if restoreFocus {
             _ = dependencies.focusRestorer.restoreFrontmostApplication()
@@ -747,11 +783,6 @@ public final class FloatingPanelController {
             guard let self, let panel = self.panel, event.window === panel else { return event }
             return self.handleKeyEvent(event)
         }
-        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            guard let self, let panel = self.panel, event.window === panel else { return event }
-            self.handleFlagsChanged(event)
-            return event
-        }
         scrollWheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, let panel = self.panel, event.window === panel else { return event }
             self.handleMainListScroll()
@@ -825,6 +856,9 @@ public final class FloatingPanelController {
     }
 
     func setSearchText(_ text: String) {
+        guard text != state.searchText else { return }
+        cancelPreviewTimers()
+        dismissHoverPreview()
         state.setSearchText(text)
         if state.isSearching {
             cancelFlyoutTimers()
@@ -833,12 +867,17 @@ public final class FloatingPanelController {
     }
 
     func switchMode(_ mode: PanelMode) {
+        guard mode != state.mode else { return }
+        cancelPreviewTimers()
+        dismissPreview()
         state.switchMode(mode)
         cancelFlyoutTimers()
         syncFlyoutWindow()
     }
 
     func handleMainListScroll() {
+        cancelPreviewTimers()
+        dismissHoverPreview()
         cancelFlyoutTimers()
         guard state.activeFlyoutGroup != nil || flyout.isShown else { return }
         state.closeFlyout(selectingHeader: false)
@@ -876,34 +915,37 @@ public final class FloatingPanelController {
             hasMarkedText: hasMarkedText
         )
         guard let key = PanelKeyTranslator.key(for: event, context: context) else { return event }
-        lastRowClick = nil
-        cancelFlyoutTimers()
-        flyoutTriggeredByPointer = false
-        perform(state.handle(key))
+        handleKey(key)
         return nil
     }
 
-    private func handleFlagsChanged(_ event: NSEvent) {
-        let optionDown = event.modifierFlags.contains(.option)
-        guard optionDown != state.isOptionKeyDown else { return }
-        state.isOptionKeyDown = optionDown
-        if optionDown {
-            if let flyoutIndex = hoveredFlyoutIndex,
-               state.flyoutRows.indices.contains(flyoutIndex),
-               state.flyoutRows[flyoutIndex].isPreviewable
-            {
-                previewIsHoverDriven = true
-                showPreview(for: state.flyoutRows[flyoutIndex])
-            } else if let index = hoveredRowIndex,
-                      state.rows.indices.contains(index),
-                      state.rows[index].isPreviewable
-            {
-                previewIsHoverDriven = true
-                showPreview(for: state.rows[index])
+    func handleKey(_ key: PanelKey) {
+        cancelFlyoutTimers()
+        flyoutTriggeredByPointer = false
+        let effects = state.handle(key)
+        switch key {
+        case .up, .down:
+            cancelPreviewTimers()
+            if previewSource == .hover {
+                dismissPreview()
+            } else if previewSource == .explicit {
+                syncExplicitPreviewToActiveRow()
             }
-        } else {
+        case .tab:
+            cancelPreviewTimers()
+            dismissPreview()
+        case .escape:
+            cancelPreviewTimers()
             dismissHoverPreview()
+        case .space:
+            cancelPreviewTimers()
+            if effects.isEmpty && previewSource == .explicit {
+                dismissPreview()
+            }
+        default:
+            break
         }
+        perform(effects)
     }
 
     // MARK: - Effects
@@ -918,8 +960,14 @@ public final class FloatingPanelController {
             case .delete(let selection):
                 delete(selection)
             case .preview(let selection):
-                previewIsHoverDriven = false
-                showPreview(for: selection)
+                cancelPreviewTimers()
+                if preview.isShown && previewSource == .explicit {
+                    dismissPreview()
+                } else {
+                    previewSource = .explicit
+                    previewOwner = state.focusTarget
+                    showPreview(for: selection)
+                }
             case .closePanel:
                 hide(restoreFocus: true)
             }
@@ -1020,7 +1068,7 @@ public final class FloatingPanelController {
             }
             dependencies.store.refresh()
             syncStore()
-            preview.dismiss()
+            dismissPreview()
             notify("已删除")
         } catch {
             notify(FoldclipStore.userFacingErrorMessage(for: error))
@@ -1094,18 +1142,15 @@ public final class FloatingPanelController {
 
     // MARK: - Mouse & Flyout
 
-    /// Single click selects main rows immediately (group headers open their side flyout
-    /// immediately); a second click on the same selected item within `NSEvent.doubleClickInterval`
-    /// pastes.
+    /// Single click on a main row pastes clips/snippets immediately, or opens a group header's
+    /// side flyout immediately.
     func click(index: Int) {
         cancelFlyoutTimers()
-        guard state.rows.indices.contains(index) else {
-            lastRowClick = nil
-            return
-        }
+        cancelPreviewTimers()
+        guard state.rows.indices.contains(index) else { return }
         let row = state.rows[index]
         if row.isGroupHeader {
-            lastRowClick = nil
+            dismissHoverPreview()
             flyoutTriggeredByPointer = true
             openGroupHeader(index, focusFlyout: false)
             return
@@ -1116,20 +1161,9 @@ public final class FloatingPanelController {
             syncFlyoutWindow()
         }
 
-        let wasSelected = state.selectedRow?.id == row.id
-        let now = dependencies.now()
-        let interval = dependencies.doubleClickInterval()
-        let isDoubleClick = wasSelected && lastRowClick.map {
-            $0.rowID == row.id && now >= $0.timestamp && now - $0.timestamp <= interval
-        } ?? false
-
-        state.select(index: index)
-
-        if isDoubleClick, let selection = state.selection(for: row) {
-            lastRowClick = nil
+        state.select(index: index, focusMainList: true)
+        if let selection = state.selection(for: row) {
             perform([.paste(selection, clipboardOnly: false)])
-        } else {
-            lastRowClick = RowClickRecord(rowID: row.id, timestamp: now)
         }
     }
 
@@ -1150,24 +1184,32 @@ public final class FloatingPanelController {
         }
     }
 
-    /// Hover on main list rows: group headers open the flyout after 180 ms; moving off a group
-    /// header or onto a non-group row closes a pointer-driven flyout after a short grace window.
+    /// Hover on main list rows: highlights immediately without auto-scrolling; group headers open
+    /// the flyout after 180 ms and clear hover preview; previewable rows auto-open preview after
+    /// 200 ms (or 80 ms when switching). Stationary pointer at `show()` is ignored until moved.
     func hover(index: Int, isHovering: Bool) {
         guard isHovering, state.rows.indices.contains(index) else {
             // SwiftUI can deliver `onHover(false)` for the previous row after `onHover(true)` for the next row.
             guard hoveredRowIndex == index else { return }
             cancelFlyoutTimers(expand: true, close: false)
             hoveredRowIndex = nil
-            dismissHoverPreview()
-            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isPointerInFlyout {
+            cancelPreviewTimers(open: true, close: false)
+            if preview.isShown && previewSource == .hover && !isPointerInPreview && !isHoveringPreviewableRow {
+                scheduleHoverPreviewCloseAfterGrace()
+            }
+            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isPointerInFlyout && !isPointerInPreview {
                 scheduleFlyoutCloseAfterGrace()
             }
             return
         }
+        guard consumePointerMovementIfNeeded() else { return }
         cancelFlyoutTimers(expand: true, close: false)
         hoveredRowIndex = index
+        state.select(index: index, focusMainList: true)
         let row = state.rows[index]
         if row.isGroupHeader {
+            cancelPreviewTimers()
+            dismissHoverPreview()
             cancelFlyoutTimers(expand: false, close: true)
             cancelFlyoutOpen = dependencies.scheduleDelay(Self.hoverFlyoutOpenDelay) { [weak self] in
                 guard let self, self.isShown else { return }
@@ -1175,12 +1217,11 @@ public final class FloatingPanelController {
                 self.openGroupHeader(index, focusFlyout: false)
             }
         } else {
-            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isPointerInFlyout {
+            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isPointerInFlyout && !isPointerInPreview {
                 scheduleFlyoutCloseAfterGrace()
             }
-            if row.isPreviewable, state.isOptionKeyDown {
-                previewIsHoverDriven = true
-                showPreview(for: row)
+            if row.isPreviewable {
+                scheduleHoverPreview(for: .mainList(index: index, rowID: row.id))
             }
         }
     }
@@ -1192,8 +1233,26 @@ public final class FloatingPanelController {
             cancelFlyoutTimers()
         } else {
             hoveredFlyoutIndex = nil
-            dismissHoverPreview()
-            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isHoveringActiveFlyoutHeader {
+            cancelPreviewTimers(open: true, close: false)
+            if preview.isShown && previewSource == .hover && !isPointerInPreview && !isHoveringPreviewableRow {
+                scheduleHoverPreviewCloseAfterGrace()
+            }
+            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isHoveringActiveFlyoutHeader && !isPointerInPreview {
+                scheduleFlyoutCloseAfterGrace()
+            }
+        }
+    }
+
+    func setPointerInsidePreview(_ inside: Bool) {
+        isPointerInPreview = inside
+        if inside {
+            cancelPreviewTimers(open: false, close: true)
+            cancelFlyoutTimers(expand: false, close: true)
+        } else {
+            if preview.isShown && previewSource == .hover && !isHoveringPreviewableRow {
+                scheduleHoverPreviewCloseAfterGrace()
+            }
+            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isPointerInFlyout && !isHoveringActiveFlyoutHeader {
                 scheduleFlyoutCloseAfterGrace()
             }
         }
@@ -1204,7 +1263,10 @@ public final class FloatingPanelController {
             // Ignore stale exit events after another flyout row already gained hover.
             guard hoveredFlyoutIndex == index else { return }
             hoveredFlyoutIndex = nil
-            dismissHoverPreview()
+            cancelPreviewTimers(open: true, close: false)
+            if preview.isShown && previewSource == .hover && !isPointerInPreview && !isHoveringPreviewableRow {
+                scheduleHoverPreviewCloseAfterGrace()
+            }
             return
         }
         isPointerInFlyout = true
@@ -1213,14 +1275,14 @@ public final class FloatingPanelController {
         hoveredFlyoutIndex = index
         state.selectFlyout(index: index, focusFlyout: true)
         let row = state.flyoutRows[index]
-        if row.isPreviewable, state.isOptionKeyDown {
-            previewIsHoverDriven = true
-            showPreview(for: row)
+        if row.isPreviewable {
+            scheduleHoverPreview(for: .flyout(index: index, rowID: row.id))
         }
     }
 
     func clickFlyout(index: Int) {
         cancelFlyoutTimers()
+        cancelPreviewTimers()
         guard state.flyoutRows.indices.contains(index) else { return }
         state.selectFlyout(index: index, focusFlyout: true)
         let row = state.flyoutRows[index]
@@ -1229,9 +1291,39 @@ public final class FloatingPanelController {
         }
     }
 
+    private func consumePointerMovementIfNeeded() -> Bool {
+        if hasPointerMovedSinceShow {
+            return true
+        }
+        guard let initial = pointerLocationAtShow else {
+            return true
+        }
+        if dependencies.mouseLocation.mouseLocation != initial {
+            hasPointerMovedSinceShow = true
+            return true
+        }
+        return false
+    }
+
     private var isHoveringActiveFlyoutHeader: Bool {
         guard let hovered = hoveredRowIndex, state.rows.indices.contains(hovered) else { return false }
         return state.rows[hovered].id == state.activeFlyoutGroup?.headerRowID
+    }
+
+    private var isHoveringPreviewableRow: Bool {
+        if let flyoutIndex = hoveredFlyoutIndex,
+           state.flyoutRows.indices.contains(flyoutIndex),
+           state.flyoutRows[flyoutIndex].isPreviewable
+        {
+            return true
+        }
+        if let rowIndex = hoveredRowIndex,
+           state.rows.indices.contains(rowIndex),
+           state.rows[rowIndex].isPreviewable
+        {
+            return true
+        }
+        return false
     }
 
     private func cancelFlyoutTimers(expand: Bool = true, close: Bool = true) {
@@ -1245,13 +1337,83 @@ public final class FloatingPanelController {
         }
     }
 
+    private func cancelPreviewTimers(open: Bool = true, close: Bool = true) {
+        if open {
+            cancelPreviewOpen?()
+            cancelPreviewOpen = nil
+        }
+        if close {
+            cancelPreviewClose?()
+            cancelPreviewClose = nil
+        }
+    }
+
+    private func scheduleHoverPreview(for target: HoverPreviewTarget) {
+        cancelPreviewTimers()
+        let delay = (preview.isShown && previewSource == .hover)
+            ? Self.hoverPreviewSwitchDelay
+            : Self.hoverPreviewOpenDelay
+        cancelPreviewOpen = dependencies.scheduleDelay(delay) { [weak self] in
+            guard let self, self.isShown else { return }
+            guard let row = self.currentHoverPreviewRow(matching: target) else { return }
+            self.previewSource = .hover
+            self.previewOwner = target.owner
+            self.showPreview(for: row)
+        }
+    }
+
+    private func currentHoverPreviewRow(matching target: HoverPreviewTarget) -> PanelRow? {
+        switch target {
+        case .mainList(let index, let rowID):
+            guard hoveredRowIndex == index,
+                  state.rows.indices.contains(index),
+                  state.rows[index].id == rowID,
+                  state.rows[index].isPreviewable
+            else { return nil }
+            return state.rows[index]
+        case .flyout(let index, let rowID):
+            guard hoveredFlyoutIndex == index,
+                  state.flyoutRows.indices.contains(index),
+                  state.flyoutRows[index].id == rowID,
+                  state.flyoutRows[index].isPreviewable
+            else { return nil }
+            return state.flyoutRows[index]
+        }
+    }
+
+    private func scheduleHoverPreviewCloseAfterGrace() {
+        cancelPreviewTimers(open: false, close: true)
+        cancelPreviewClose = dependencies.scheduleDelay(Self.previewCloseGraceDelay) { [weak self] in
+            guard let self,
+                  self.isShown,
+                  self.previewSource == .hover,
+                  !self.isPointerInPreview,
+                  !self.isHoveringPreviewableRow
+            else { return }
+            self.dismissPreview()
+        }
+    }
+
+    private func syncExplicitPreviewToActiveRow() {
+        guard let row = state.activeRow, row.isPreviewable, let selection = state.selection(for: row) else {
+            dismissPreview()
+            return
+        }
+        previewSource = .explicit
+        previewOwner = state.focusTarget
+        showPreview(for: selection, kind: row.clip?.kind)
+    }
+
     private func dismissHoverPreview() {
-        guard previewIsHoverDriven else { return }
+        cancelPreviewTimers()
+        guard previewSource == .hover else { return }
         dismissPreview()
     }
 
     private func dismissPreview() {
-        previewIsHoverDriven = false
+        cancelPreviewTimers()
+        previewSource = nil
+        previewOwner = nil
         preview.dismiss()
     }
 
@@ -1262,6 +1424,7 @@ public final class FloatingPanelController {
                   self.isShown,
                   self.flyoutTriggeredByPointer,
                   !self.isPointerInFlyout,
+                  !self.isPointerInPreview,
                   !self.isHoveringActiveFlyoutHeader
             else { return }
             self.state.closeFlyout(selectingHeader: false)
@@ -1278,7 +1441,11 @@ public final class FloatingPanelController {
             isPointerInFlyout = false
             cancelFlyoutTimers(expand: false, close: true)
             if wasOpen && preview.isShown {
-                dismissPreview()
+                if previewOwner == .flyout {
+                    dismissPreview()
+                } else if let panelFrame = panel?.frame {
+                    preview.updatePosition(beside: panelFrame, flyout: nil, screens: dependencies.screens.panelScreens)
+                }
             }
             return
         }

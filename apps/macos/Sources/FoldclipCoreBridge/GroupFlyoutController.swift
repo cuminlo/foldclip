@@ -101,8 +101,9 @@ private struct GroupFlyoutView: View {
                 }
                 .padding(.vertical, GroupFlyoutController.verticalPadding)
             }
-            .onChange(of: state.flyoutSelectedIndex) { _, index in
+            .onChange(of: state.flyoutScrollRequestID) { _, _ in
                 let rows = state.flyoutRows
+                let index = state.flyoutSelectedIndex
                 guard rows.indices.contains(index) else { return }
                 proxy.scrollTo(rows[index].id, anchor: .center)
             }

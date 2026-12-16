@@ -212,8 +212,9 @@ struct FloatingPanelView: View {
                 }
                 .padding(.vertical, FoldclipTheme.Spacing.xs)
             }
-            .onChange(of: state.selectedIndex) { _, index in
+            .onChange(of: state.selectionScrollRequestID) { _, _ in
                 let rows = state.rows
+                let index = state.selectedIndex
                 guard rows.indices.contains(index) else { return }
                 proxy.scrollTo(rows[index].id, anchor: .center)
             }
