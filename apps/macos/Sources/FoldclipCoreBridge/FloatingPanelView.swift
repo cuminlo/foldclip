@@ -161,7 +161,7 @@ struct FloatingPanelView: View {
                 .font(.system(size: 12, weight: isActive ? .semibold : .regular))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(innerShape.fill(isActive ? FoldclipTheme.Contrast.selectedRowFillColor : Color.clear))
+                .background(innerShape.fill(isActive ? FoldclipTheme.Contrast.selectedSurfaceFillColor : Color.clear))
                 .foregroundStyle(
                     isActive
                         ? Color.white
@@ -418,7 +418,7 @@ private struct PanelRowView: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
-                .fill(isSelected ? FoldclipTheme.Contrast.selectedRowFillColor : Color.clear)
+                .fill(isSelected ? FoldclipTheme.Contrast.selectedSurfaceFillColor : Color.clear)
                 .padding(.horizontal, Self.rowHorizontalInset)
         )
         .contentShape(Rectangle())

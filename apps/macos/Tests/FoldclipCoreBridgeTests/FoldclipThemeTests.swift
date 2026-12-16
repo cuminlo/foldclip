@@ -76,7 +76,6 @@ struct FoldclipThemeTests {
             #expect(hintLabelAlpha >= 0.55)
             #expect(hintKeyAlpha > hintLabelAlpha)
 
-            #expect(FoldclipTheme.Contrast.primaryTextAlpha(isSelected: true) == 1.0)
             #expect(FoldclipTheme.Contrast.secondaryTextAlpha(isSelected: true, for: scheme) >= 0.80)
             #expect(FoldclipTheme.Contrast.iconAlpha(isSelected: true, for: scheme) >= 0.85)
 

@@ -74,12 +74,8 @@ public enum FoldclipTheme {
     }
 
     public enum Contrast {
-        public static var selectedRowFillColor: Color {
+        public static var selectedSurfaceFillColor: Color {
             Color.accentColor
-        }
-
-        public static func primaryTextAlpha(isSelected _: Bool) -> CGFloat {
-            1.0
         }
 
         public static func primaryTextColor(isSelected: Bool) -> Color {
@@ -92,8 +88,9 @@ public enum FoldclipTheme {
         }
 
         public static func secondaryTextColor(isSelected: Bool, for colorScheme: ColorScheme) -> Color {
-            let alpha = secondaryTextAlpha(isSelected: isSelected, for: colorScheme)
-            return isSelected ? Color.white.opacity(alpha) : Color.primary.opacity(alpha)
+            primaryTextColor(isSelected: isSelected).opacity(
+                secondaryTextAlpha(isSelected: isSelected, for: colorScheme)
+            )
         }
 
         public static func iconAlpha(isSelected: Bool, for colorScheme: ColorScheme) -> CGFloat {
@@ -102,8 +99,9 @@ public enum FoldclipTheme {
         }
 
         public static func iconColor(isSelected: Bool, for colorScheme: ColorScheme) -> Color {
-            let alpha = iconAlpha(isSelected: isSelected, for: colorScheme)
-            return isSelected ? Color.white.opacity(alpha) : Color.primary.opacity(alpha)
+            primaryTextColor(isSelected: isSelected).opacity(
+                iconAlpha(isSelected: isSelected, for: colorScheme)
+            )
         }
 
         public static func sectionHeaderAlpha(for colorScheme: ColorScheme) -> CGFloat {
@@ -153,8 +151,9 @@ public enum FoldclipTheme {
         }
 
         public static func slotBadgeFillColor(isSelected: Bool, for colorScheme: ColorScheme) -> Color {
-            let alpha = slotBadgeFillAlpha(isSelected: isSelected, for: colorScheme)
-            return isSelected ? Color.white.opacity(alpha) : Color.primary.opacity(alpha)
+            primaryTextColor(isSelected: isSelected).opacity(
+                slotBadgeFillAlpha(isSelected: isSelected, for: colorScheme)
+            )
         }
     }
 }
