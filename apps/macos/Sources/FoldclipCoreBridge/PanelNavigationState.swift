@@ -243,6 +243,19 @@ public final class PanelNavigationState {
         rows.indices.contains(selectedIndex) ? rows[selectedIndex] : nil
     }
 
+    /// Whether the main-list row at `index` renders the selected highlight. The main list
+    /// highlights at most one row: `selectedIndex` while the main list owns focus, or the
+    /// open flyout's group header while the flyout owns focus.
+    public func isMainRowHighlighted(at index: Int) -> Bool {
+        guard rows.indices.contains(index) else { return false }
+        switch focusTarget {
+        case .mainList:
+            return index == selectedIndex
+        case .flyout:
+            return rows[index].id == activeFlyoutGroup?.headerRowID
+        }
+    }
+
     public var selectedFlyoutRow: PanelRow? {
         flyoutRows.indices.contains(flyoutSelectedIndex) ? flyoutRows[flyoutSelectedIndex] : nil
     }

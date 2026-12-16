@@ -386,6 +386,76 @@ struct PanelNavigationStateTests {
     }
 
     @MainActor
+    @Test("Main list highlights at most one row: selectedIndex in mainList focus, active flyout header in flyout focus")
+    func mainListSingleHighlightInvariant() {
+        let groups = [
+            TestFixtures.foldGroup(0, startRank: 13, size: 2),
+            TestFixtures.foldGroup(1, startRank: 15, size: 2),
+        ]
+        let (state, source) = makeState(groups: groups)
+        source.groupClips[0] = [TestFixtures.clip(13), TestFixtures.clip(14)]
+        source.groupClips[1] = [TestFixtures.clip(15), TestFixtures.clip(16)]
+        let firstHeader = state.foldHeaderIndex(0)!
+        let secondHeader = state.foldHeaderIndex(1)!
+
+        func highlightedIndices(_ state: PanelNavigationState) -> [Int] {
+            state.rows.indices.filter { state.isMainRowHighlighted(at: $0) }
+        }
+
+        // Main-list focus with a flyout open elsewhere: only selectedIndex highlights.
+        state.select(index: 2)
+        state.openFoldGroup(0)
+        #expect(state.focusTarget == .mainList)
+        #expect(state.activeFlyoutGroup == .foldGroup(0))
+        #expect(highlightedIndices(state) == [2])
+
+        // Flyout focus: only the active flyout header highlights, even when selectedIndex differs.
+        state.select(index: 2)
+        state.openFoldGroup(0, focusFlyout: true)
+        #expect(state.focusTarget == .flyout)
+        #expect(state.selectedIndex == 2)
+        #expect(highlightedIndices(state) == [firstHeader])
+
+        // Hovering another main row switches focus to mainList and highlights only that row.
+        state.select(index: secondHeader, focusMainList: true)
+        #expect(state.activeFlyoutGroup == .foldGroup(0))
+        #expect(highlightedIndices(state) == [secondHeader])
+
+        state.openFoldGroup(1, focusFlyout: true)
+        #expect(highlightedIndices(state) == [secondHeader])
+        state.select(index: 0, focusMainList: true)
+        #expect(highlightedIndices(state) == [0])
+
+        // Every row selection yields exactly one highlighted row in main-list focus.
+        for index in state.rows.indices {
+            state.select(index: index, focusMainList: true)
+            #expect(highlightedIndices(state) == [index])
+        }
+
+        // In flyout focus, changing selectedIndex never adds a second highlight.
+        state.openFoldGroup(0, focusFlyout: true)
+        for index in state.rows.indices {
+            state.select(index: index)
+            #expect(highlightedIndices(state) == [firstHeader])
+        }
+
+        // Snippet mode follows the same invariant for Snippet Group headers.
+        let (snippetState, _) = makeSnippetState()
+        let workHeader = snippetState.snippetHeaderIndex("work")!
+        let personalHeader = snippetState.snippetHeaderIndex("personal")!
+        snippetState.select(index: personalHeader)
+        snippetState.openSnippetGroup("work", focusFlyout: true)
+        #expect(highlightedIndices(snippetState) == [workHeader])
+        snippetState.select(index: personalHeader, focusMainList: true)
+        #expect(highlightedIndices(snippetState) == [personalHeader])
+        snippetState.openSnippetGroup("personal", focusFlyout: true)
+        #expect(highlightedIndices(snippetState) == [personalHeader])
+
+        #expect(!state.isMainRowHighlighted(at: -1))
+        #expect(!state.isMainRowHighlighted(at: state.rows.count))
+    }
+
+    @MainActor
     @Test("Snippets whose group is missing from the group list still get a header and open in flyout")
     func orphanSnippetGroup() {
         let state = PanelNavigationState(dataSource: .unavailable)

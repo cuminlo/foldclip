@@ -1055,6 +1055,11 @@ public final class FloatingPanelController {
             return
         }
         guard unlockHoverIfPointerMoved() else { return }
+        if state.isFlyoutOpen {
+            // Pointer interaction takes over a keyboard-opened flyout so moving onto another
+            // row closes it through the normal grace period.
+            flyoutTriggeredByPointer = true
+        }
         cancelFlyoutTimers(expand: true, close: false)
         hoveredRowIndex = index
         state.select(index: index, focusMainList: true)
