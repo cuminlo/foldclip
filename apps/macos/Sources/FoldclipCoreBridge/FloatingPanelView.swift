@@ -35,6 +35,7 @@ struct FloatingPanelView: View {
     private var preferences: LocalPreferencesStore { controller.dependencies.preferences }
 
     @Bindable private var draft: PanelViewDraft
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
     @FocusState private var saveTitleFocused: Bool
 
@@ -52,9 +53,7 @@ struct FloatingPanelView: View {
             footer
         }
         .frame(minWidth: 520, minHeight: 400)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: FoldclipTheme.Radius.panel, style: .continuous))
-        .adaptiveSurfaceOutline(cornerRadius: FoldclipTheme.Radius.panel)
+        .floatingPanelSurface()
         .onAppear {
             focusSearchField()
         }
@@ -106,12 +105,12 @@ struct FloatingPanelView: View {
             modeCapsule
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
                 TextField(
                     "",
                     text: $draft.searchText,
                     prompt: Text(state.mode == .history ? "搜索剪贴条目…" : "搜索片段…")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(FoldclipTheme.Contrast.placeholderColor(for: colorScheme))
                 )
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
@@ -121,7 +120,7 @@ struct FloatingPanelView: View {
                         draft.searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
                     }
                     .buttonStyle(.plain)
                 }
@@ -130,7 +129,7 @@ struct FloatingPanelView: View {
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
-                    .fill(Color.primary.opacity(0.06))
+                    .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
             )
             .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
         }
@@ -147,7 +146,7 @@ struct FloatingPanelView: View {
         .padding(Self.capsuleInnerPadding)
         .background(
             RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
+                .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
         )
         .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
     }
@@ -162,8 +161,12 @@ struct FloatingPanelView: View {
                 .font(.system(size: 12, weight: isActive ? .semibold : .regular))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(innerShape.fill(isActive ? Color.accentColor.opacity(0.22) : Color.clear))
-                .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                .background(innerShape.fill(isActive ? FoldclipTheme.Contrast.selectedRowFillColor : Color.clear))
+                .foregroundStyle(
+                    isActive
+                        ? Color.white
+                        : FoldclipTheme.Contrast.secondaryTextColor(isSelected: false, for: colorScheme)
+                )
                 .contentShape(innerShape)
         }
         .buttonStyle(.plain)
@@ -245,7 +248,7 @@ struct FloatingPanelView: View {
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(FoldclipTheme.Contrast.sectionHeaderColor(for: colorScheme))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, FoldclipTheme.Spacing.md)
             .padding(.top, FoldclipTheme.Spacing.sm)
@@ -253,13 +256,14 @@ struct FloatingPanelView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 6) {
+        let emptyColor = FoldclipTheme.Contrast.secondaryTextColor(isSelected: false, for: colorScheme)
+        return VStack(spacing: 6) {
             Image(systemName: "tray")
                 .font(.title2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(emptyColor)
             Text(state.isSearching ? "没有匹配结果" : (state.mode == .history ? "暂无历史条目" : "暂无片段"))
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(emptyColor)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
@@ -279,7 +283,7 @@ struct FloatingPanelView: View {
     private var saveForm: some View {
         HStack(spacing: 8) {
             Image(systemName: "square.and.pencil")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
             TextField("片段标题", text: $draft.saveTitle)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
@@ -330,7 +334,7 @@ struct FloatingPanelView: View {
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.04))
+        .background(FoldclipTheme.Surface.footerFillColor(for: colorScheme))
     }
 
     private func hint(_ key: String, _ label: String) -> some View {
@@ -338,18 +342,19 @@ struct FloatingPanelView: View {
             Text(key)
                 .font(.system(size: 10, weight: .semibold))
                 .monospacedDigit()
+                .foregroundStyle(FoldclipTheme.Contrast.hintKeyColor(for: colorScheme))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(
                     RoundedRectangle(cornerRadius: FoldclipTheme.Radius.keycap, style: .continuous)
-                        .fill(Color.primary.opacity(0.08))
+                        .fill(FoldclipTheme.Contrast.hintKeyFillColor(for: colorScheme))
                 )
                 .adaptiveSurfaceOutline(cornerRadius: FoldclipTheme.Radius.keycap)
             Text(label)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(FoldclipTheme.Contrast.hintLabelColor(for: colorScheme))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -373,6 +378,7 @@ private struct PanelRowView: View {
     let query: String
     let groupName: String?
     let thumbnail: NSImage?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: FoldclipTheme.Spacing.sm) {
@@ -380,11 +386,11 @@ private struct PanelRowView: View {
                 Text(PanelRow.slotLabel(slot))
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .foregroundStyle(FoldclipTheme.Contrast.slotBadgeTextColor(isSelected: isSelected, for: colorScheme))
                     .frame(width: 18, height: 18)
                     .background(
                         Circle().fill(
-                            isSelected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.08)
+                            FoldclipTheme.Contrast.slotBadgeFillColor(isSelected: isSelected, for: colorScheme)
                         )
                     )
             }
@@ -394,7 +400,7 @@ private struct PanelRowView: View {
                 if let secondary {
                     Text(secondary)
                         .font(.system(size: 11))
-                        .foregroundStyle(isSelected ? .secondary : .tertiary)
+                        .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -403,7 +409,7 @@ private struct PanelRowView: View {
             if let trailing {
                 Text(trailing)
                     .font(.system(size: 11))
-                    .foregroundStyle(isSelected ? .secondary : .tertiary)
+                    .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -412,14 +418,15 @@ private struct PanelRowView: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                .fill(isSelected ? FoldclipTheme.Contrast.selectedRowFillColor : Color.clear)
                 .padding(.horizontal, Self.rowHorizontalInset)
         )
         .contentShape(Rectangle())
     }
 
     private var icon: some View {
-        Group {
+        let iconColor = FoldclipTheme.Contrast.iconColor(isSelected: isSelected, for: colorScheme)
+        return Group {
             switch row {
             case .foldGroup, .snippetGroup:
                 chevron
@@ -433,16 +440,16 @@ private struct PanelRowView: View {
                             .adaptiveImageOutline(cornerRadius: Self.thumbnailCornerRadius)
                     } else {
                         Image(systemName: "photo")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(iconColor)
                             .frame(width: 30, height: 22)
                     }
                 } else {
                     Image(systemName: "doc.text")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(iconColor)
                 }
             case .snippet, .searchSnippet:
                 Image(systemName: "text.alignleft")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(iconColor)
             }
         }
         .frame(width: 30)
@@ -451,7 +458,7 @@ private struct PanelRowView: View {
     private var chevron: some View {
         Image(systemName: "chevron.right")
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: isSelected, for: colorScheme))
             .rotationEffect(.degrees(isExpanded ? 90 : 0))
     }
 
@@ -463,21 +470,23 @@ private struct PanelRowView: View {
                 Text(foldLabel(group))
                     .font(.system(size: 13, weight: .medium))
                     .monospacedDigit()
+                    .foregroundStyle(FoldclipTheme.Contrast.primaryTextColor(isSelected: isSelected))
                 Text("\(group.count) 条")
                     .font(.caption)
                     .monospacedDigit()
-                    .foregroundStyle(isSelected ? .secondary : .tertiary)
+                    .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
             }
         case .snippetGroup(let group):
             HStack(spacing: 6) {
                 Text(group.displayName)
                     .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(FoldclipTheme.Contrast.primaryTextColor(isSelected: isSelected))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Text("\(group.snippetCount)")
                     .font(.caption)
                     .monospacedDigit()
-                    .foregroundStyle(isSelected ? .secondary : .tertiary)
+                    .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
             }
         case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
             rowTitleText(clip.previewText)
@@ -495,6 +504,7 @@ private struct PanelRowView: View {
             }
         }
         .font(.system(size: 13))
+        .foregroundStyle(FoldclipTheme.Contrast.primaryTextColor(isSelected: isSelected))
         .lineLimit(1)
         .truncationMode(.tail)
     }
@@ -526,9 +536,10 @@ private struct PanelRowView: View {
     }
 
     private func highlighted(_ text: String) -> Text {
-        SearchHighlight.segments(of: text, matching: query).reduce(into: Text("")) { partial, segment in
+        let matchColor = FoldclipTheme.Contrast.primaryTextColor(isSelected: isSelected)
+        return SearchHighlight.segments(of: text, matching: query).reduce(into: Text("")) { partial, segment in
             if segment.isMatch {
-                partial = partial + Text(segment.text).bold().foregroundStyle(.primary)
+                partial = partial + Text(segment.text).bold().foregroundStyle(matchColor)
             } else {
                 partial = partial + Text(segment.text)
             }

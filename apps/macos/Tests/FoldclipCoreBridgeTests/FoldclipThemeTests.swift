@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 import Testing
 import FoldclipCoreBridge
 
@@ -43,6 +44,47 @@ struct FoldclipThemeTests {
         #expect(abs(light.alpha - FoldclipTheme.Border.lightAlpha) < 0.0001)
         if let components = light.components, components.count >= 2 {
             #expect(abs(components[0] - 0.0) < 0.0001)
+        }
+    }
+
+    @Test("Surface tokens apply bright frost wash only in light mode and restrain fill alphas")
+    func surfaceTokens() {
+        let lightOverlay = FoldclipTheme.Surface.panelOverlayAlpha(for: .light)
+        #expect((0.45...0.70).contains(lightOverlay))
+        #expect(FoldclipTheme.Surface.panelOverlayAlpha(for: .dark) == 0)
+
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let controlAlpha = FoldclipTheme.Surface.controlFillAlpha(for: scheme)
+            #expect(controlAlpha > 0 && controlAlpha < 0.2)
+
+            let footerAlpha = FoldclipTheme.Surface.footerFillAlpha(for: scheme)
+            #expect(footerAlpha > 0 && footerAlpha < 0.2)
+        }
+    }
+
+    @Test("Contrast tokens lift unselected readability and invert selected rows")
+    func contrastTokens() {
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            #expect(FoldclipTheme.Contrast.secondaryTextAlpha(isSelected: false, for: scheme) >= 0.55)
+            #expect(FoldclipTheme.Contrast.sectionHeaderAlpha(for: scheme) >= 0.55)
+            #expect(FoldclipTheme.Contrast.placeholderAlpha(for: scheme) >= 0.55)
+            #expect(FoldclipTheme.Contrast.iconAlpha(isSelected: false, for: scheme) >= 0.55)
+
+            let hintKeyAlpha = FoldclipTheme.Contrast.hintKeyAlpha(for: scheme)
+            let hintLabelAlpha = FoldclipTheme.Contrast.hintLabelAlpha(for: scheme)
+            #expect(hintKeyAlpha >= 0.55)
+            #expect(hintLabelAlpha >= 0.55)
+            #expect(hintKeyAlpha > hintLabelAlpha)
+
+            #expect(FoldclipTheme.Contrast.primaryTextAlpha(isSelected: true) == 1.0)
+            #expect(FoldclipTheme.Contrast.secondaryTextAlpha(isSelected: true, for: scheme) >= 0.80)
+            #expect(FoldclipTheme.Contrast.iconAlpha(isSelected: true, for: scheme) >= 0.85)
+
+            let selectedSlotAlpha = FoldclipTheme.Contrast.slotBadgeFillAlpha(isSelected: true, for: scheme)
+            #expect((0.15...0.35).contains(selectedSlotAlpha))
+
+            let unselectedSlotAlpha = FoldclipTheme.Contrast.slotBadgeFillAlpha(isSelected: false, for: scheme)
+            #expect(unselectedSlotAlpha > 0 && unselectedSlotAlpha < 0.20)
         }
     }
 }

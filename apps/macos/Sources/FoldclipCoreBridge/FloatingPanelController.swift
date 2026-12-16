@@ -313,6 +313,7 @@ struct PreviewPopoverView: View {
     )
 
     let controller: PreviewPopoverController
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ScrollView {
@@ -325,18 +326,17 @@ struct PreviewPopoverView: View {
             } else if let text = controller.text {
                 Text(text)
                     .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(FoldclipTheme.Spacing.md)
             } else {
                 Text(controller.failureText ?? "暂无可预览内容")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: false, for: colorScheme))
                     .padding(FoldclipTheme.Spacing.md)
             }
         }
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: FoldclipTheme.Radius.panel, style: .continuous))
-        .adaptiveSurfaceOutline(cornerRadius: FoldclipTheme.Radius.panel)
+        .floatingPanelSurface()
     }
 }
 

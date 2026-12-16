@@ -52,4 +52,4 @@ Foldclip 的审查期标准。工具链（`cargo fmt`、`cargo clippy -- -D warn
 ### macOS UI 一致性（SwiftUI / AppKit）
 
 - **视觉 token 复用**：圆角、间距、自适应描边与键帽样式优先复用 [`FoldclipTheme`](apps/macos/Sources/FoldclipCoreBridge/FoldclipTheme.swift) 定义的 token 与修饰符（如 `Radius.inner(outer:padding:)`、`adaptiveSurfaceOutline`、`adaptiveImageOutline`、`KeycapBadge`），避免在视图中散落硬编码圆角或重复的样式定义。
-- **单层系统材质与图层去重**：浮层窗口保持单层 `.ultraThinMaterial` 或 `NSVisualEffectView`；跨控制器复用的 `NSHostingView` / `CALayer` 圆角与描边配置应抽为共享辅助函数，而非多处复制。
+- **单层系统材质与图层去重**：浮层窗口保持单层系统材质（如 `.regularMaterial` 或 `NSVisualEffectView`）；跨控制器复用的 `NSHostingView` / `CALayer` 圆角与描边配置应抽为共享辅助函数，而非多处复制。
