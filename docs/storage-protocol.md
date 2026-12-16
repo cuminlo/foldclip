@@ -45,7 +45,7 @@ Foldclip 开箱即用并提供双端默认 **Sync Folder** 路径，同时支持
 - **Local Cache**（`index.db`、`index.db-wal`、`index.db-shm`、`thumbnails/<hash>.webp`；缩略图按最长边 ≤ 512 px 降采样为 WebP，由后台队列生成，也可通过 `generate_thumbnail` 同步生成）：
   - macOS：`~/Library/Caches/com.foldclip.app/`
   - Android：`context.cacheDir/foldclip/`
-- **本机偏好设置**（同步文件夹路径、本机全局快捷键、自动粘贴开关、弹窗位置、本机应用黑名单、Shizuku 开关、暂停录制状态）：
+- **本机偏好设置**（同步文件夹路径、本机全局快捷键、自动粘贴开关、弹窗位置、本机应用黑名单、Shizuku 开关）：
   - macOS：`UserDefaults` / `~/Library/Application Support/com.foldclip.app/local.toml`
   - Android：`DataStore` / `context.filesDir/local.toml`
 

@@ -18,7 +18,6 @@ struct PasteboardFilterTests {
     }
 
     private func context(
-        isPaused: Bool = false,
         respectSensitiveMarkers: Bool = true,
         blocked: Set<String> = [],
         sourceApplication: SourceApplication? = nil,
@@ -27,7 +26,6 @@ struct PasteboardFilterTests {
         recordDeviceName: Bool = false
     ) -> PasteboardFilterContext {
         PasteboardFilterContext(
-            isPaused: isPaused,
             respectSensitiveMarkers: respectSensitiveMarkers,
             blockedBundleIdentifiers: blocked,
             sourceApplication: sourceApplication,
@@ -43,23 +41,14 @@ struct PasteboardFilterTests {
 
     // MARK: Order of interception
 
-    @Test("Step 1: pause wins over internal markers, sensitive markers and blocklist")
-    func pausedWinsOverEverything() {
-        selfWrites.register(changeCount: 7)
-        var snapshot = snapshot(types: [PasteboardTypeIdentifier.internalMarker, concealed, plainText], strings: [plainText: "secret"])
-        snapshot.changeCount = 7
-        let decision = filter.decide(snapshot, context: context(isPaused: true, blocked: ["com.apple.mail"], sourceApplication: SourceApplication(bundleIdentifier: "com.apple.mail", localizedName: nil)))
-        #expect(decision == .ignored(.paused))
-    }
-
-    @Test("Step 2: the internal marker beats sensitive markers and the blocklist")
+    @Test("Step 1: the internal marker beats sensitive markers and the blocklist")
     func internalMarkerBeatsSensitiveAndBlocked() {
         let snapshot = snapshot(types: [PasteboardTypeIdentifier.internalMarker, concealed, plainText], strings: [plainText: "ours"])
         let decision = filter.decide(snapshot, context: context(blocked: ["com.apple.mail"], sourceApplication: SourceApplication(bundleIdentifier: "com.apple.mail", localizedName: nil)))
         #expect(decision == .ignored(.internalWrite))
     }
 
-    @Test("Step 2: a registered change count is treated as our own write")
+    @Test("Step 1: a registered change count is treated as our own write")
     func registeredChangeCountIsOwnWrite() {
         selfWrites.register(changeCount: 42)
         let snapshot = snapshot(types: [concealed, plainText], strings: [plainText: "ours"], changeCount: 42)
@@ -73,14 +62,14 @@ struct PasteboardFilterTests {
         #expect(filter.decide(snapshot, context: context()) == .captured(.text("hello", .disabled)))
     }
 
-    @Test("Step 3: sensitive markers beat the blocklist, file references and text")
+    @Test("Step 2: sensitive markers beat the blocklist, file references and text")
     func sensitiveMarkerBeatsBlockedAndFiles() {
         let blockedContext = context(blocked: ["com.apple.mail"], sourceApplication: SourceApplication(bundleIdentifier: "com.apple.mail", localizedName: nil))
         let decision = filter.decide(snapshot(types: [concealed, fileURL, plainText], strings: [fileURL: "/tmp/a.txt", plainText: "secret"]), context: blockedContext)
         #expect(decision == .ignored(.sensitiveMarker(concealed)))
     }
 
-    @Test("Step 3: all five sensitive markers are honoured, first declared wins")
+    @Test("Step 2: all five sensitive markers are honoured, first declared wins")
     func allSensitiveMarkers() {
         for marker in SensitivePasteboardMarker.all {
             let decision = filter.decide(snapshot(types: [plainText, marker], strings: [plainText: "x"]), context: context())
@@ -91,13 +80,13 @@ struct PasteboardFilterTests {
         #expect(both == .ignored(.sensitiveMarker(concealed)))
     }
 
-    @Test("Step 3: sensitive markers are ignored when the preference is off")
+    @Test("Step 2: sensitive markers are ignored when the preference is off")
     func sensitiveMarkersOptional() {
         let decision = filter.decide(snapshot(types: [concealed, plainText], strings: [concealed: "x", plainText: "pw"]), context: context(respectSensitiveMarkers: false))
         #expect(decision == .captured(.text("pw", .disabled)))
     }
 
-    @Test("Step 4: blocklist beats file references and text, case-insensitively")
+    @Test("Step 3: blocklist beats file references and text, case-insensitively")
     func blockedApplicationBeatsFilesAndText() {
         let blocked = context(blocked: ["com.agilebits.1password"], sourceApplication: SourceApplication(bundleIdentifier: "com.AgileBits.1Password", localizedName: "1Password"))
         #expect(filter.decide(snapshot(types: [fileURL, plainText], strings: [fileURL: "/tmp/a.txt", plainText: "pw"]), context: blocked) == .ignored(.blockedApplication("com.AgileBits.1Password")))
@@ -114,9 +103,9 @@ struct PasteboardFilterTests {
         #expect(filter.decide(snapshot(types: [plainText], strings: [plainText: "pw"]), context: context) == .ignored(.blockedApplication("COM.BITWARDEN.DESKTOP")))
     }
 
-    // MARK: Step 5: file references vs. text vs. images
+    // MARK: Step 4: file references vs. text vs. images
 
-    @Test("Step 5: pure file references are skipped")
+    @Test("Step 4: pure file references are skipped")
     func pureFileReferenceIsSkipped() {
         let url = URL(fileURLWithPath: "/Users/me/report.pdf")
         let cases: [StubPasteboardSnapshot] = [
@@ -130,19 +119,19 @@ struct PasteboardFilterTests {
         }
     }
 
-    @Test("Step 5: a file reference with a caption captures the caption")
+    @Test("Step 4: a file reference with a caption captures the caption")
     func fileReferenceWithCaptionCapturesText() {
         let snapshot = snapshot(types: [fileURL, plainText], strings: [fileURL: "/Users/me/report.pdf", plainText: "See attached report"])
         #expect(filter.decide(snapshot, context: context()) == .captured(.text("See attached report", .disabled)))
     }
 
-    @Test("Step 5: plain text is captured verbatim")
+    @Test("Step 4: plain text is captured verbatim")
     func plainTextCapturedVerbatim() {
         let body = "  line 1\nline 2  \n"
         #expect(filter.decide(snapshot(types: [plainText], strings: [plainText: body]), context: context()) == .captured(.text(body, .disabled)))
     }
 
-    @Test("Step 5: images without text are transcoded to PNG")
+    @Test("Step 4: images without text are transcoded to PNG")
     func imagesBecomePNG() throws {
         let png = TestFixtures.pngData()
         let pngDecision = filter.decide(snapshot(types: [PasteboardTypeIdentifier.png], payloads: [PasteboardTypeIdentifier.png: png]), context: context())
@@ -163,13 +152,13 @@ struct PasteboardFilterTests {
         #expect(tiffPNG != tiff)
     }
 
-    @Test("Step 5: text wins over an image when both are present")
+    @Test("Step 4: text wins over an image when both are present")
     func textWinsOverImage() {
         let snapshot = snapshot(types: [PasteboardTypeIdentifier.png, plainText], strings: [plainText: "caption"], payloads: [PasteboardTypeIdentifier.png: TestFixtures.pngData()])
         #expect(filter.decide(snapshot, context: context()) == .captured(.text("caption", .disabled)))
     }
 
-    @Test("Step 5: whitespace-only text and undecodable images are not captured")
+    @Test("Step 4: whitespace-only text and undecodable images are not captured")
     func nothingCapturable() {
         #expect(filter.decide(snapshot(types: [plainText], strings: [plainText: " \n\t "]), context: context()) == .ignored(.noCaptureableContent))
         #expect(filter.decide(snapshot(types: [PasteboardTypeIdentifier.png], payloads: [PasteboardTypeIdentifier.png: Data([1, 2, 3])]), context: context()) == .ignored(.noCaptureableContent))
@@ -292,16 +281,25 @@ struct PasteboardMonitorTests {
     @Test("Preferences are read on every poll")
     func preferencesReadPerPoll() {
         var prefs = LocalPreferences()
-        prefs.recordingPaused = true
-        let provider = StubSnapshotProvider(StubPasteboardSnapshot.text("x", changeCount: 1))
+        prefs.respectSensitiveMarkers = true
+        let secret = StubPasteboardSnapshot(
+            changeCount: 1,
+            typeIdentifiers: [SensitivePasteboardMarker.concealed, PasteboardTypeIdentifier.plainText],
+            strings: [PasteboardTypeIdentifier.plainText: "x"]
+        )
+        let provider = StubSnapshotProvider(secret)
         let monitor = makeMonitor(provider: provider, preferences: { prefs })
-        #expect(monitor.pollOnce() == .ignored(.paused))
+        #expect(monitor.pollOnce() == .ignored(.sensitiveMarker(SensitivePasteboardMarker.concealed)))
 
-        prefs.recordingPaused = false
+        prefs.respectSensitiveMarkers = false
         prefs.recordDeviceName = false
         let decision = monitor.pollOnce()
         #expect(decision == .unchanged) // same change count as the ignored one
-        provider.snapshot = StubPasteboardSnapshot.text("y", changeCount: 2)
+        provider.snapshot = StubPasteboardSnapshot(
+            changeCount: 2,
+            typeIdentifiers: [SensitivePasteboardMarker.concealed, PasteboardTypeIdentifier.plainText],
+            strings: [PasteboardTypeIdentifier.plainText: "y"]
+        )
         #expect(monitor.pollOnce() == .captured(.text("y", .disabled)))
 
         prefs.recordDeviceName = true

@@ -1,15 +1,14 @@
 import AppKit
 import Observation
 
-/// Menu bar item for Foldclip: template icon with three states, the menu, and the actions
-/// behind it (injected by the app so the status bar never owns windows or business logic).
+/// Menu bar item for Foldclip: template icon with normal and sync-conflict states, the menu,
+/// and the actions behind it (injected by the app so the status bar never owns windows or business logic).
 @MainActor
 public final class StatusBarController: NSObject, NSMenuDelegate {
     /// Everything the menu can trigger. Defaults are no-ops; the app wires real closures.
     public struct Actions {
         public var openHistory: () -> Void
         public var openSnippets: () -> Void
-        public var toggleRecording: () -> Void
         public var clearHistory: () -> Void
         public var openSnippetManager: () -> Void
         public var openPreferences: () -> Void
@@ -20,7 +19,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         public init(
             openHistory: @escaping () -> Void = {},
             openSnippets: @escaping () -> Void = {},
-            toggleRecording: @escaping () -> Void = {},
             clearHistory: @escaping () -> Void = {},
             openSnippetManager: @escaping () -> Void = {},
             openPreferences: @escaping () -> Void = {},
@@ -30,7 +28,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         ) {
             self.openHistory = openHistory
             self.openSnippets = openSnippets
-            self.toggleRecording = toggleRecording
             self.clearHistory = clearHistory
             self.openSnippetManager = openSnippetManager
             self.openPreferences = openPreferences
@@ -41,11 +38,9 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     public struct IconState: Equatable, Sendable {
-        public var isRecordingPaused = false
         public var hasSyncConflict = false
 
-        public init(isRecordingPaused: Bool = false, hasSyncConflict: Bool = false) {
-            self.isRecordingPaused = isRecordingPaused
+        public init(hasSyncConflict: Bool = false) {
             self.hasSyncConflict = hasSyncConflict
         }
     }
@@ -107,14 +102,12 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
 
     private var iconState: IconState {
         IconState(
-            isRecordingPaused: preferences?.preferences.recordingPaused ?? false,
             hasSyncConflict: !(store?.snippetConflicts.isEmpty ?? true)
         )
     }
 
     private func observeState() {
         withObservationTracking {
-            _ = preferences?.preferences.recordingPaused
             _ = store?.snippetConflicts
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -131,12 +124,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         renderedState = state
         guard let button = statusItem?.button else { return }
         button.image = Self.iconImage(for: state)
-        button.toolTip = switch (state.isRecordingPaused, state.hasSyncConflict) {
-        case (false, false): "Foldclip"
-        case (true, false): "Foldclip — 已暂停录制"
-        case (false, true): "Foldclip — 存在同步冲突"
-        case (true, true): "Foldclip — 已暂停录制，存在同步冲突"
-        }
+        button.toolTip = state.hasSyncConflict ? "Foldclip — 存在同步冲突" : "Foldclip"
     }
 
     // MARK: - Menu
@@ -145,18 +133,11 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         menu.items.forEach { menu.removeItem($0) }
         handlers = []
         let hotkeys = preferences?.preferences.hotkeys
-        let paused = preferences?.preferences.recordingPaused ?? false
         let conflicts = store?.snippetConflicts ?? []
 
         menu.addItem(item(actions.openHistory, "打开剪贴板历史", hotkeys?.openHistory, systemImage: "clock"))
         menu.addItem(item(actions.openSnippets, "打开片段列表", hotkeys?.openSnippets, systemImage: "doc.text"))
         menu.addItem(.separator())
-        menu.addItem(item(
-            actions.toggleRecording,
-            paused ? "恢复录制" : "暂停录制",
-            hotkeys?.toggleRecording,
-            systemImage: paused ? "play.circle" : "pause.circle"
-        ))
         menu.addItem(item(actions.clearHistory, "清空历史…", hotkeys?.clearHistory, systemImage: "trash"))
         if !conflicts.isEmpty {
             menu.addItem(.separator())
@@ -215,18 +196,16 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Icon drawing
 
-    /// Monochrome template: page with a folded corner and a paperclip; paused = 40 % alpha with
-    /// a slash; sync conflict = filled dot at the top-right corner.
+    /// Monochrome template: page with a folded corner and a paperclip;
+    /// sync conflict = filled dot at the top-right corner.
     public static func iconImage(for state: IconState) -> NSImage {
         let image = NSImage(size: iconSize, flipped: false) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            let bodyAlpha: CGFloat = state.isRecordingPaused ? 0.4 : 1
 
             // Page.
             let page = NSBezierPath(roundedRect: NSRect(x: 2.5, y: 2.5, width: 13, height: 13), xRadius: 1.5, yRadius: 1.5)
             page.lineWidth = 1.5
             page.lineJoinStyle = .round
-            context.setAlpha(bodyAlpha)
             NSColor.black.setStroke()
             page.stroke()
 
@@ -272,21 +251,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             flap.lineWidth = 1.3
             NSColor.black.setStroke()
             flap.stroke()
-            context.setAlpha(1)
 
-            if state.isRecordingPaused {
-                let slash = NSBezierPath()
-                slash.move(to: NSPoint(x: 1.5, y: 16.5))
-                slash.line(to: NSPoint(x: 16.5, y: 1.5))
-                slash.lineCapStyle = .round
-                context.setBlendMode(.clear)
-                slash.lineWidth = 3.6
-                slash.stroke()
-                context.setBlendMode(.normal)
-                NSColor.black.setStroke()
-                slash.lineWidth = 1.6
-                slash.stroke()
-            }
             if state.hasSyncConflict {
                 let badge = NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 5, height: 5))
                 NSColor.black.setFill()

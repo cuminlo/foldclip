@@ -73,7 +73,6 @@ public struct SourceApplication: Equatable, Hashable, Sendable {
 
 /// Per-poll inputs of the filter, derived from preferences and the current environment.
 public struct PasteboardFilterContext: Equatable {
-    public var isPaused: Bool
     public var respectSensitiveMarkers: Bool
     /// Lower-cased bundle identifiers.
     public var blockedBundleIdentifiers: Set<String>
@@ -88,7 +87,6 @@ public struct PasteboardFilterContext: Equatable {
         deviceName: String?
     ) {
         self.init(
-            isPaused: preferences.recordingPaused,
             respectSensitiveMarkers: preferences.respectSensitiveMarkers,
             blockedBundleIdentifiers: Set(preferences.blockedBundleIdentifiers.map { $0.lowercased() }),
             sourceApplication: sourceApplication,
@@ -99,7 +97,6 @@ public struct PasteboardFilterContext: Equatable {
     }
 
     public init(
-        isPaused: Bool = false,
         respectSensitiveMarkers: Bool = true,
         blockedBundleIdentifiers: Set<String> = [],
         sourceApplication: SourceApplication? = nil,
@@ -107,7 +104,6 @@ public struct PasteboardFilterContext: Equatable {
         recordSourceApplication: Bool = false,
         recordDeviceName: Bool = false
     ) {
-        self.isPaused = isPaused
         self.respectSensitiveMarkers = respectSensitiveMarkers
         self.blockedBundleIdentifiers = blockedBundleIdentifiers
         self.sourceApplication = sourceApplication
@@ -119,7 +115,6 @@ public struct PasteboardFilterContext: Equatable {
 
 /// Why a pasteboard change was not recorded.
 public enum PasteboardIgnoreReason: Equatable, Sendable {
-    case paused
     case internalWrite
     case registeredChangeCount
     case sensitiveMarker(String)
@@ -226,7 +221,7 @@ public final class SelfWriteRegistry: @unchecked Sendable {
 }
 
 /// Pure decision logic for one pasteboard change. Steps run in a fixed order:
-/// paused → own writes (internal marker, registered change count) → sensitive markers →
+/// own writes (internal marker, registered change count) → sensitive markers →
 /// blocked application → file references → image vs. text extraction.
 public struct PasteboardFilter: Sendable {
     public let selfWrites: SelfWriteRegistry
@@ -238,9 +233,6 @@ public struct PasteboardFilter: Sendable {
     }
 
     public func decide(_ snapshot: PasteboardSnapshot, context: PasteboardFilterContext) -> PasteboardDecision {
-        if context.isPaused {
-            return .ignored(.paused)
-        }
         let types = Set(snapshot.typeIdentifiers)
         if types.contains(PasteboardTypeIdentifier.internalMarker) {
             return .ignored(.internalWrite)

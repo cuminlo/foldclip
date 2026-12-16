@@ -39,7 +39,6 @@ struct StatusBarControllerTests {
             "打开剪贴板历史",
             "打开片段列表",
             "---",
-            "暂停录制",
             "清空历史…",
             "---",
             "管理片段…",
@@ -50,11 +49,11 @@ struct StatusBarControllerTests {
             "退出 Foldclip"
         ])
         #expect(!menu.items.contains { $0.title == "偏好设置…" })
+        #expect(!menu.items.contains { $0.title == "暂停录制" || $0.title == "恢复录制" })
 
         let expectedTemplatedTitles: Set<String> = [
             "打开剪贴板历史",
             "打开片段列表",
-            "暂停录制",
             "清空历史…",
             "管理片段…",
             "立即对账",
@@ -76,28 +75,13 @@ struct StatusBarControllerTests {
         #expect(triggeredSettings == 1)
     }
 
-    @Test("Paused recording switches menu label and template icon; status bar icon rendering remains intact")
-    func pausedStateAndStatusIcon() {
-        let (preferences, suiteName) = makePreferences()
-        defer { cleanUp(suiteName: suiteName) }
-
-        preferences.update { $0.recordingPaused = true }
-        let controller = StatusBarController(preferences: preferences, store: nil)
-        let menu = NSMenu()
-        controller.menuNeedsUpdate(menu)
-
-        let resumeItem = menu.items.first { $0.title == "恢复录制" }
-        #expect(resumeItem != nil)
-        #expect(resumeItem?.image?.isTemplate == true)
-
+    @Test("Status bar icon rendering supports normal and sync-conflict template states")
+    func statusIconStates() {
         let normalIcon = StatusBarController.iconImage(for: StatusBarController.IconState())
-        let pausedIcon = StatusBarController.iconImage(for: StatusBarController.IconState(isRecordingPaused: true))
         let conflictIcon = StatusBarController.iconImage(for: StatusBarController.IconState(hasSyncConflict: true))
         #expect(normalIcon.size == StatusBarController.iconSize)
-        #expect(pausedIcon.size == StatusBarController.iconSize)
         #expect(conflictIcon.size == StatusBarController.iconSize)
         #expect(normalIcon.isTemplate)
-        #expect(pausedIcon.isTemplate)
         #expect(conflictIcon.isTemplate)
     }
 

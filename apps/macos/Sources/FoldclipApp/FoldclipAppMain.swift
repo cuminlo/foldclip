@@ -72,19 +72,14 @@ final class FoldclipServices {
                 focusRestorer: focusRestorer
             )
         )
-        hotKeys = GlobalHotKeyManager(preferences: preferences, handler: Self.handleHotKey(store: store, preferences: preferences, panel: panel))
+        hotKeys = GlobalHotKeyManager(preferences: preferences, handler: Self.handleHotKey(panel: panel))
     }
 
     /// Menu actions; both windows are singletons that are re-shown on every activation.
     private func statusActions() -> StatusBarController.Actions {
-        let toggleRecording = { [preferences, panel] in
-            preferences.setRecordingPaused(!preferences.preferences.recordingPaused)
-            panel.showNotice(preferences.preferences.recordingPaused ? "已暂停录制" : "已恢复录制")
-        }
-        return StatusBarController.Actions(
+        StatusBarController.Actions(
             openHistory: { [panel] in panel.show(mode: .history) },
             openSnippets: { [panel] in panel.show(mode: .snippets) },
-            toggleRecording: toggleRecording,
             clearHistory: { [panel] in panel.clearHistoryWithConfirmation() },
             openSnippetManager: { [weak self] in self?.snippetManagerWindow.show() },
             openPreferences: { [weak self] in self?.preferencesWindow.show() },
@@ -103,8 +98,6 @@ final class FoldclipServices {
     }
 
     private static func handleHotKey(
-        store: FoldclipStore,
-        preferences: LocalPreferencesStore,
         panel: FloatingPanelController
     ) -> @MainActor (HotkeyAction) -> Void {
         { action in
@@ -113,8 +106,6 @@ final class FoldclipServices {
                 panel.show(mode: .history)
             case .openSnippets:
                 panel.show(mode: .snippets)
-            case .toggleRecording:
-                preferences.setRecordingPaused(!preferences.preferences.recordingPaused)
             case .clearHistory:
                 panel.clearHistoryWithConfirmation()
             }

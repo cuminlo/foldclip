@@ -74,22 +74,19 @@ public struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
     public static let openSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.command, .shift])
 }
 
-/// The four global hotkey groups. A `nil` binding disables that shortcut.
+/// The three global hotkey groups. A `nil` binding disables that shortcut.
 public struct HotkeyBindings: Codable, Equatable, Hashable, Sendable {
     public var openHistory: HotkeyShortcut?
     public var openSnippets: HotkeyShortcut?
-    public var toggleRecording: HotkeyShortcut?
     public var clearHistory: HotkeyShortcut?
 
     public init(
         openHistory: HotkeyShortcut? = HotkeyShortcut.openHistoryDefault,
         openSnippets: HotkeyShortcut? = HotkeyShortcut.openSnippetsDefault,
-        toggleRecording: HotkeyShortcut? = nil,
         clearHistory: HotkeyShortcut? = nil
     ) {
         self.openHistory = openHistory
         self.openSnippets = openSnippets
-        self.toggleRecording = toggleRecording
         self.clearHistory = clearHistory
     }
 }
@@ -127,7 +124,6 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     /// Explicit Sync Folder path; `nil` lets the core resolve its default.
     public var customSyncFolderPath: String?
     public var hotkeys: HotkeyBindings = HotkeyBindings()
-    public var recordingPaused: Bool = false
     public var panelPositionMode: PanelPositionMode = .followCursor
     public var lastPanelOrigin: PanelOrigin?
     public var autoPasteEnabled: Bool = true
@@ -152,7 +148,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, customSyncFolderPath, hotkeys, recordingPaused, panelPositionMode, lastPanelOrigin
+        case schemaVersion, customSyncFolderPath, hotkeys, panelPositionMode, lastPanelOrigin
         case autoPasteEnabled, promoteOnPaste, includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
         case showShortcutHints, skipClearHistoryConfirmation
         case theme, respectSensitiveMarkers, blockedBundleIdentifiers, recordSourceApplication, recordDeviceName
@@ -171,9 +167,6 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         customSyncFolderPath = Self.normalizeSyncFolderPath(value(.customSyncFolderPath) as String?)
         if let bindings: HotkeyBindings = value(.hotkeys) {
             hotkeys = bindings
-        }
-        if let paused: Bool = value(.recordingPaused) {
-            recordingPaused = paused
         }
         if let mode: PanelPositionMode = value(.panelPositionMode) {
             panelPositionMode = mode
@@ -300,14 +293,6 @@ public final class LocalPreferencesStore {
     public func reset() {
         preferences = LocalPreferences()
         persist()
-    }
-
-    public func setRecordingPaused(_ paused: Bool) {
-        update { $0.recordingPaused = paused }
-    }
-
-    public func toggleRecordingPaused() {
-        setRecordingPaused(!preferences.recordingPaused)
     }
 
     public func setCustomSyncFolderPath(_ path: String?) {

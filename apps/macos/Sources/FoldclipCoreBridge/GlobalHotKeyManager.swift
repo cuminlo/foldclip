@@ -8,7 +8,6 @@ import Observation
 public enum HotkeyAction: Int, CaseIterable, Hashable, Sendable {
     case openHistory = 1
     case openSnippets = 2
-    case toggleRecording = 3
     case clearHistory = 4
 
     /// Title shown in the status bar menu.
@@ -16,7 +15,6 @@ public enum HotkeyAction: Int, CaseIterable, Hashable, Sendable {
         switch self {
         case .openHistory: return "打开剪贴板历史"
         case .openSnippets: return "打开片段列表"
-        case .toggleRecording: return "暂停 / 恢复录制"
         case .clearHistory: return "清空历史"
         }
     }
@@ -187,7 +185,6 @@ public extension HotkeyBindings {
         [
             (.openHistory, openHistory),
             (.openSnippets, openSnippets),
-            (.toggleRecording, toggleRecording),
             (.clearHistory, clearHistory),
         ]
     }
@@ -196,7 +193,6 @@ public extension HotkeyBindings {
         switch action {
         case .openHistory: return openHistory
         case .openSnippets: return openSnippets
-        case .toggleRecording: return toggleRecording
         case .clearHistory: return clearHistory
         }
     }
@@ -205,7 +201,6 @@ public extension HotkeyBindings {
         switch action {
         case .openHistory: openHistory = shortcut
         case .openSnippets: openSnippets = shortcut
-        case .toggleRecording: toggleRecording = shortcut
         case .clearHistory: clearHistory = shortcut
         }
     }

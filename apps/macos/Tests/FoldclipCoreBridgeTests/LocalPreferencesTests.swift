@@ -14,9 +14,7 @@ struct LocalPreferencesTests {
         #expect(prefs.customSyncFolderPath == nil)
         #expect(prefs.hotkeys.openHistory == .openHistoryDefault)
         #expect(prefs.hotkeys.openSnippets == .openSnippetsDefault)
-        #expect(prefs.hotkeys.toggleRecording == nil)
         #expect(prefs.hotkeys.clearHistory == nil)
-        #expect(prefs.recordingPaused == false)
         #expect(prefs.panelPositionMode == .followCursor)
         #expect(prefs.lastPanelOrigin == nil)
         #expect(PanelPositionMode.allCases.contains(.rememberLastPosition))
@@ -53,8 +51,7 @@ struct LocalPreferencesTests {
         var prefs = LocalPreferences()
         prefs.customSyncFolderPath = "/Volumes/Sync/foldclip"
         prefs.hotkeys.openHistory = HotkeyShortcut(keyCode: 0x06, modifiers: [.command, .option])
-        prefs.hotkeys.toggleRecording = HotkeyShortcut(keyCode: 0x11, modifiers: [.control, .option])
-        prefs.recordingPaused = true
+        prefs.hotkeys.clearHistory = HotkeyShortcut(keyCode: 0x11, modifiers: [.control, .option])
         prefs.panelPositionMode = .rememberLastPosition
         prefs.lastPanelOrigin = PanelOrigin(x: 120.5, y: 340.25)
         prefs.autoPasteEnabled = false
@@ -79,7 +76,6 @@ struct LocalPreferencesTests {
         """
         let prefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(json.utf8))
 
-        #expect(prefs.recordingPaused == false)
         #expect(prefs.theme == .system)
         #expect(prefs.customSyncFolderPath == nil)
         #expect(prefs.hotkeys == HotkeyBindings())
@@ -93,6 +89,54 @@ struct LocalPreferencesTests {
         let badOriginPrefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(badOriginJson.utf8))
         #expect(badOriginPrefs.panelPositionMode == .rememberLastPosition)
         #expect(badOriginPrefs.lastPanelOrigin == nil)
+    }
+
+    @MainActor
+    @Test("Legacy preferences JSON containing recordingPaused and toggleRecording decodes cleanly and preserves other settings")
+    func decodesLegacyPausedAndToggleRecordingFields() throws {
+        let customHistory = HotkeyShortcut(keyCode: 0x06, modifiers: [.command, .option])
+        let customSnippets = HotkeyShortcut(keyCode: 0x0F, modifiers: [.control, .option])
+        let customClear = HotkeyShortcut(keyCode: 0x08, modifiers: [.command, .shift])
+        let legacyJson = """
+        {
+            "schemaVersion": 2,
+            "customSyncFolderPath": "/Volumes/Sync/foldclip",
+            "recordingPaused": true,
+            "theme": "dark",
+            "autoPasteEnabled": false,
+            "blockedBundleIdentifiers": ["com.example.secret"],
+            "hotkeys": {
+                "openHistory": {"keyCode": 6, "modifiers": ["command", "option"]},
+                "openSnippets": {"keyCode": 15, "modifiers": ["control", "option"]},
+                "toggleRecording": {"keyCode": 17, "modifiers": ["command", "option"]},
+                "clearHistory": {"keyCode": 8, "modifiers": ["command", "shift"]}
+            }
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(LocalPreferences.self, from: Data(legacyJson.utf8))
+        #expect(decoded.customSyncFolderPath == "/Volumes/Sync/foldclip")
+        #expect(decoded.theme == .dark)
+        #expect(decoded.autoPasteEnabled == false)
+        #expect(decoded.blockedBundleIdentifiers == ["com.example.secret"])
+        #expect(decoded.hotkeys.openHistory == customHistory)
+        #expect(decoded.hotkeys.openSnippets == customSnippets)
+        #expect(decoded.hotkeys.clearHistory == customClear)
+
+        let suite = TestFixtures.makeUserDefaults()
+        let defaults = suite.defaults
+        defer { defaults.removePersistentDomain(forName: suite.suiteName) }
+        defaults.set(Data(legacyJson.utf8), forKey: LocalPreferences.defaultsKey)
+
+        let store = LocalPreferencesStore(defaults: defaults)
+        #expect(store.preferences == decoded)
+
+        store.update { $0.promoteOnPaste = false }
+        let persistedData = try #require(defaults.data(forKey: LocalPreferences.defaultsKey))
+        let persistedJSON = try #require(try JSONSerialization.jsonObject(with: persistedData) as? [String: Any])
+        #expect(persistedJSON["recordingPaused"] == nil)
+        let persistedHotkeys = try #require(persistedJSON["hotkeys"] as? [String: Any])
+        #expect(persistedHotkeys["toggleRecording"] == nil)
     }
 
     @Test("Sync folder paths are normalized: trimmed, ~ expanded, trailing slash dropped, blank → nil")
@@ -118,7 +162,6 @@ struct LocalPreferencesTests {
         #expect(store.preferences == LocalPreferences())
         store.update { prefs in
             prefs.theme = .dark
-            prefs.recordingPaused = true
             prefs.hotkeys.clearHistory = HotkeyShortcut(keyCode: 0x08, modifiers: [.command, .shift])
         }
         store.setCustomSyncFolderPath("~/Sync/foldclip")
@@ -153,13 +196,9 @@ struct LocalPreferencesTests {
     }
 
     @MainActor
-    @Test("Recording pause toggles and blocklist helpers behave")
-    func pauseAndBlocklistHelpers() {
+    @Test("Blocklist helpers behave")
+    func blocklistHelpers() {
         let store = LocalPreferencesStore(defaults: TestFixtures.makeUserDefaults().defaults)
-        store.toggleRecordingPaused()
-        #expect(store.preferences.recordingPaused)
-        store.setRecordingPaused(false)
-        #expect(store.preferences.recordingPaused == false)
 
         store.addBlockedBundleIdentifier("com.example.secrets")
         #expect(store.isBlocked(bundleIdentifier: "COM.Example.Secrets"))
@@ -185,7 +224,6 @@ struct LocalPreferencesTests {
         #expect(prefs.schemaVersion == 2)
         #expect(prefs.hotkeys.openHistory == .openHistoryDefault)
         #expect(prefs.hotkeys.openSnippets == .openSnippetsDefault)
-        #expect(prefs.hotkeys.toggleRecording == nil)
         #expect(prefs.hotkeys.clearHistory == nil)
     }
 
@@ -193,7 +231,6 @@ struct LocalPreferencesTests {
     func preservesV1CustomHotkeys() throws {
         let swappedHistory = HotkeyShortcut(keyCode: 0x0B, modifiers: [.control, .shift])
         let swappedSnippets = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
-        let toggle = HotkeyShortcut(keyCode: 0x11, modifiers: [.command, .option])
         let clear = HotkeyShortcut(keyCode: 0x08, modifiers: [.command, .shift])
 
         let json = """
@@ -212,7 +249,6 @@ struct LocalPreferencesTests {
         #expect(prefs.schemaVersion == 2)
         #expect(prefs.hotkeys.openHistory == swappedHistory)
         #expect(prefs.hotkeys.openSnippets == swappedSnippets)
-        #expect(prefs.hotkeys.toggleRecording == toggle)
         #expect(prefs.hotkeys.clearHistory == clear)
     }
 
@@ -306,7 +342,6 @@ struct LocalPreferencesTests {
         #expect(reloaded.preferences.schemaVersion == 2)
         #expect(reloaded.preferences.hotkeys.openHistory == .openHistoryDefault)
         #expect(reloaded.preferences.hotkeys.openSnippets == .openSnippetsDefault)
-        #expect(reloaded.preferences.hotkeys.toggleRecording == nil)
         #expect(reloaded.preferences.hotkeys.clearHistory == nil)
     }
 }

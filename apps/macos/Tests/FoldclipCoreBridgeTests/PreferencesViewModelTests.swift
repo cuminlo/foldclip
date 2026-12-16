@@ -251,29 +251,30 @@ struct PreferencesViewModelTests {
         let model = PreferencesViewModel(store: store, preferences: fixture.preferences, notifyShortcutsChanged: { notified += 1 })
 
         let custom = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option])
-        try model.assignShortcut(custom, to: .toggleRecording)
-        #expect(model.shortcut(for: .toggleRecording) == custom)
-        #expect(fixture.preferences.preferences.hotkeys.toggleRecording == custom)
+        try model.assignShortcut(custom, to: .clearHistory)
+        #expect(model.shortcut(for: .clearHistory) == custom)
+        #expect(fixture.preferences.preferences.hotkeys.clearHistory == custom)
         #expect(model.shortcutConflict == nil)
         #expect(notified == 1)
 
         // A fresh store instance sees the persisted binding.
         let reloaded = LocalPreferencesStore(defaults: fixture.defaults)
-        #expect(reloaded.preferences.hotkeys.toggleRecording == custom)
+        #expect(reloaded.preferences.hotkeys.clearHistory == custom)
 
         model.clearShortcut(for: .clearHistory)
         #expect(model.shortcut(for: .clearHistory) == nil)
         #expect(fixture.preferences.preferences.hotkeys.clearHistory == nil)
         #expect(notified == 2)
 
-        // Re-assigning the same combination to the same group is not a conflict.
-        try model.assignShortcut(custom, to: .toggleRecording)
-        #expect(notified == 3)
+        // Re-assigning a combination to clearHistory notifies and keeps no conflict.
+        try model.assignShortcut(custom, to: .clearHistory)
+        try model.assignShortcut(custom, to: .clearHistory)
+        #expect(notified == 4)
 
         model.restoreDefaultShortcuts()
         #expect(fixture.preferences.preferences.hotkeys == HotkeyBindings())
         #expect(model.shortcut(for: .clearHistory) == HotkeyBindings().clearHistory)
-        #expect(notified == 4)
+        #expect(notified == 5)
     }
 
     @Test("Recorder events: modifiers-only keys are ignored, Esc cancels, a valid combination is captured")

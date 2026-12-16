@@ -69,7 +69,7 @@ struct GlobalHotKeyManagerTests {
         #expect(manager.registeredActions == [.openHistory, .openSnippets])
         #expect(manager.registrationErrors.isEmpty)
         #expect(manager.lastError == nil)
-        #expect(manager.shortcut(for: .toggleRecording) == nil)
+        #expect(manager.shortcut(for: .clearHistory) == nil)
     }
 
     @MainActor
@@ -100,16 +100,16 @@ struct GlobalHotKeyManagerTests {
         manager.start()
 
         manager.preferences.update { prefs in
-            prefs.hotkeys.toggleRecording = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift])
+            prefs.hotkeys.clearHistory = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift])
             prefs.hotkeys.openHistory = nil
         }
         manager.refresh()
 
         // Every action is unregistered first, then only the live bindings come back.
         #expect(Set(registrar.unregistered) == Set(HotkeyAction.allCases))
-        #expect(registrar.registrations.map(\.action) == [.openSnippets, .toggleRecording])
+        #expect(registrar.registrations.map(\.action) == [.openSnippets, .clearHistory])
         #expect(registrar.registrations.last?.modifiers == Int(cmdKey | optionKey | shiftKey))
-        #expect(manager.registeredActions == [.openSnippets, .toggleRecording])
+        #expect(manager.registeredActions == [.openSnippets, .clearHistory])
         #expect(manager.shortcut(for: .openHistory) == nil)
     }
 
@@ -236,9 +236,9 @@ struct GlobalHotKeyManagerTests {
     @Test("Ordered bindings follow the menu order and keep nil for disabled shortcuts")
     func orderedBindings() {
         var bindings = HotkeyBindings()
-        bindings.toggleRecording = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option])
+        bindings.clearHistory = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option])
 
         #expect(bindings.orderedBindings.map(\.action) == HotkeyAction.allCases)
-        #expect(bindings.orderedBindings.map(\.shortcut) == [HotkeyShortcut.openHistoryDefault, HotkeyShortcut.openSnippetsDefault, bindings.toggleRecording, nil])
+        #expect(bindings.orderedBindings.map(\.shortcut) == [HotkeyShortcut.openHistoryDefault, HotkeyShortcut.openSnippetsDefault, bindings.clearHistory])
     }
 }
