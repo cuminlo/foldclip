@@ -1,7 +1,13 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
+import SQLite3
 import Testing
+import UniformTypeIdentifiers
 import FoldclipCoreBridge
+
+private let maccySQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 @MainActor
 @Suite("PreferencesViewModel")
@@ -14,6 +20,25 @@ struct PreferencesViewModelTests {
         let preferences: LocalPreferencesStore
         let defaults: UserDefaults
         let suiteName: String
+    }
+
+    private struct MaccyFixtureContent {
+        let type: String
+        let value: Data
+    }
+
+    private struct MaccyFixtureItem {
+        let primaryKey: Int64
+        let application: String?
+        let firstCopiedAt: Double?
+        let lastCopiedAt: Double?
+        let pin: String?
+        let title: String?
+        let contents: [MaccyFixtureContent]
+    }
+
+    private enum MaccyFixtureError: Error {
+        case sqlite(String)
     }
 
     private func makeFixture() throws -> Fixture {
@@ -683,5 +708,613 @@ struct PreferencesViewModelTests {
             try model.importClipySnippetsXML(from: missingURL)
         }
         #expect(model.importErrorMessage != nil)
+    }
+
+    // MARK: - External Import (Maccy Storage.sqlite)
+
+    @Test("Maccy default database paths prioritize the sandboxed container and fall back to Application Support")
+    func maccyDefaultDatabasePaths() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        #expect(PreferencesViewModel.defaultMaccyDatabaseURLs.map(\.path) == [
+            home.appendingPathComponent(
+                "Library/Containers/org.p0deje.Maccy/Data/Library/Application Support/Maccy/Storage.sqlite"
+            ).path,
+            home.appendingPathComponent("Library/Application Support/Maccy/Storage.sqlite").path,
+        ])
+    }
+
+    @Test("Maccy detection visibility follows standard candidates and flags unreadable databases for picker authorization")
+    func maccyDetectionVisibility() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let sandboxURL = fixture.root.appendingPathComponent("sandbox/Storage.sqlite")
+        let nonSandboxURL = fixture.root.appendingPathComponent("unsandboxed/Storage.sqlite")
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            maccyDatabaseCandidates: [sandboxURL, nonSandboxURL]
+        )
+        model.load()
+        #expect(!model.isMaccyImportAvailable)
+        #expect(model.maccyDatabaseURL == nil)
+        #expect(!model.maccyImportNeedsAuthorization)
+
+        try FileManager.default.createDirectory(
+            at: nonSandboxURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data().write(to: nonSandboxURL)
+        model.refreshStorage()
+        #expect(model.isMaccyImportAvailable)
+        #expect(model.maccyDatabaseURL == nonSandboxURL)
+        #expect(!model.maccyImportNeedsAuthorization)
+
+        try FileManager.default.createDirectory(
+            at: sandboxURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data().write(to: sandboxURL)
+        model.refreshStorage()
+        #expect(model.isMaccyImportAvailable)
+        #expect(model.maccyDatabaseURL == sandboxURL)
+        #expect(!model.maccyImportNeedsAuthorization)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sandboxURL.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sandboxURL.path) }
+        model.refreshStorage()
+        #expect(model.isMaccyImportAvailable)
+        #expect(model.maccyDatabaseURL == sandboxURL)
+        #expect(model.maccyImportNeedsAuthorization)
+        #expect(throws: MaccyImportError.authorizationRequired) {
+            try model.prepareMaccyImport()
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.pendingMaccyImport == nil)
+        #expect(throws: MaccyImportError.authorizationRequired) {
+            try model.prepareMaccyImport(from: sandboxURL)
+        }
+        #expect(model.maccyImportNeedsAuthorization)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sandboxURL.path)
+        try FileManager.default.removeItem(at: sandboxURL)
+        model.refreshStorage()
+        #expect(model.isMaccyImportAvailable)
+        #expect(model.maccyDatabaseURL == nonSandboxURL)
+        #expect(!model.maccyImportNeedsAuthorization)
+
+        try FileManager.default.removeItem(at: nonSandboxURL)
+        model.refreshStorage()
+        #expect(!model.isMaccyImportAvailable)
+        #expect(model.maccyDatabaseURL == nil)
+    }
+
+    @Test("Importing Maccy Storage.sqlite converts formats, maps pins, preserves timestamp and provenance, filters orphans, and deduplicates")
+    func importMaccyStorageEndToEnd() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let databaseURL = fixture.root.appendingPathComponent("maccy/Storage.sqlite")
+        let baseMs = (Int64(Date().timeIntervalSince1970) - 3_600) * 1_000
+        func coreDataTimestamp(_ unixMs: Int64) -> Double {
+            Double(unixMs) / 1_000.0 - 978_307_200.0
+        }
+        let heic = try #require(makeHEICData())
+        let items: [MaccyFixtureItem] = [
+            MaccyFixtureItem(
+                primaryKey: 1984,
+                application: "com.example.editor",
+                firstCopiedAt: coreDataTimestamp(baseMs - 5_000),
+                lastCopiedAt: coreDataTimestamp(baseMs),
+                pin: nil,
+                title: "Maccy Custom Title",
+                contents: [MaccyFixtureContent(type: "public.utf8-plain-text", value: Data("Plain history text".utf8))]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1985,
+                application: "com.example.editor",
+                firstCopiedAt: coreDataTimestamp(baseMs + 5_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 5_000),
+                pin: "b",
+                title: "Pinned Custom Title",
+                contents: [MaccyFixtureContent(type: "public.utf8-plain-text", value: Data("Pinned plain text".utf8))]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1986,
+                application: "com.example.note",
+                firstCopiedAt: coreDataTimestamp(baseMs + 1_000),
+                lastCopiedAt: nil,
+                pin: "",
+                title: "RTF Custom Title",
+                contents: [MaccyFixtureContent(
+                    type: "public.rtf",
+                    value: Data(#"{\rtf1\ansi\deff0 Rich text body}"#.utf8)
+                )]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1987,
+                application: nil,
+                firstCopiedAt: coreDataTimestamp(baseMs + 2_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 2_000),
+                pin: nil,
+                title: "HTML Custom Title",
+                contents: [MaccyFixtureContent(
+                    type: "public.html",
+                    value: Data("<html><body><p>HTML <b>body</b> text</p></body></html>".utf8)
+                )]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1988,
+                application: "com.apple.Preview",
+                firstCopiedAt: coreDataTimestamp(baseMs + 3_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 3_000),
+                pin: nil,
+                title: "TIFF Custom Title",
+                contents: [MaccyFixtureContent(type: "public.tiff", value: TestFixtures.tiffData())]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1989,
+                application: nil,
+                firstCopiedAt: coreDataTimestamp(baseMs + 4_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 4_000),
+                pin: nil,
+                title: "HEIC Custom Title",
+                contents: [MaccyFixtureContent(type: "public.heic", value: heic)]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1990,
+                application: nil,
+                firstCopiedAt: coreDataTimestamp(baseMs + 5_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 5_000),
+                pin: nil,
+                title: "PDF Custom Title",
+                contents: [MaccyFixtureContent(type: "com.adobe.pdf", value: Data("%PDF-1.4\n".utf8))]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1991,
+                application: nil,
+                firstCopiedAt: coreDataTimestamp(baseMs + 6_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 6_000),
+                pin: nil,
+                title: "File Custom Title",
+                contents: [MaccyFixtureContent(type: "public.file-url", value: Data("file:///tmp/not-a-clip.txt".utf8))]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1992,
+                application: nil,
+                firstCopiedAt: coreDataTimestamp(baseMs + 7_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 7_000),
+                pin: nil,
+                title: "Binary Custom Title",
+                contents: [MaccyFixtureContent(type: "public.data", value: Data([0x00, 0x01, 0x02, 0x03]))]
+            ),
+            MaccyFixtureItem(
+                primaryKey: 1993,
+                application: nil,
+                firstCopiedAt: coreDataTimestamp(baseMs + 8_000),
+                lastCopiedAt: coreDataTimestamp(baseMs + 8_000),
+                pin: nil,
+                title: "Blank Custom Title",
+                contents: [MaccyFixtureContent(type: "public.utf8-plain-text", value: Data(" \n\t ".utf8))]
+            ),
+        ]
+        try makeMaccyDatabase(
+            at: databaseURL,
+            items: items,
+            orphanContents: [MaccyFixtureContent(type: "public.utf8-plain-text", value: Data("Orphan content text".utf8))],
+            danglingContents: [MaccyFixtureContent(type: "public.utf8-plain-text", value: Data("Dangling content text".utf8))]
+        )
+
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            maccyDatabaseCandidates: [databaseURL]
+        )
+        model.load()
+        #expect(model.isMaccyImportAvailable)
+        #expect(model.maccyDatabaseURL == databaseURL)
+        #expect(!model.maccyImportNeedsAuthorization)
+        #expect(model.importSummaryMessage == nil)
+
+        let preview = try model.prepareMaccyImport()
+        #expect(preview.sourceURL == databaseURL)
+        #expect(preview.totalEntries == 10)
+        #expect(preview.pinnedEntries == 1)
+        #expect(preview.historyEntries == 9)
+        #expect(preview.maxHistoryItems == 1_000)
+        #expect(preview.maxHistoryAgeDays == 90)
+        #expect(model.pendingMaccyImport == preview)
+        #expect(model.isImporting == false)
+        let prompt = try #require(model.maccyImportPromptMessage)
+        #expect(prompt.contains("待导入 10 条"))
+        #expect(prompt.contains("历史 9 条"))
+        #expect(prompt.contains("置顶 1 条"))
+        #expect(prompt.contains("最多 1000 条"))
+        #expect(prompt.contains("最多 90 天"))
+        #expect(model.stats?.historyCount == 0)
+
+        let report = try model.confirmMaccyImport()
+        #expect(report.historyClipsImported == 5)
+        #expect(report.pinnedClipsImported == 1)
+        #expect(report.clipsDeduplicated == 0)
+        #expect(report.clipsSkipped == 0)
+        #expect(report.historyClipsPrunedByGc == 0)
+        #expect(model.pendingMaccyImport == nil)
+        #expect(model.importErrorMessage == nil)
+        #expect(model.lastImportReport == report)
+        let result = try #require(model.lastMaccyImportResult)
+        #expect(result.skippedUnsupported == 4)
+        #expect(result.totalSkipped == 4)
+        let summary = try #require(model.importSummaryMessage)
+        #expect(summary.contains("新增历史 5 条"))
+        #expect(summary.contains("新增置顶 1 条"))
+        #expect(summary.contains("跳过 4 条"))
+        #expect(!summary.contains("去重跳过"))
+        #expect(model.stats?.historyCount == 5)
+        #expect(model.stats?.pinnedCount == 1)
+
+        let overview = try #require(store.overview)
+        #expect(overview.visibleHistory.count == 5)
+        #expect(overview.pinned.count == 1)
+        let historyClips = overview.visibleHistory
+        let plainClip = try #require(textClip(containing: "Plain history text", in: historyClips, store: store))
+        #expect(plainClip.createdAtMs == baseMs)
+        #expect(plainClip.sourceApp == "com.example.editor")
+        #expect(plainClip.zone == .history)
+        let pinnedClip = try #require(textClip(containing: "Pinned plain text", in: overview.pinned, store: store))
+        #expect(pinnedClip.createdAtMs == baseMs + 5_000)
+        #expect(pinnedClip.sourceApp == "com.example.editor")
+        #expect(pinnedClip.zone == .pinned)
+        let rtfClip = try #require(textClip(containing: "Rich text body", in: historyClips, store: store))
+        #expect(rtfClip.createdAtMs == baseMs + 1_000)
+        #expect(rtfClip.sourceApp == "com.example.note")
+        let htmlClip = try #require(textClip(containing: "HTML body text", in: historyClips, store: store))
+        #expect(htmlClip.createdAtMs == baseMs + 2_000)
+        #expect(htmlClip.sourceApp == nil)
+
+        let imageClips = historyClips.filter { $0.kind == .image }
+        #expect(imageClips.count == 2)
+        #expect(imageClips.allSatisfy { $0.relativePath.hasSuffix(".png") })
+        #expect(Set(imageClips.map(\.createdAtMs)) == [baseMs + 3_000, baseMs + 4_000])
+        for imageClip in imageClips {
+            #expect(TestFixtures.isPNG(try store.clipImage(relativePath: imageClip.relativePath)))
+        }
+
+        let historyDate = utcDateString(milliseconds: baseMs, format: "yyyy-MM-dd/HHmmssSSS")
+        #expect(plainClip.relativePath.hasPrefix("history/\(historyDate)_"))
+        #expect(rtfClip.relativePath.hasPrefix("history/\(utcDateString(milliseconds: baseMs + 1_000, format: "yyyy-MM-dd/HHmmssSSS"))_"))
+        let pinnedDate = utcDateString(milliseconds: baseMs + 5_000, format: "yyyyMMdd'T'HHmmssSSS'Z'")
+        #expect(pinnedClip.relativePath.hasPrefix("pinned/\(pinnedDate)_"))
+
+        let plainSidecar = try sidecarText(for: plainClip, in: fixture.folderA)
+        #expect(plainSidecar.contains("schema = 1"))
+        #expect(plainSidecar.contains("created_at_ms = \(baseMs)"))
+        #expect(plainSidecar.contains("source_app = \"com.example.editor\""))
+        #expect(!plainSidecar.contains("Maccy Custom Title"))
+        #expect(!plainSidecar.contains("title"))
+        #expect(!plainSidecar.contains("pin"))
+        let pinnedSidecar = try sidecarText(for: pinnedClip, in: fixture.folderA)
+        #expect(pinnedSidecar.contains("created_at_ms = \(baseMs + 5_000)"))
+        #expect(pinnedSidecar.contains("source_app = \"com.example.editor\""))
+        #expect(!pinnedSidecar.contains("Pinned Custom Title"))
+        #expect(!pinnedSidecar.contains("pin"))
+        #expect(!sidecarExists(for: htmlClip, in: fixture.folderA))
+
+        let allText = try historyClips
+            .filter { $0.kind == .text }
+            .map { try store.clipText(relativePath: $0.relativePath) }
+        #expect(!allText.contains { $0.contains("Orphan content text") || $0.contains("Dangling content text") })
+
+        _ = try model.prepareMaccyImport(from: databaseURL)
+        let secondReport = try model.confirmMaccyImport()
+        #expect(secondReport.historyClipsImported == 0)
+        #expect(secondReport.pinnedClipsImported == 0)
+        #expect(secondReport.clipsDeduplicated == 6)
+        #expect(secondReport.clipsSkipped == 0)
+        #expect(model.lastMaccyImportResult?.skippedUnsupported == 4)
+        let secondSummary = try #require(model.importSummaryMessage)
+        #expect(secondSummary.contains("去重跳过 6 条"))
+        #expect(secondSummary.contains("跳过 4 条"))
+        #expect(!secondSummary.contains("新增历史"))
+        #expect(!secondSummary.contains("新增置顶"))
+        #expect(model.stats?.historyCount == 5)
+        #expect(model.stats?.pinnedCount == 1)
+    }
+
+    @Test("Maccy import reports missing, corrupt and cancelled imports without leaving pending state")
+    func maccyImportErrorFeedback() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let missingURL = fixture.root.appendingPathComponent("missing/Storage.sqlite")
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            maccyDatabaseCandidates: [missingURL]
+        )
+        model.load()
+        #expect(!model.isMaccyImportAvailable)
+        #expect(throws: MaccyImportError.databaseNotFound) {
+            try model.prepareMaccyImport()
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.pendingMaccyImport == nil)
+        #expect(throws: MaccyImportError.noPendingImport) {
+            try model.confirmMaccyImport()
+        }
+
+        let corruptURL = fixture.root.appendingPathComponent("corrupt/Storage.sqlite")
+        try FileManager.default.createDirectory(
+            at: corruptURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("not a sqlite database".utf8).write(to: corruptURL)
+        #expect(throws: MaccyImportError.self) {
+            try model.prepareMaccyImport(from: corruptURL)
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.pendingMaccyImport == nil)
+
+        let validURL = fixture.root.appendingPathComponent("valid/Storage.sqlite")
+        try makeMaccyDatabase(at: validURL, items: [], orphanContents: [], danglingContents: [])
+        let preview = try model.prepareMaccyImport(from: validURL)
+        #expect(preview.totalEntries == 0)
+        #expect(preview.pinnedEntries == 0)
+        #expect(preview.historyEntries == 0)
+        #expect(model.pendingMaccyImport == preview)
+        model.cancelMaccyImport()
+        #expect(model.pendingMaccyImport == nil)
+        #expect(throws: MaccyImportError.noPendingImport) {
+            try model.confirmMaccyImport()
+        }
+
+        _ = try model.prepareMaccyImport(from: validURL)
+        let emptyReport = try model.confirmMaccyImport()
+        #expect(emptyReport.historyClipsImported == 0)
+        #expect(emptyReport.pinnedClipsImported == 0)
+        #expect(model.importSummaryMessage == "导入完成：未发现可导入的条目。")
+    }
+
+    // MARK: - Maccy test helpers
+
+    private func makeMaccyDatabase(
+        at url: URL,
+        items: [MaccyFixtureItem],
+        orphanContents: [MaccyFixtureContent],
+        danglingContents: [MaccyFixtureContent]
+    ) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(
+            url.path,
+            &database,
+            SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
+            nil
+        ) == SQLITE_OK, let database else {
+            throw MaccyFixtureError.sqlite("无法创建测试数据库")
+        }
+        defer { sqlite3_close(database) }
+
+        try sqliteExec(
+            """
+            CREATE TABLE ZHISTORYITEM (
+                Z_PK INTEGER PRIMARY KEY,
+                ZAPPLICATION TEXT,
+                ZFIRSTCOPIEDAT REAL,
+                ZLASTCOPIEDAT REAL,
+                ZNUMBEROFCOPIES INTEGER,
+                ZPIN TEXT,
+                ZTITLE TEXT
+            );
+            CREATE TABLE ZHISTORYITEMCONTENT (
+                Z_PK INTEGER PRIMARY KEY,
+                ZTYPE TEXT,
+                ZVALUE BLOB,
+                ZITEM INTEGER
+            );
+            """,
+            database: database
+        )
+
+        let itemSQL = """
+        INSERT INTO ZHISTORYITEM (
+            Z_PK, ZAPPLICATION, ZFIRSTCOPIEDAT, ZLASTCOPIEDAT, ZNUMBEROFCOPIES, ZPIN, ZTITLE
+        ) VALUES (?, ?, ?, ?, 1, ?, ?)
+        """
+        var itemStatement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, itemSQL, -1, &itemStatement, nil) == SQLITE_OK,
+              let itemStatement else {
+            throw MaccyFixtureError.sqlite(sqliteMessage(database))
+        }
+        defer { sqlite3_finalize(itemStatement) }
+        for item in items {
+            sqlite3_reset(itemStatement)
+            sqlite3_clear_bindings(itemStatement)
+            sqlite3_bind_int64(itemStatement, 1, item.primaryKey)
+            bindText(item.application, index: 2, statement: itemStatement)
+            bindDouble(item.firstCopiedAt, index: 3, statement: itemStatement)
+            bindDouble(item.lastCopiedAt, index: 4, statement: itemStatement)
+            bindText(item.pin, index: 5, statement: itemStatement)
+            bindText(item.title, index: 6, statement: itemStatement)
+            guard sqlite3_step(itemStatement) == SQLITE_DONE else {
+                throw MaccyFixtureError.sqlite(sqliteMessage(database))
+            }
+        }
+
+        var nextContentPrimaryKey: Int64 = 1
+        for item in items {
+            for content in item.contents {
+                try insertMaccyContent(
+                    content,
+                    itemKey: item.primaryKey,
+                    primaryKey: nextContentPrimaryKey,
+                    database: database
+                )
+                nextContentPrimaryKey += 1
+            }
+        }
+        for content in orphanContents {
+            try insertMaccyContent(
+                content,
+                itemKey: nil,
+                primaryKey: nextContentPrimaryKey,
+                database: database
+            )
+            nextContentPrimaryKey += 1
+        }
+        for content in danglingContents {
+            try insertMaccyContent(
+                content,
+                itemKey: 999_999,
+                primaryKey: nextContentPrimaryKey,
+                database: database
+            )
+            nextContentPrimaryKey += 1
+        }
+    }
+
+    private func insertMaccyContent(
+        _ content: MaccyFixtureContent,
+        itemKey: Int64?,
+        primaryKey: Int64,
+        database: OpaquePointer
+    ) throws {
+        let sql = "INSERT INTO ZHISTORYITEMCONTENT (Z_PK, ZTYPE, ZVALUE, ZITEM) VALUES (?, ?, ?, ?)"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw MaccyFixtureError.sqlite(sqliteMessage(database))
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, primaryKey)
+        bindText(content.type, index: 2, statement: statement)
+        content.value.withUnsafeBytes { buffer in
+            _ = sqlite3_bind_blob(
+                statement,
+                3,
+                buffer.baseAddress,
+                Int32(content.value.count),
+                maccySQLiteTransient
+            )
+        }
+        if let itemKey {
+            sqlite3_bind_int64(statement, 4, itemKey)
+        } else {
+            sqlite3_bind_null(statement, 4)
+        }
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw MaccyFixtureError.sqlite(sqliteMessage(database))
+        }
+    }
+
+    private func sqliteExec(_ sql: String, database: OpaquePointer) throws {
+        var errorPointer: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(database, sql, nil, nil, &errorPointer)
+        guard rc == SQLITE_OK else {
+            let message = errorPointer.map { String(cString: $0) } ?? sqliteMessage(database)
+            sqlite3_free(errorPointer)
+            throw MaccyFixtureError.sqlite(message)
+        }
+    }
+
+    private func sqliteMessage(_ database: OpaquePointer) -> String {
+        String(cString: sqlite3_errmsg(database))
+    }
+
+    private func bindText(_ value: String?, index: Int32, statement: OpaquePointer) {
+        if let value {
+            value.withCString { pointer in
+                _ = sqlite3_bind_text(statement, index, pointer, -1, maccySQLiteTransient)
+            }
+        } else {
+            sqlite3_bind_null(statement, index)
+        }
+    }
+
+    private func bindDouble(_ value: Double?, index: Int32, statement: OpaquePointer) {
+        if let value {
+            sqlite3_bind_double(statement, index, value)
+        } else {
+            sqlite3_bind_null(statement, index)
+        }
+    }
+
+    private func makeHEICData() -> Data? {
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 2,
+            pixelsHigh: 2,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        let color = NSColor(deviceRed: 0.8, green: 0.1, blue: 0.2, alpha: 1)
+        for y in 0..<2 {
+            for x in 0..<2 {
+                bitmap.setColor(color, atX: x, y: y)
+            }
+        }
+        guard let sourceData = bitmap.representation(using: .tiff, properties: [:]),
+              let source = CGImageSourceCreateWithData(sourceData as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output as CFMutableData,
+            UTType.heic.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            return nil
+        }
+        return output as Data
+    }
+
+    private func textClip(
+        containing needle: String,
+        in clips: [ClipSummary],
+        store: FoldclipStore
+    ) -> ClipSummary? {
+        clips.first { clip in
+            clip.kind == .text
+                && ((try? store.clipText(relativePath: clip.relativePath))?.contains(needle) ?? false)
+        }
+    }
+
+    private func utcDateString(milliseconds: Int64, format: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = format
+        return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000.0))
+    }
+
+    private func sidecarURL(for clip: ClipSummary, in folder: URL) -> URL {
+        folder
+            .appendingPathComponent(clip.relativePath)
+            .deletingPathExtension()
+            .appendingPathExtension("meta.toml")
+    }
+
+    private func sidecarText(for clip: ClipSummary, in folder: URL) throws -> String {
+        try String(contentsOf: sidecarURL(for: clip, in: folder), encoding: .utf8)
+    }
+
+    private func sidecarExists(for clip: ClipSummary, in folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: sidecarURL(for: clip, in: folder).path)
     }
 }

@@ -436,8 +436,17 @@ private struct SyncStorageTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: FoldclipTheme.Spacing.sm) {
+                    if model.isMaccyImportAvailable {
+                        Button("从 Maccy 导入") { beginMaccyImport() }
+                            .disabled(model.isImporting)
+                    }
                     Button("导入 Clipy snippets.xml…") { chooseClipySnippetsFile() }
                         .disabled(model.isImporting)
+                }
+                if model.maccyImportNeedsAuthorization {
+                    Text("无法直接读取 Maccy 数据，点击「从 Maccy 导入」后将打开文件选择器，请选择 Storage.sqlite 以授权访问。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 if let importSummary = model.importSummaryMessage {
                     Label(importSummary, systemImage: "checkmark.circle")
@@ -467,12 +476,56 @@ private struct SyncStorageTab: View {
         .onAppear {
             model.refreshStorage()
         }
+        .alert("从 Maccy 导入", isPresented: $model.isMaccyImportPresented) {
+            Button("取消", role: .cancel) {
+                model.cancelMaccyImport()
+            }
+            Button("开始导入") {
+                model.isMaccyImportPresented = false
+                _ = try? model.confirmMaccyImport()
+            }
+        } message: {
+            Text(model.maccyImportPromptMessage ?? "")
+        }
     }
 
     private func statRow(_ title: String, value: String) -> some View {
         LabeledContent(title) {
             Text(value)
                 .monospacedDigit()
+        }
+    }
+
+    private func beginMaccyImport() {
+        if model.maccyImportNeedsAuthorization {
+            chooseMaccyDatabaseFile()
+            return
+        }
+        do {
+            _ = try model.prepareMaccyImport()
+            model.isMaccyImportPresented = true
+        } catch MaccyImportError.authorizationRequired {
+            chooseMaccyDatabaseFile()
+        } catch {
+            // The view model publishes the user-facing message in `importErrorMessage`.
+        }
+    }
+
+    private func chooseMaccyDatabaseFile() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 Maccy Storage.sqlite"
+        panel.prompt = "选择"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        if let url = model.maccyDatabaseURL {
+            panel.directoryURL = url.deletingLastPathComponent()
+        }
+        panel.begin { [model] response in
+            guard response == .OK, let url = panel.url else { return }
+            if (try? model.prepareMaccyImport(from: url)) != nil {
+                model.isMaccyImportPresented = true
+            }
         }
     }
 

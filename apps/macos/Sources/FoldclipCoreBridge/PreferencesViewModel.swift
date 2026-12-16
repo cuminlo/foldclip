@@ -90,6 +90,11 @@ public final class PreferencesViewModel {
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
     )!
 
+    /// Standard Maccy database locations: sandboxed release first, non-sandboxed build fallback.
+    public nonisolated static var defaultMaccyDatabaseURLs: [URL] {
+        MaccyImporter.defaultDatabaseURLs
+    }
+
     public let store: FoldclipStore
     public let preferences: LocalPreferencesStore
     /// Key-down monitor used by the Shortcuts tab while a combination is being recorded.
@@ -103,6 +108,7 @@ public final class PreferencesViewModel {
     /// instead of waiting for its preference observer.
     @ObservationIgnored private let notifyShortcutsChanged: () -> Void
     @ObservationIgnored private let resolveApplication: @MainActor (String) -> ResolvedApplicationInfo
+    @ObservationIgnored private let maccyDatabaseCandidates: [URL]
     @ObservationIgnored private var isResolvingBlockedApplications = false
 
     /// Text fields being edited; `appliedConfig` is what `config.toml` last held.
@@ -123,6 +129,13 @@ public final class PreferencesViewModel {
     public private(set) var lastImportReport: ExternalImportReport?
     public private(set) var importSummaryMessage: String?
     public private(set) var importErrorMessage: String?
+    /// Detected Maccy `Storage.sqlite`, if one of the standard locations exists.
+    public private(set) var maccyDatabaseURL: URL?
+    /// Whether the detected database exists but cannot be read directly, so the picker must authorize access.
+    public private(set) var maccyImportNeedsAuthorization = false
+    public private(set) var pendingMaccyImport: MaccyImportPreview?
+    public var isMaccyImportPresented = false
+    public private(set) var lastMaccyImportResult: MaccyImportResult?
     /// The group whose last recording collided with another group's shortcut.
     public private(set) var shortcutConflict: ShortcutConflict?
     /// The group currently being recorded by `ShortcutRecorderControl`.
@@ -136,7 +149,8 @@ public final class PreferencesViewModel {
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
         copyToPasteboard: ((String) -> Void)? = nil,
         notifyShortcutsChanged: @escaping () -> Void = {},
-        resolveApplication: @escaping @MainActor (String) -> ResolvedApplicationInfo = PreferencesViewModel.resolveWorkspaceApplication
+        resolveApplication: @escaping @MainActor (String) -> ResolvedApplicationInfo = PreferencesViewModel.resolveWorkspaceApplication,
+        maccyDatabaseCandidates: [URL] = PreferencesViewModel.defaultMaccyDatabaseURLs
     ) {
         self.store = store
         self.preferences = preferences
@@ -146,6 +160,7 @@ public final class PreferencesViewModel {
         self.copyToPasteboard = copyToPasteboard ?? { NSPasteboard.general.copyString($0) }
         self.notifyShortcutsChanged = notifyShortcutsChanged
         self.resolveApplication = resolveApplication
+        self.maccyDatabaseCandidates = maccyDatabaseCandidates
     }
 
     // MARK: - Lifecycle
@@ -181,6 +196,22 @@ public final class PreferencesViewModel {
 
     public func refreshStorage() {
         localCacheBytes = store.localCacheByteCount()
+        refreshMaccyImportAvailability()
+    }
+
+    public var isMaccyImportAvailable: Bool {
+        maccyDatabaseURL != nil
+    }
+
+    public var maccyImportPromptMessage: String? {
+        pendingMaccyImport.map(Self.formatMaccyImportPrompt)
+    }
+
+    /// Refreshes detection of Maccy's default sandboxed and non-sandboxed database locations.
+    public func refreshMaccyImportAvailability() {
+        let detected = MaccyImporter.detectDatabase(in: maccyDatabaseCandidates)
+        maccyDatabaseURL = detected?.url
+        maccyImportNeedsAuthorization = detected?.needsAuthorization ?? false
     }
 
     // MARK: - Shared config (config.toml)
@@ -524,6 +555,8 @@ public final class PreferencesViewModel {
 
     private func clearImportFeedback() {
         lastImportReport = nil
+        lastMaccyImportResult = nil
+        pendingMaccyImport = nil
         importSummaryMessage = nil
         importErrorMessage = nil
     }
@@ -555,7 +588,114 @@ public final class PreferencesViewModel {
         }
     }
 
+    @discardableResult
+    public func prepareMaccyImport(from url: URL? = nil) throws -> MaccyImportPreview {
+        let sourceURL = url ?? maccyDatabaseURL
+        isImporting = true
+        defer { isImporting = false }
+        importErrorMessage = nil
+        lastError = nil
+        pendingMaccyImport = nil
+        lastImportReport = nil
+        lastMaccyImportResult = nil
+        importSummaryMessage = nil
+
+        do {
+            guard let sourceURL else {
+                throw MaccyImportError.databaseNotFound
+            }
+            let summary = try MaccyImporter.summary(from: sourceURL)
+            let history = try store.config().config.history
+            let preview = MaccyImportPreview(
+                sourceURL: sourceURL,
+                totalEntries: summary.totalEntries,
+                pinnedEntries: summary.pinnedEntries,
+                historyEntries: summary.historyEntries,
+                maxHistoryItems: history.maxItems,
+                maxHistoryAgeDays: history.maxAgeDays
+            )
+            pendingMaccyImport = preview
+            return preview
+        } catch {
+            pendingMaccyImport = nil
+            importErrorMessage = FoldclipStore.userFacingErrorMessage(for: error)
+            refreshMaccyImportAvailability()
+            throw error
+        }
+    }
+
+    public func cancelMaccyImport() {
+        isMaccyImportPresented = false
+        pendingMaccyImport = nil
+    }
+
+    @discardableResult
+    public func confirmMaccyImport() throws -> ExternalImportReport {
+        guard let preview = pendingMaccyImport else {
+            throw MaccyImportError.noPendingImport
+        }
+        pendingMaccyImport = nil
+        isImporting = true
+        defer { isImporting = false }
+        importErrorMessage = nil
+        lastError = nil
+
+        do {
+            let extraction = try MaccyImporter.extract(from: preview.sourceURL)
+            let report = try store.importExternalBatch(
+                ExternalImportRequest(
+                    clips: extraction.clips,
+                    snippetGroups: [],
+                    clipySnippetsXml: nil
+                )
+            )
+            lastImportReport = report
+            lastMaccyImportResult = MaccyImportResult(
+                report: report,
+                skippedUnsupported: extraction.skippedUnsupported
+            )
+            importSummaryMessage = Self.formatMaccyImportSummary(
+                report,
+                skippedUnsupported: extraction.skippedUnsupported
+            )
+            refreshStorage()
+            return report
+        } catch {
+            lastImportReport = nil
+            lastMaccyImportResult = nil
+            importSummaryMessage = nil
+            importErrorMessage = FoldclipStore.userFacingErrorMessage(for: error)
+            refreshMaccyImportAvailability()
+            throw error
+        }
+    }
+
+    public static func formatMaccyImportPrompt(_ preview: MaccyImportPreview) -> String {
+        let itemLimit = preview.maxHistoryItems == 0 ? "不限" : "最多 \(preview.maxHistoryItems) 条"
+        let ageLimit = preview.maxHistoryAgeDays == 0 ? "不限" : "最多 \(preview.maxHistoryAgeDays) 天"
+        return "待导入 \(preview.totalEntries) 条（历史 \(preview.historyEntries) 条，置顶 \(preview.pinnedEntries) 条）。当前保留上限：历史条数\(itemLimit)、保留时长\(ageLimit)；超出上限的历史条目将在导入后按保留策略清理，置顶条目不受影响。"
+    }
+
     public static func formatImportSummary(_ report: ExternalImportReport) -> String {
+        formatImportSummary(report, additionalSkippedCount: 0, skippedLabel: "忽略无效")
+    }
+
+    static func formatMaccyImportSummary(
+        _ report: ExternalImportReport,
+        skippedUnsupported: Int
+    ) -> String {
+        formatImportSummary(
+            report,
+            additionalSkippedCount: skippedUnsupported,
+            skippedLabel: "跳过"
+        )
+    }
+
+    private static func formatImportSummary(
+        _ report: ExternalImportReport,
+        additionalSkippedCount: Int,
+        skippedLabel: String
+    ) -> String {
         var parts: [String] = []
         if report.historyClipsImported > 0 {
             parts.append("新增历史 \(report.historyClipsImported) 条")
@@ -576,9 +716,9 @@ public final class PreferencesViewModel {
         if deduplicated > 0 {
             parts.append("去重跳过 \(deduplicated) 条")
         }
-        let skipped = report.clipsSkipped + report.snippetsSkipped
+        let skipped = Int(report.clipsSkipped) + Int(report.snippetsSkipped) + additionalSkippedCount
         if skipped > 0 {
-            parts.append("忽略无效 \(skipped) 条")
+            parts.append("\(skippedLabel) \(skipped) 条")
         }
         if report.historyClipsPrunedByGc > 0 {
             parts.append("保留策略清理 \(report.historyClipsPrunedByGc) 条")
