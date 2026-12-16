@@ -118,7 +118,13 @@ public final class PreferencesViewModel {
     // MARK: - Lifecycle
 
     /// Reloads everything the window shows; safe to call every time the window is reopened.
+    /// The store's summaries are re-read first so stats match the disk and the Local Cache even
+    /// when the change events have not been delivered yet (or `config.toml` changed externally).
     public func load() {
+        if store.isEngineOpen {
+            store.refresh()
+        }
+        shortcutConflict = nil
         loadConfig()
         refreshStorage()
         refreshAccessibilityStatus()
@@ -295,6 +301,11 @@ public final class PreferencesViewModel {
         shortcutConflict = nil
         preferences.update { $0.hotkeys.setShortcut(shortcut, for: action) }
         notifyShortcutsChanged()
+    }
+
+    /// Drops the conflict banner of the Shortcuts tab (shown again on the next collision).
+    public func clearShortcutConflict() {
+        shortcutConflict = nil
     }
 
     public func clearShortcut(for action: HotkeyAction) {

@@ -49,6 +49,9 @@ struct PreferencesView: View {
         .onAppear {
             model.load()
         }
+        .onChange(of: draft.selectedTab) { _, _ in
+            model.clearShortcutConflict()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshAccessibilityStatus()
         }

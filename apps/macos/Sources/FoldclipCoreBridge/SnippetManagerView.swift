@@ -79,7 +79,7 @@ struct SnippetManagerView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Group names also name their folder inside the Sync Folder.")
+            Text("Group names are display names; the folder inside the Sync Folder keeps its path.")
         }
         .onAppear {
             if model.selectedGroupID == nil {

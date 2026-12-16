@@ -228,6 +228,51 @@ struct PanelNavigationStateTests {
     }
 
     @MainActor
+    @Test("A new overview while searching re-queries the history search; a deleted result leaves the rows and the selection clamps")
+    func applyOverviewRerunsSearch() {
+        let (state, source) = makeState()
+        source.clipsByQuery["cli"] = [TestFixtures.clip(13), TestFixtures.clip(2), TestFixtures.clip(3)]
+        state.setSearchText("cli")
+        state.handle(.down)
+        state.handle(.down)
+        #expect(state.selectedIndex == 2)
+
+        // Clip 13 was deleted elsewhere; the core now answers the same query with two hits.
+        source.clipsByQuery["cli"] = [TestFixtures.clip(2), TestFixtures.clip(3)]
+        state.apply(overview: TestFixtures.overview(visible: (1...12).map { TestFixtures.clip($0) }))
+
+        #expect(source.clipQueries == ["cli", "cli"])
+        #expect(state.rows == [.searchClip(TestFixtures.clip(2)), .searchClip(TestFixtures.clip(3))])
+        #expect(state.selectedIndex == 1)
+        #expect(state.selectedRow == .searchClip(TestFixtures.clip(3)))
+
+        // Without a search the same update must not query.
+        state.setSearchText("")
+        state.apply(overview: TestFixtures.overview(visible: [TestFixtures.clip(1)]))
+        #expect(source.clipQueries == ["cli", "cli"])
+    }
+
+    @MainActor
+    @Test("New Snippet data while searching re-queries the snippet search")
+    func applySnippetsRerunsSearch() {
+        let (state, source) = makeSnippetState()
+        let work = TestFixtures.snippetGroup("work", name: "Work")
+        let standup = TestFixtures.snippet("standup", group: work, title: "Standup note")
+        source.snippetsByQuery["note"] = [standup]
+        state.setSearchText("note")
+        #expect(state.rows == [.searchSnippet(standup)])
+
+        // The Snippet was deleted; the core now returns nothing for the same query.
+        source.snippetsByQuery["note"] = []
+        state.apply(snippetGroups: [work], snippets: [])
+
+        #expect(source.snippetQueries == ["note", "note"])
+        #expect(state.rows.isEmpty)
+        #expect(state.selectedIndex == 0)
+        #expect(state.selectedRow == nil)
+    }
+
+    @MainActor
     @Test("A failing search surfaces the error instead of crashing")
     func searchError() {
         let (state, source) = makeState()

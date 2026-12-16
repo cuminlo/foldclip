@@ -171,6 +171,7 @@ enum FoldclipAppMain {
         let app = NSApplication.shared
         let delegate = FoldclipAppDelegate()
         app.setActivationPolicy(.accessory)
+        AppMainMenu.install()
         app.delegate = delegate
         withExtendedLifetime(delegate) {
             app.run()

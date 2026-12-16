@@ -383,9 +383,13 @@ public final class FoldclipStore {
         try requireEngine().config()
     }
 
+    /// Writes `config.toml` and re-reads the summaries, so the overview (visible history, Fold
+    /// Groups) and stats reflect the new limits immediately.
     @discardableResult
     public func updateConfig(_ config: SyncConfig) throws -> ConfigSnapshot {
-        try requireEngine().updateConfig(config: config)
+        let snapshot = try requireEngine().updateConfig(config: config)
+        refresh()
+        return snapshot
     }
 
     /// Forces a Reconcile (after the app returns from the background or a sync tool finishes).
@@ -436,8 +440,11 @@ public final class FoldclipStore {
             case .historyChanged, .pinnedChanged:
                 needsOverviewRefresh = true
             case .snippetsChanged:
+                // Snippet counts live in `stats`, which is read with the overview.
+                needsOverviewRefresh = true
                 needsSnippetRefresh = true
             case .conflictDetected(let relativePath, let message):
+                needsOverviewRefresh = true
                 needsSnippetRefresh = true
                 if !snippetConflicts.contains(where: { $0.relativePath == relativePath }) {
                     snippetConflicts.append(SnippetConflictNotice(relativePath: relativePath, message: message))

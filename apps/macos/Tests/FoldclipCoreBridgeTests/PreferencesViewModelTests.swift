@@ -181,6 +181,42 @@ struct PreferencesViewModelTests {
         #expect(notified == 0)
     }
 
+    @Test("The conflict banner is dropped on demand and when the window reloads; the next collision shows it again")
+    func shortcutConflictClears() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        let conflict = HotkeyShortcut.openHistoryDefault
+
+        #expect(throws: ShortcutConflict.self) { try model.assignShortcut(conflict, to: .openSnippets) }
+        #expect(model.shortcutConflict != nil)
+        model.clearShortcutConflict()
+        #expect(model.shortcutConflict == nil)
+
+        #expect(throws: ShortcutConflict.self) { try model.assignShortcut(conflict, to: .openSnippets) }
+        #expect(model.shortcutConflict != nil)
+        model.load()
+        #expect(model.shortcutConflict == nil)
+    }
+
+    @Test("load() re-reads the store so Sync & Storage stats are current before any event arrives")
+    func loadRefreshesStoreStats() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let group = try store.createSnippetGroup(CreateSnippetGroupRequest(name: "Work", order: nil, enabled: true))
+        _ = try store.createSnippet(CreateSnippetRequest(groupId: group.id, title: "Deploy", body: "npm run deploy", order: nil, enabled: true))
+        // No await: the SnippetsChanged event has not been delivered yet.
+        #expect(store.stats?.snippetCount == 0)
+
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+
+        #expect(model.stats?.snippetCount == 1)
+        #expect(model.stats?.snippetGroupCount == 1)
+    }
+
     @Test("Assigning, clearing and restoring shortcuts persist to UserDefaults and notify the hotkey manager")
     func shortcutEditingNotifies() throws {
         let fixture = try makeFixture()

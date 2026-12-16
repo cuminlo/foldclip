@@ -282,6 +282,42 @@ struct FoldclipStoreTests {
         #expect(store.lastMemoryTrimDate == firstTrim)
     }
 
+    @Test("updateConfig refreshes the overview at once: a smaller visible window folds the rest")
+    func updateConfigRefreshesOverview() throws {
+        let fixture = try makeFixture()
+        let store = try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache)
+        defer { cleanUp(fixture, store) }
+        for text in ["one", "two", "three"] {
+            _ = try store.writeText(text)
+        }
+        store.refresh()
+        #expect(store.overview?.visibleHistory.count == 3)
+
+        var config = try store.config().config
+        config.display.defaultVisibleHistory = 1
+        try store.updateConfig(config)
+
+        // No refresh() here: the overview the panel observes must already follow config.toml.
+        #expect(store.overview?.visibleHistory.count == 1)
+        #expect(store.overview?.foldGroups.map(\.count) == [2])
+    }
+
+    @Test("A SnippetsChanged event also refreshes the Snippet counts in stats")
+    func snippetsChangedRefreshesStats() async throws {
+        let fixture = try makeFixture()
+        let store = try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache)
+        defer { cleanUp(fixture, store) }
+        let group = try store.createSnippetGroup(CreateSnippetGroupRequest(name: "Work", order: nil, enabled: true))
+        _ = try store.createSnippet(CreateSnippetRequest(groupId: group.id, title: "Deploy", body: "npm run deploy", order: nil, enabled: true))
+
+        for _ in 0..<200 where store.snippets.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.snippets.count == 1)
+        #expect(store.stats?.snippetCount == 1)
+        #expect(store.stats?.snippetGroupCount == 1)
+    }
+
     @Test("A closed store reports engineNotOpen instead of crashing")
     func closedStoreErrors() throws {
         let fixture = try makeFixture()

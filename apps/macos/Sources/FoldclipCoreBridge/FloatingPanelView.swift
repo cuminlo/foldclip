@@ -43,11 +43,17 @@ struct FloatingPanelView: View {
         .frame(minWidth: 520, minHeight: 400)
         .background(.ultraThinMaterial)
         .onAppear {
-            searchFocused = true
-            controller.setSearchFocused(true)
+            focusSearchField()
         }
         .onChange(of: searchFocused) { _, focused in
             controller.setSearchFocused(focused)
+        }
+        .onChange(of: state.pendingSnippetSave) { _, clip in
+            if clip == nil {
+                focusSearchField()
+            } else {
+                focusSaveForm()
+            }
         }
         .onChange(of: draft.searchText) { _, text in
             state.setSearchText(text)
@@ -56,8 +62,28 @@ struct FloatingPanelView: View {
             if text != draft.searchText { draft.searchText = text }
         }
         .onChange(of: state.focusRequestID) { _, _ in
-            searchFocused = true
+            focusSearchField()
         }
+    }
+
+    /// Keyboard focus follows the footer: the save form owns it while open, the search field
+    /// the rest of the time. `controller.setSearchFocused` keeps key routing in step.
+    private func focusSaveForm() {
+        searchFocused = false
+        guard state.pendingSnippetSave != nil else { return }
+        // The Title field is inserted by the same SwiftUI update that opens the form; assigning
+        // `@FocusState` before that update commits is dropped, so focus it on the next turn of
+        // the run loop once the TextField exists.
+        DispatchQueue.main.async {
+            guard state.pendingSnippetSave != nil else { return }
+            saveTitleFocused = true
+        }
+    }
+
+    private func focusSearchField() {
+        saveTitleFocused = false
+        searchFocused = true
+        controller.setSearchFocused(true)
     }
 
     // MARK: - Header
@@ -259,7 +285,7 @@ struct FloatingPanelView: View {
         .onAppear {
             draft.saveTitle = state.snippetSaveTitle
             draft.saveGroupID = state.snippetSaveGroupID ?? ""
-            saveTitleFocused = true
+            focusSaveForm()
         }
         .onChange(of: draft.saveTitle) { _, title in
             state.snippetSaveTitle = title
@@ -269,8 +295,10 @@ struct FloatingPanelView: View {
         }
     }
 
+    /// Every hint stays on one line at the minimum panel width: the texts take their ideal
+    /// width instead of wrapping ("Snippet" must never break into "Snipp e t").
     private var hintBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 6) {
             hint("↵", "Paste")
             hint("⌥↵", "Copy")
             hint("⌘P", "Pin")
@@ -280,21 +308,26 @@ struct FloatingPanelView: View {
             hint("Tab", "Mode")
             hint("Esc", "Close")
         }
+        .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
         .background(Color.primary.opacity(0.04))
     }
 
     private func hint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Text(key)
                 .font(.system(size: 10, weight: .semibold))
-                .padding(.horizontal, 4)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 3)
                 .padding(.vertical, 1)
                 .background(RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.1)))
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 }

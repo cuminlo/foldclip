@@ -228,7 +228,8 @@ public final class PanelNavigationState {
 
     // MARK: - Data input
 
-    /// Replaces the overview; reloads the expanded Fold Group when its range moved.
+    /// Replaces the overview; reloads the expanded Fold Group when its range moved. While a
+    /// search is active the results are re-queried so a deleted or pinned Clip leaves the list.
     public func apply(overview: HistoryOverview) {
         let previous = self.overview
         self.overview = overview
@@ -244,15 +245,18 @@ public final class PanelNavigationState {
                 expandedFoldClips = []
             }
         }
+        if isSearching { runSearch() }
         rebuildRows()
     }
 
+    /// Replaces the Snippet Groups and Snippets; a running search is re-queried the same way.
     public func apply(snippetGroups: [SnippetGroup], snippets: [SnippetSummary]) {
         self.snippetGroups = snippetGroups
         snippetSummaries = snippets
         if let id = expandedSnippetGroupId, !snippetGroups.contains(where: { $0.id == id }) {
             expandedSnippetGroupId = nil
         }
+        if isSearching { runSearch() }
         rebuildRows()
     }
 
