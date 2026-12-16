@@ -30,6 +30,40 @@ private final class VirtualClock {
     }
 }
 
+@MainActor
+private final class TestScheduler {
+    private struct Entry {
+        let id: UUID
+        let fireTime: Duration
+        let action: @MainActor () -> Void
+        var cancelled = false
+    }
+
+    private var now: Duration = .zero
+    private var entries: [Entry] = []
+
+    func schedule(_ delay: Duration, action: @escaping @MainActor () -> Void) -> FloatingPanelController.CancelHandle {
+        let id = UUID()
+        entries.append(Entry(id: id, fireTime: now + delay, action: action))
+        return { [weak self] in
+            guard let self, let index = self.entries.firstIndex(where: { $0.id == id }) else { return }
+            self.entries[index].cancelled = true
+        }
+    }
+
+    func advance(by delta: Duration) {
+        now += delta
+        while true {
+            let ready = entries.enumerated()
+                .filter { !$0.element.cancelled && $0.element.fireTime <= now }
+                .min { $0.element.fireTime < $1.element.fireTime }
+            guard let (index, entry) = ready else { break }
+            entries.remove(at: index)
+            entry.action()
+        }
+    }
+}
+
 private final class StubScreensProvider: PanelScreenProviding {
     var panelScreens: [PanelScreen]
 
@@ -74,6 +108,7 @@ struct FloatingPanelControllerTests {
         let state: PanelNavigationState
         let controller: FloatingPanelController
         let clock: VirtualClock
+        let scheduler: TestScheduler
 
         func cleanUp() {
             controller.hide(restoreFocus: false)
@@ -139,6 +174,7 @@ struct FloatingPanelControllerTests {
             foldGroupClips: { try store.foldGroupClips(groupIndex: $0) }
         ))
         let clock = VirtualClock(now: startTime, doubleClickInterval: 0.35)
+        let scheduler = TestScheduler()
         let screensProvider = StubScreensProvider(screens)
         let mouseProvider = StubMouseLocationProvider(mouseLocation)
         let cursorLocator = StubTextCursorLocator(textCursorRect)
@@ -154,6 +190,7 @@ struct FloatingPanelControllerTests {
         dependencies.textCursor = cursorLocator
         dependencies.now = { clock.now }
         dependencies.doubleClickInterval = { clock.doubleClickInterval }
+        dependencies.scheduleDelay = { delay, action in scheduler.schedule(delay, action: action) }
 
         let controller = FloatingPanelController(state: state, dependencies: dependencies)
         controller.syncStore()
@@ -171,14 +208,15 @@ struct FloatingPanelControllerTests {
                 cursor: cursorLocator,
                 state: state,
                 controller: controller,
-                clock: clock
+                clock: clock,
+                scheduler: scheduler
             ),
             createdGroups
         )
     }
 
-    @Test("Single click selects pinned, recent, folded, and snippet rows immediately without pasting")
-    func singleClickSelectsImmediatelyWithoutPasting() throws {
+    @Test("Single click selects main rows without pasting, opens group flyout immediately, and flyout single click pastes")
+    func singleClickSelectsMainRowsAndFlyoutClickPastes() throws {
         let (harness, groups) = try makeHarness(
             texts: ["older-1", "older-2", "recent-1"],
             pinnedTexts: ["pinned-1"],
@@ -191,6 +229,7 @@ struct FloatingPanelControllerTests {
 
         let state = harness.state
         let controller = harness.controller
+        controller.show(mode: .history)
 
         // Expected rows: [0: pinned, 1: recent, 2: foldGroup]
         #expect(state.rows.count == 3)
@@ -207,34 +246,35 @@ struct FloatingPanelControllerTests {
         #expect(state.selectedIndex == 0)
         #expect(harness.autoPaste.autoPasteRequests.isEmpty)
 
-        // Single-click fold group header (index 2) expands it; single-click folded clip (index 3) selects it
+        // Single-click fold group header (index 2) opens its flyout immediately; main rows stay unchanged.
         harness.clock.now += 0.50
         controller.click(index: 2)
         #expect(state.expandedFoldGroupIndex != nil)
+        #expect(controller.isFlyoutShown)
+        #expect(state.rows.count == 3)
+        #expect(state.flyoutRows.count == 2)
         #expect(state.selectedIndex == 2)
         #expect(harness.autoPaste.autoPasteRequests.isEmpty)
 
-        harness.clock.now += 0.50
-        controller.click(index: 3)
-        #expect(state.selectedIndex == 3)
-        if case .foldedClip = state.rows[3] {
-            // Expected folded clip row
-        } else {
-            Issue.record("Expected foldedClip at index 3")
-        }
-        #expect(harness.autoPaste.autoPasteRequests.isEmpty)
+        // Single-click inside flyout pastes immediately and closes the panel + flyout.
+        let expectedClipText = try harness.store.clipText(relativePath: try #require(state.flyoutRows[0].clip?.relativePath))
+        controller.clickFlyout(index: 0)
+        #expect(harness.autoPaste.autoPasteRequests.count == 1)
+        #expect(harness.autoPaste.autoPasteRequests.first?.text == expectedClipText)
+        #expect(!controller.isFlyoutShown)
 
-        // Switch to snippets mode, expand group, single-click snippet row
-        state.switchMode(.snippets)
+        // Re-open in snippets mode, click group header, single-click flyout snippet pastes immediately.
+        controller.show(mode: .snippets)
         harness.clock.now += 0.50
         controller.click(index: 0)
         #expect(state.expandedSnippetGroupId == groups[0].id)
+        #expect(controller.isFlyoutShown)
         #expect(state.selectedIndex == 0)
 
-        harness.clock.now += 0.50
-        controller.click(index: 1)
-        #expect(state.selectedIndex == 1)
-        #expect(harness.autoPaste.autoPasteRequests.isEmpty)
+        controller.clickFlyout(index: 1)
+        #expect(harness.autoPaste.autoPasteRequests.count == 2)
+        #expect(harness.autoPaste.autoPasteRequests.last?.text == "Work body 2")
+        #expect(!controller.isFlyoutShown)
     }
 
     @Test("Second click on same row within double-click interval pastes and resets click record")
@@ -318,8 +358,8 @@ struct FloatingPanelControllerTests {
         #expect(harness.autoPaste.autoPasteRequests.isEmpty)
     }
 
-    @Test("Group headers toggle immediately, keep selection on header when an upper group collapses, and never paste on rapid clicks")
-    func groupHeaderClickTogglesAndKeepsHeaderSelected() throws {
+    @Test("Group headers open flyout idempotently, switch to another group, and never paste on rapid clicks")
+    func groupHeaderClickOpensIdempotentlyAndSwitchesGroups() throws {
         let (harness, groups) = try makeHarness(
             texts: (1...5).map { "clip-\($0)" },
             snippetGroupNames: ["Work", "Personal"],
@@ -331,35 +371,33 @@ struct FloatingPanelControllerTests {
 
         let state = harness.state
         let controller = harness.controller
+        controller.show(mode: .history)
 
-        // Expand first Fold Group (index 1).
+        // Click first Fold Group (index 1).
         controller.click(index: 1)
         guard case .foldGroup(let firstFold) = state.rows[1] else {
             Issue.record("Expected first foldGroup at index 1")
             return
         }
         #expect(state.expandedFoldGroupIndex == firstFold.index)
+        #expect(controller.isFlyoutShown)
         #expect(state.selectedIndex == 1)
 
-        // Rapid second click on the same Fold Group header collapses it and never pastes.
+        // Rapid second click on the same Fold Group header keeps it open (idempotent) and never pastes.
         harness.clock.now += 0.10
         controller.click(index: 1)
-        #expect(state.expandedFoldGroupIndex == nil)
+        #expect(state.expandedFoldGroupIndex == firstFold.index)
+        #expect(controller.isFlyoutShown)
         #expect(state.selectedIndex == 1)
         #expect(harness.autoPaste.autoPasteRequests.isEmpty)
 
-        // Expand first Fold Group again, then click second Fold Group header below it.
-        harness.clock.now += 0.50
-        controller.click(index: 1)
-        let secondFoldHeaderBefore = try #require(state.rows.firstIndex {
-            if case .foldGroup(let group) = $0 { return group.index != firstFold.index }
-            return false
-        })
+        // Click second Fold Group header (index 2) -> switches flyout to group 2.
         harness.clock.now += 0.10
-        controller.click(index: secondFoldHeaderBefore)
+        controller.click(index: 2)
         #expect(state.expandedFoldGroupIndex != firstFold.index)
         #expect(state.expandedFoldGroupIndex != nil)
-        #expect(state.selectedRow?.isGroupHeader == true)
+        #expect(controller.isFlyoutShown)
+        #expect(state.selectedIndex == 2)
         if case .foldGroup(let expanded) = state.selectedRow {
             #expect(expanded.index == state.expandedFoldGroupIndex)
         } else {
@@ -367,18 +405,25 @@ struct FloatingPanelControllerTests {
         }
         #expect(harness.autoPaste.autoPasteRequests.isEmpty)
 
-        // Same check in Snippets mode: expand Work, then click Personal below it.
-        state.switchMode(.snippets)
+        // Same check in Snippets mode: open Work, rapid re-click stays open, click Personal switches.
+        controller.switchMode(.snippets)
         harness.clock.now += 0.50
         controller.click(index: 0)
         #expect(state.expandedSnippetGroupId == groups[0].id)
+        #expect(controller.isFlyoutShown)
         #expect(state.selectedIndex == 0)
 
-        let personalIndexBefore = try #require(state.snippetHeaderIndex(groups[1].id))
         harness.clock.now += 0.10
-        controller.click(index: personalIndexBefore)
+        controller.click(index: 0)
+        #expect(state.expandedSnippetGroupId == groups[0].id)
+        #expect(controller.isFlyoutShown)
+
+        let personalIndex = try #require(state.snippetHeaderIndex(groups[1].id))
+        harness.clock.now += 0.10
+        controller.click(index: personalIndex)
         #expect(state.expandedSnippetGroupId == groups[1].id)
-        #expect(state.selectedIndex == state.snippetHeaderIndex(groups[1].id))
+        #expect(controller.isFlyoutShown)
+        #expect(state.selectedIndex == personalIndex)
         #expect(harness.autoPaste.autoPasteRequests.isEmpty)
     }
 
@@ -670,5 +715,267 @@ struct FloatingPanelControllerTests {
         let clampedPreview = try #require(controller.previewFrame)
         #expect(clampedPreview.maxY == mainScreen.visibleFrame.maxY)
         #expect(mainScreen.visibleFrame.contains(clampedPreview))
+    }
+
+    @Test("Hovering a group header opens flyout after 180ms idempotently for both Fold and Snippet groups")
+    func hoverExpandsGroupAfterDelayIdempotently() throws {
+        let (harness, groups) = try makeHarness(
+            texts: (1...5).map { "clip-\($0)" },
+            snippetGroupNames: ["Work", "Personal"],
+            visibleHistory: 1,
+            foldGroupSize: 2
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        controller.show(mode: .history)
+
+        // Hover first Fold Group (index 1): not open before 180ms, open at 180ms.
+        controller.hover(index: 1, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(170))
+        #expect(!controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == nil)
+
+        harness.scheduler.advance(by: .milliseconds(15))
+        #expect(controller.isFlyoutShown)
+        #expect(state.expandedFoldGroupIndex == 0)
+        #expect(state.selectedIndex == 1)
+
+        // Re-hovering the already open group past 180ms keeps it open (no reverse collapse).
+        controller.hover(index: 1, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(250))
+        #expect(controller.isFlyoutShown)
+        #expect(state.expandedFoldGroupIndex == 0)
+
+        // Snippets mode hover opens Snippet Group after 180ms.
+        controller.switchMode(.snippets)
+        #expect(!controller.isFlyoutShown)
+        controller.hover(index: 0, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(180))
+        #expect(controller.isFlyoutShown)
+        #expect(state.expandedSnippetGroupId == groups[0].id)
+    }
+
+    @Test("Flyout grace period survives diagonal gap and brief adjacent row crossing, then switches or auto-closes cleanly")
+    func hoverGracePeriodAndAutoClose() throws {
+        let (harness, _) = try makeHarness(
+            texts: (1...5).map { "clip-\($0)" },
+            visibleHistory: 1,
+            foldGroupSize: 2
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        controller.show(mode: .history)
+
+        // Open Fold Group 0 (index 1) via hover.
+        controller.hover(index: 1, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(180))
+        #expect(state.expandedFoldGroupIndex == 0)
+        #expect(controller.isFlyoutShown)
+
+        // Move diagonally: leave group 0, graze group 1 for 50ms, then enter flyout before 240ms grace expires.
+        controller.hover(index: 1, isHovering: false)
+        controller.hover(index: 2, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(50))
+        controller.hover(index: 2, isHovering: false)
+        controller.setPointerInsideFlyout(true)
+        harness.scheduler.advance(by: .milliseconds(300))
+
+        #expect(controller.isFlyoutShown)
+        #expect(state.expandedFoldGroupIndex == 0)
+
+        // Deliberately hover group 1 for 180ms -> switches flyout to group 1.
+        controller.setPointerInsideFlyout(false)
+        controller.hover(index: 2, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(180))
+        #expect(controller.isFlyoutShown)
+        #expect(state.expandedFoldGroupIndex == 1)
+
+        // Move to a non-group row (index 0) -> auto-closes after grace delay.
+        controller.hover(index: 2, isHovering: false)
+        controller.hover(index: 0, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(250))
+        #expect(!controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == nil)
+
+        // Open again, then leave both main panel and flyout -> auto-closes after grace delay.
+        controller.click(index: 1)
+        #expect(controller.isFlyoutShown)
+        controller.setPointerInsideFlyout(true)
+        controller.setPointerInsideFlyout(false)
+        harness.scheduler.advance(by: .milliseconds(250))
+        #expect(!controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == nil)
+    }
+
+    @Test("Hovering inside flyout moves flyout selection immediately and click pastes directly")
+    func flyoutHoverAndClick() throws {
+        let (harness, _) = try makeHarness(
+            texts: ["older-1", "older-2", "recent-1"],
+            visibleHistory: 1,
+            foldGroupSize: 2
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        controller.show(mode: .history)
+        controller.click(index: 1)
+        #expect(controller.isFlyoutShown)
+
+        controller.hoverFlyout(index: 1, isHovering: true)
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 1)
+
+        let expectedPath = try #require(state.flyoutRows[1].clip?.relativePath)
+        let expectedText = try harness.store.clipText(relativePath: expectedPath)
+        controller.clickFlyout(index: 1)
+        #expect(harness.autoPaste.autoPasteRequests.count == 1)
+        #expect(harness.autoPaste.autoPasteRequests.first?.text == expectedText)
+        #expect(!controller.isShown)
+        #expect(!controller.isFlyoutShown)
+    }
+
+    @Test("Keyboard flyout flow is immune to stationary cursor and supports pin, delete, Cmd+S, and Esc")
+    func keyboardFlyoutFlowAndMutations() throws {
+        let (harness, _) = try makeHarness(
+            texts: ["older-1", "older-2", "older-3", "recent-1"],
+            visibleHistory: 1,
+            foldGroupSize: 3
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        controller.show(mode: .history)
+
+        // Select Fold Group header and press → to open flyout.
+        state.select(index: 1)
+        controller.perform(state.handle(.right))
+        #expect(controller.isFlyoutShown)
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 0)
+
+        // Stationary pointer does not auto-close keyboard-opened flyout.
+        harness.scheduler.advance(by: .milliseconds(500))
+        #expect(controller.isFlyoutShown)
+
+        // Pin item 0 inside flyout -> flyout stays open, refreshes remaining 2 items, keeps focus in flyout.
+        controller.perform(state.handle(.commandP))
+        #expect(controller.isFlyoutShown)
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutRows.count == 2)
+
+        // Delete item 0 inside flyout -> flyout stays open with remaining 1 item.
+        controller.perform(state.handle(.optionDelete))
+        #expect(controller.isFlyoutShown)
+        #expect(state.flyoutRows.count == 1)
+
+        // Cmd+S closes flyout and opens Save as Snippet form in main panel.
+        controller.perform(state.handle(.commandS))
+        #expect(!controller.isFlyoutShown)
+        #expect(state.activeFlyoutGroup == nil)
+        #expect(state.pendingSnippetSave != nil)
+        state.cancelSnippetSave()
+
+        // Re-open flyout and delete last item -> flyout closes automatically when group becomes empty.
+        state.select(index: state.foldHeaderIndex(0)!)
+        controller.perform(state.handle(.right))
+        #expect(controller.isFlyoutShown)
+        controller.perform(state.handle(.optionDelete))
+        #expect(!controller.isFlyoutShown)
+        #expect(state.focusTarget == .mainList)
+    }
+
+    @Test("Typing a search query or scrolling the main list immediately closes the flyout")
+    func searchAndScrollCloseFlyout() throws {
+        let (harness, _) = try makeHarness(
+            texts: ["older-1", "older-2", "recent-1"],
+            visibleHistory: 1,
+            foldGroupSize: 2
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        controller.show(mode: .history)
+
+        controller.click(index: 1)
+        #expect(controller.isFlyoutShown)
+        controller.setSearchText("older")
+        #expect(!controller.isFlyoutShown)
+        #expect(harness.state.activeFlyoutGroup == nil)
+
+        controller.setSearchText("")
+        controller.click(index: 1)
+        #expect(controller.isFlyoutShown)
+        controller.handleMainListScroll()
+        #expect(!controller.isFlyoutShown)
+        #expect(harness.state.activeFlyoutGroup == nil)
+    }
+
+    @Test("Flyout dismisses stale preview on open, places new preview on opposite side with outer fallback, and follows drags")
+    func flyoutPreviewCoexistenceAndDragFollow() throws {
+        let mainScreen = PanelScreen(
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 24, width: 1440, height: 876)
+        )
+        let (harness, _) = try makeHarness(
+            texts: ["older-1", "older-2", "recent-1"],
+            visibleHistory: 1,
+            foldGroupSize: 2,
+            screens: [mainScreen]
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        harness.preferences.setPanelPositionMode(.rememberLastPosition)
+        harness.preferences.setLastPanelOrigin(PanelOrigin(x: 420, y: 200))
+        controller.show()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+
+        // Open Space preview on main panel row 0.
+        controller.perform(state.handle(.space))
+        #expect(controller.isPreviewShown)
+
+        // Opening flyout dismisses the old main-panel preview and places flyout on the right.
+        state.select(index: 1)
+        controller.perform(state.handle(.right))
+        #expect(controller.isFlyoutShown)
+        #expect(!controller.isPreviewShown)
+        #expect(controller.flyoutPlacement?.side == .right)
+
+        // Pressing Space inside flyout opens preview on the opposite (left) side of main panel.
+        controller.perform(state.handle(.space))
+        #expect(controller.isPreviewShown)
+        let panelFrame = try #require(controller.panelFrame)
+        let oppositePreview = try #require(controller.previewFrame)
+        #expect(oppositePreview.maxX <= panelFrame.minX)
+
+        // Dragging main panel near the right edge flips flyout left and moves preview to outer left of flyout.
+        controller.movePanel(to: CGRect(origin: CGPoint(x: 980, y: 300), size: FloatingPanelController.panelSize))
+        let flippedFlyout = try #require(controller.flyoutPlacement)
+        let outerLeftPreview = try #require(controller.previewFrame)
+        #expect(flippedFlyout.side == .left)
+        #expect(outerLeftPreview.maxX <= flippedFlyout.frame.minX)
+        #expect(mainScreen.visibleFrame.contains(flippedFlyout.frame))
+        #expect(mainScreen.visibleFrame.contains(outerLeftPreview))
+
+        // Dragging main panel near the left edge flips flyout right and moves preview to outer right of flyout.
+        controller.movePanel(to: CGRect(origin: CGPoint(x: 40, y: 300), size: FloatingPanelController.panelSize))
+        let rightFlyout = try #require(controller.flyoutPlacement)
+        let outerRightPreview = try #require(controller.previewFrame)
+        #expect(rightFlyout.side == .right)
+        #expect(outerRightPreview.minX >= rightFlyout.frame.maxX)
+        #expect(mainScreen.visibleFrame.contains(rightFlyout.frame))
+        #expect(mainScreen.visibleFrame.contains(outerRightPreview))
+
+        // Closing flyout with ← also closes the flyout-driven preview.
+        controller.perform(state.handle(.left))
+        #expect(!controller.isFlyoutShown)
+        #expect(!controller.isPreviewShown)
     }
 }

@@ -35,7 +35,7 @@ final class RecordingDataSource {
 private func makeState(
     pinned: [ClipSummary] = [],
     visible: [ClipSummary] = (1...12).map { TestFixtures.clip($0) },
-    groups: [FoldGroup] = [TestFixtures.foldGroup(1, startRank: 12, size: 4)]
+    groups: [FoldGroup] = [TestFixtures.foldGroup(1, startRank: 13, size: 4)]
 ) -> (state: PanelNavigationState, source: RecordingDataSource) {
     let source = RecordingDataSource()
     let state = PanelNavigationState(dataSource: source.source)
@@ -78,9 +78,18 @@ struct PanelNavigationStateTests {
         #expect(state.rows[0] == .pinned(TestFixtures.clip(100, zone: .pinned)))
         #expect(state.rows[1] == .recent(TestFixtures.clip(1), slot: 1))
         #expect(state.rows[12] == .recent(TestFixtures.clip(12), slot: 12))
-        #expect(state.rows[13] == .foldGroup(TestFixtures.foldGroup(1, startRank: 12, size: 4)))
+        #expect(state.rows[13] == .foldGroup(TestFixtures.foldGroup(1, startRank: 13, size: 4)))
         #expect(state.selectedIndex == 0)
         #expect(!state.isSearching)
+    }
+
+    @MainActor
+    @Test("foldGroupLabel uses 1-based startRank and endRank without an extra +1 offset")
+    func foldGroupLabels() {
+        let firstGroup = TestFixtures.foldGroup(0, startRank: 11, size: 10)
+        let secondGroup = TestFixtures.foldGroup(1, startRank: 21, size: 10)
+        #expect(PanelRowPresentation.foldGroupLabel(for: firstGroup) == "11–20")
+        #expect(PanelRowPresentation.foldGroupLabel(for: secondGroup) == "21–30")
     }
 
     @MainActor
@@ -93,95 +102,136 @@ struct PanelNavigationStateTests {
     }
 
     @MainActor
-    @Test("Expanding a Fold Group inserts its clips after the header with 1-based slots")
-    func expandFoldGroup() {
-        let group = TestFixtures.foldGroup(1, startRank: 12, size: 3)
+    @Test("Opening a Fold Group populates flyoutRows idempotently without mutating main rows")
+    func openFoldGroupFlyout() {
+        let group = TestFixtures.foldGroup(1, startRank: 11, size: 3)
         let (state, source) = makeState(visible: (1...10).map { TestFixtures.clip($0) }, groups: [group])
-        source.groupClips[1] = (13...15).map { TestFixtures.clip($0) }
+        source.groupClips[1] = (11...13).map { TestFixtures.clip($0) }
 
-        state.expandFoldGroup(1)
+        state.openFoldGroup(1)
 
         #expect(source.loadedGroups == [1])
+        #expect(state.activeFlyoutGroup == .foldGroup(1))
         #expect(state.expandedFoldGroupIndex == 1)
-        #expect(state.rows[11] == .foldedClip(TestFixtures.clip(13), slot: 1))
-        #expect(state.rows[12] == .foldedClip(TestFixtures.clip(14), slot: 2))
-        #expect(state.rows[13] == .foldedClip(TestFixtures.clip(15), slot: 3))
-        #expect(state.digitTargetClips.map(\.id) == ["clip-13", "clip-14", "clip-15"])
+        #expect(state.focusTarget == .mainList)
+        #expect(state.rows.count == 11)
+        #expect(!state.rows.contains { if case .foldedClip = $0 { return true }; return false })
+        #expect(state.flyoutRows == [
+            .foldedClip(TestFixtures.clip(11), slot: 1),
+            .foldedClip(TestFixtures.clip(12), slot: 2),
+            .foldedClip(TestFixtures.clip(13), slot: 3),
+        ])
+        #expect(state.digitTargetClips.map(\.id) == ["clip-11", "clip-12", "clip-13"])
 
-        state.collapseFoldGroup()
+        // Re-opening the same group is idempotent and does not collapse it.
+        state.openFoldGroup(1)
+        #expect(state.activeFlyoutGroup == .foldGroup(1))
+        #expect(state.flyoutRows.count == 3)
+
+        state.closeFlyout()
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedFoldGroupIndex == nil)
+        #expect(state.flyoutRows.isEmpty)
         #expect(state.rows.count == 11)
         #expect(state.digitTargetClips.count == 10)
     }
 
     @MainActor
-    @Test("Only one Fold Group is expanded at a time")
-    func singleExpandedFoldGroup() {
-        let groups = [TestFixtures.foldGroup(0, startRank: 10, size: 10), TestFixtures.foldGroup(1, startRank: 20, size: 5)]
+    @Test("Only one group flyout is open at a time")
+    func singleActiveFlyout() {
+        let groups = [TestFixtures.foldGroup(0, startRank: 11, size: 10), TestFixtures.foldGroup(1, startRank: 21, size: 5)]
         let (state, source) = makeState(visible: (1...10).map { TestFixtures.clip($0) }, groups: groups)
         source.groupClips[0] = [TestFixtures.clip(11)]
         source.groupClips[1] = [TestFixtures.clip(21)]
 
-        state.expandFoldGroup(0)
-        state.expandFoldGroup(1)
+        state.openFoldGroup(0)
+        state.openFoldGroup(1)
 
+        #expect(state.activeFlyoutGroup == .foldGroup(1))
         #expect(state.expandedFoldGroupIndex == 1)
-        #expect(state.rows.contains(.foldedClip(TestFixtures.clip(21), slot: 1)))
-        #expect(!state.rows.contains(.foldedClip(TestFixtures.clip(11), slot: 1)))
+        #expect(state.flyoutRows == [.foldedClip(TestFixtures.clip(21), slot: 1)])
         #expect(state.digitTargetClips.map(\.id) == ["clip-21"])
     }
 
     @MainActor
-    @Test("Expanding an unknown Fold Group is ignored")
-    func expandUnknownGroup() {
+    @Test("Opening an unknown Fold Group is ignored")
+    func openUnknownGroup() {
         let (state, source) = makeState()
 
-        state.expandFoldGroup(7)
+        state.openFoldGroup(7)
 
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedFoldGroupIndex == nil)
         #expect(source.loadedGroups.isEmpty)
     }
 
     @MainActor
-    @Test("A refreshed overview reloads the expanded group only when its range moved or vanished")
-    func overviewRefreshKeepsExpansion() {
+    @Test("A refreshed overview reloads the open Fold Group when its range moves, clamps flyout selection, and closes when empty or gone")
+    func overviewRefreshUpdatesOrClosesFlyout() {
         let (state, source) = makeState()
-        source.groupClips[1] = [TestFixtures.clip(13)]
-        state.expandFoldGroup(1)
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14), TestFixtures.clip(15)]
+        state.select(index: state.foldHeaderIndex(1)!)
+        state.handle(.right)
+        state.handle(.down)
+        state.handle(.down)
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 2)
         #expect(source.loadedGroups == [1])
 
         // Same overview again: no reload.
-        state.apply(overview: TestFixtures.overview(visible: (1...12).map { TestFixtures.clip($0) }, groups: [TestFixtures.foldGroup(1, startRank: 12, size: 4)]))
+        state.apply(overview: TestFixtures.overview(visible: (1...12).map { TestFixtures.clip($0) }, groups: [TestFixtures.foldGroup(1, startRank: 13, size: 4)]))
         #expect(source.loadedGroups == [1])
+        #expect(state.flyoutSelectedIndex == 2)
 
-        // New clip on top: the group's range moves → reload.
-        let shifted = [TestFixtures.clip(0)] + (1...12).map { TestFixtures.clip($0) }
-        state.apply(overview: TestFixtures.overview(visible: Array(shifted.prefix(12)), groups: [TestFixtures.foldGroup(1, startRank: 13, size: 4)]))
+        // Multi-group shift: open group keeps the exact same FoldGroup metadata while overview changes -> reloads.
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14), TestFixtures.clip(16)]
+        state.apply(overview: TestFixtures.overview(
+            visible: (1...12).map { TestFixtures.clip($0) },
+            groups: [
+                TestFixtures.foldGroup(1, startRank: 13, size: 4),
+                TestFixtures.foldGroup(2, startRank: 17, size: 1),
+            ]
+        ))
         #expect(source.loadedGroups == [1, 1])
-        #expect(state.expandedFoldGroupIndex == 1)
+        #expect(state.flyoutRows.map(\.clip?.id) == ["clip-13", "clip-14", "clip-16"])
 
-        // Group gone → collapse.
+        // New clip on top / item removed from group: range moves -> reload & clamp selection to remaining item.
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14)]
+        let shifted = [TestFixtures.clip(0)] + (1...12).map { TestFixtures.clip($0) }
+        state.apply(overview: TestFixtures.overview(visible: Array(shifted.prefix(12)), groups: [TestFixtures.foldGroup(1, startRank: 14, size: 2)]))
+        #expect(source.loadedGroups == [1, 1, 1])
+        #expect(state.activeFlyoutGroup == .foldGroup(1))
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 1)
+
+        // Group gone -> flyout closes and focus returns to mainList.
         state.apply(overview: TestFixtures.overview(visible: (1...3).map { TestFixtures.clip($0) }))
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedFoldGroupIndex == nil)
         #expect(state.expandedFoldClips.isEmpty)
+        #expect(state.flyoutRows.isEmpty)
+        #expect(state.focusTarget == .mainList)
     }
 
     // MARK: - Search
 
     @MainActor
-    @Test("Typing a search unfolds the groups and flattens the results; clearing restores the folds")
+    @Test("Typing a search closes any open flyout and flattens results; clearing restores main fold headers")
     func searchUnfoldsAndRestores() {
         let (state, source) = makeState()
         source.groupClips[1] = [TestFixtures.clip(13)]
-        state.expandFoldGroup(1)
+        state.openFoldGroup(1, focusFlyout: true)
         source.clipsByQuery["cli"] = [TestFixtures.clip(13), TestFixtures.clip(2)]
 
         state.setSearchText("  cli ")
 
         #expect(source.clipQueries == ["cli"])
         #expect(state.isSearching)
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedFoldGroupIndex == nil)
         #expect(state.expandedFoldClips.isEmpty)
+        #expect(state.flyoutRows.isEmpty)
+        #expect(state.focusTarget == .mainList)
         #expect(state.rows == [.searchClip(TestFixtures.clip(13)), .searchClip(TestFixtures.clip(2))])
         #expect(state.selectedIndex == 0)
 
@@ -190,7 +240,7 @@ struct PanelNavigationStateTests {
         #expect(!state.isSearching)
         #expect(state.searchResults == nil)
         #expect(source.clipQueries == ["cli"])
-        #expect(state.rows.contains(.foldGroup(TestFixtures.foldGroup(1, startRank: 12, size: 4))))
+        #expect(state.rows.contains(.foldGroup(TestFixtures.foldGroup(1, startRank: 13, size: 4))))
         #expect(!state.rows.contains { if case .foldedClip = $0 { return true }; return false })
         #expect(state.selectedIndex == 0)
     }
@@ -311,8 +361,8 @@ struct PanelNavigationStateTests {
     }
 
     @MainActor
-    @Test("Snippet mode lists groups with counts and expands one at a time in order")
-    func snippetGroupsAccordion() {
+    @Test("Snippet mode lists groups with counts and opens one group in flyout at a time")
+    func snippetGroupsFlyout() {
         let (state, _) = makeSnippetState()
 
         #expect(state.rows == [
@@ -320,20 +370,23 @@ struct PanelNavigationStateTests {
             .snippetGroup(TestFixtures.snippetGroup("personal", name: "Personal", count: 1)),
         ])
 
-        state.expandSnippetGroup("work")
+        state.openSnippetGroup("work")
 
-        #expect(state.rows.map(\.id) == [
-            "snippetGroup:work", "snippet:Snippets/work/standup.md", "snippet:Snippets/work/deploy.md", "snippetGroup:personal",
-        ])
+        #expect(state.activeFlyoutGroup == .snippetGroup("work"))
+        #expect(state.expandedSnippetGroupId == "work")
+        #expect(state.rows.map(\.id) == ["snippetGroup:work", "snippetGroup:personal"])
+        #expect(state.flyoutRows.map(\.id) == ["snippet:Snippets/work/standup.md", "snippet:Snippets/work/deploy.md"])
 
-        state.expandSnippetGroup("personal")
+        state.openSnippetGroup("personal")
 
+        #expect(state.activeFlyoutGroup == .snippetGroup("personal"))
         #expect(state.expandedSnippetGroupId == "personal")
-        #expect(state.rows.map(\.id) == ["snippetGroup:work", "snippetGroup:personal", "snippet:Snippets/personal/signature.md"])
+        #expect(state.rows.map(\.id) == ["snippetGroup:work", "snippetGroup:personal"])
+        #expect(state.flyoutRows.map(\.id) == ["snippet:Snippets/personal/signature.md"])
     }
 
     @MainActor
-    @Test("Snippets whose group is missing from the group list still get a header")
+    @Test("Snippets whose group is missing from the group list still get a header and open in flyout")
     func orphanSnippetGroup() {
         let state = PanelNavigationState(dataSource: .unavailable)
         let group = TestFixtures.snippetGroup("work", name: "Work")
@@ -342,21 +395,62 @@ struct PanelNavigationStateTests {
 
         #expect(state.rows.map(\.id) == ["snippetGroup:work"])
         state.handle(.right)
-        #expect(state.rows.map(\.id) == ["snippetGroup:work", "snippet:Snippets/work/deploy.md"])
+        #expect(state.rows.map(\.id) == ["snippetGroup:work"])
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutRows.map(\.id) == ["snippet:Snippets/work/deploy.md"])
     }
 
     @MainActor
-    @Test("prepareForDisplay resets search, expansion and selection")
+    @Test("Updating snippets refreshes open Snippet Group flyout, clamps selection, and closes when empty")
+    func snippetRefreshUpdatesOrClosesFlyout() {
+        let (state, _) = makeSnippetState()
+        let work = TestFixtures.snippetGroup("work", name: "Work", count: 2)
+        let personal = TestFixtures.snippetGroup("personal", name: "Personal", count: 1)
+
+        state.handle(.right)
+        state.handle(.down)
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 1)
+
+        // One snippet removed from work -> selection clamps to remaining item.
+        state.apply(
+            snippetGroups: [work, personal],
+            snippets: [
+                TestFixtures.snippet("standup", group: work, title: "Standup note", order: 0),
+                TestFixtures.snippet("signature", group: personal, title: "Email signature"),
+            ]
+        )
+        #expect(state.activeFlyoutGroup == .snippetGroup("work"))
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutRows.count == 1)
+        #expect(state.flyoutSelectedIndex == 0)
+
+        // All snippets removed from work -> flyout closes and returns focus to mainList.
+        state.apply(
+            snippetGroups: [work, personal],
+            snippets: [TestFixtures.snippet("signature", group: personal, title: "Email signature")]
+        )
+        #expect(state.activeFlyoutGroup == nil)
+        #expect(state.flyoutRows.isEmpty)
+        #expect(state.focusTarget == .mainList)
+    }
+
+    @MainActor
+    @Test("prepareForDisplay resets search, flyout and selection")
     func prepareForDisplayResets() {
-        let (state, _) = makeState()
-        state.expandFoldGroup(1)
+        let (state, source) = makeState()
+        source.groupClips[1] = [TestFixtures.clip(13)]
+        state.openFoldGroup(1, focusFlyout: true)
         state.setSearchText("x")
         state.select(index: 3)
 
         state.prepareForDisplay(mode: .history)
 
         #expect(state.searchText == "")
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedFoldGroupIndex == nil)
+        #expect(state.flyoutRows.isEmpty)
+        #expect(state.focusTarget == .mainList)
         #expect(state.selectedIndex == 0)
         #expect(state.focusRequestID == 1)
     }
@@ -364,7 +458,7 @@ struct PanelNavigationStateTests {
     // MARK: - Selection
 
     @MainActor
-    @Test("Selection moves within bounds and survives row rebuilds")
+    @Test("Selection moves within bounds and survives opening a flyout; moving in mainList closes hover-opened flyout")
     func selection() {
         let (state, source) = makeState()
 
@@ -381,11 +475,17 @@ struct PanelNavigationStateTests {
         state.select(index: 2)
 
         source.groupClips[1] = [TestFixtures.clip(13)]
-        state.expandFoldGroup(1)
+        state.openFoldGroup(1)
 
-        // Rows were inserted below; the same row stays selected.
+        // Main list does not insert child rows; the same row stays selected.
         #expect(state.selectedRow == .recent(TestFixtures.clip(3), slot: 3))
         #expect(state.selectedIndex == 2)
+        #expect(state.activeFlyoutGroup == .foldGroup(1))
+
+        // Navigating in mainList focus closes a hover-opened flyout.
+        state.handle(.down)
+        #expect(state.activeFlyoutGroup == nil)
+        #expect(state.selectedIndex == 3)
     }
 
     @MainActor
@@ -402,41 +502,49 @@ struct PanelNavigationStateTests {
     // MARK: - Esc fallback
 
     @MainActor
-    @Test("Esc clears the search first, then collapses the group, then closes the panel")
+    @Test("Esc clears the search first, then closes any flyout, then closes the panel")
     func escapeThreeLevels() {
         let (state, source) = makeState()
         source.groupClips[1] = [TestFixtures.clip(13)]
-        state.expandFoldGroup(1)
+        state.openFoldGroup(1, focusFlyout: true)
         state.setSearchText("cli")
 
         #expect(state.handle(.escape).isEmpty)
         #expect(state.searchText == "")
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedFoldGroupIndex == nil)
         #expect(state.handle(.escape) == [.closePanel])
     }
 
     @MainActor
-    @Test("Esc with an expanded group collapses it and selects its header")
-    func escapeCollapsesGroup() {
+    @Test("Esc with an open flyout closes it and returns focus to its header")
+    func escapeClosesFlyout() {
         let (state, source) = makeState()
-        source.groupClips[1] = [TestFixtures.clip(13)]
-        state.expandFoldGroup(1)
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14)]
+        state.select(index: state.foldHeaderIndex(1)!)
+        state.handle(.right)
         state.handle(.down)
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 1)
 
         #expect(state.handle(.escape).isEmpty)
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedFoldGroupIndex == nil)
+        #expect(state.focusTarget == .mainList)
         #expect(state.selectedIndex == state.foldHeaderIndex(1))
         #expect(state.handle(.escape) == [.closePanel])
     }
 
     @MainActor
-    @Test("Esc on the Snippet mode collapses the expanded Snippet Group")
-    func escapeCollapsesSnippetGroup() {
+    @Test("Esc on the Snippet mode closes the open Snippet Group flyout")
+    func escapeClosesSnippetGroupFlyout() {
         let (state, _) = makeSnippetState()
-        state.expandSnippetGroup("work")
+        state.openSnippetGroup("work", focusFlyout: true)
 
         #expect(state.handle(.escape).isEmpty)
+        #expect(state.activeFlyoutGroup == nil)
         #expect(state.expandedSnippetGroupId == nil)
+        #expect(state.focusTarget == .mainList)
         #expect(state.selectedIndex == 0)
         #expect(state.handle(.escape) == [.closePanel])
     }
@@ -454,28 +562,48 @@ struct PanelNavigationStateTests {
     }
 
     @MainActor
-    @Test("Enter and → expand a group header; ← collapses it")
-    func arrowsOnGroupHeaders() {
+    @Test("→ and Enter open a group flyout and focus the first item; ↑/↓ navigate inside flyout; ← returns focus to header")
+    func dualFocusKeyboardFlowOnGroups() {
         let (state, source) = makeState()
-        source.groupClips[1] = [TestFixtures.clip(13)]
-        state.select(index: state.foldHeaderIndex(1)!)
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14)]
+        let headerIndex = state.foldHeaderIndex(1)!
+        state.select(index: headerIndex)
 
+        // → opens flyout and focuses first item.
         #expect(state.handle(.right).isEmpty)
-        #expect(state.expandedFoldGroupIndex == 1)
-        #expect(state.selectedRow == .foldedClip(TestFixtures.clip(13), slot: 1))
+        #expect(state.activeFlyoutGroup == .foldGroup(1))
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 0)
+        #expect(state.selectedFlyoutRow == .foldedClip(TestFixtures.clip(13), slot: 1))
+        #expect(state.selectedIndex == headerIndex)
 
+        // ↓ moves inside flyout only; main selection stays on header.
+        #expect(state.handle(.down).isEmpty)
+        #expect(state.flyoutSelectedIndex == 1)
+        #expect(state.selectedFlyoutRow == .foldedClip(TestFixtures.clip(14), slot: 2))
+        #expect(state.selectedIndex == headerIndex)
+
+        // Enter / Option+Enter act on flyout item.
+        #expect(state.handle(.enter) == [.paste(.clip(relativePath: "2026/12/16/clip-14.txt"), clipboardOnly: false)])
+        #expect(state.handle(.optionEnter) == [.paste(.clip(relativePath: "2026/12/16/clip-14.txt"), clipboardOnly: true)])
+
+        // ← closes flyout and returns focus to header.
         #expect(state.handle(.left).isEmpty)
-        #expect(state.expandedFoldGroupIndex == nil)
-        #expect(state.selectedRow == .foldGroup(TestFixtures.foldGroup(1, startRank: 12, size: 4)))
+        #expect(state.activeFlyoutGroup == nil)
+        #expect(state.focusTarget == .mainList)
+        #expect(state.selectedIndex == headerIndex)
+        #expect(state.selectedRow == .foldGroup(TestFixtures.foldGroup(1, startRank: 13, size: 4)))
 
+        // Enter on header opens flyout and focuses first item (idempotent, never toggles closed).
         #expect(state.handle(.enter).isEmpty)
-        #expect(state.expandedFoldGroupIndex == 1)
-        #expect(state.handle(.enter).isEmpty)
-        #expect(state.expandedFoldGroupIndex == nil)
+        #expect(state.activeFlyoutGroup == .foldGroup(1))
+        #expect(state.focusTarget == .flyout)
+        #expect(state.flyoutSelectedIndex == 0)
+        #expect(state.handle(.enter) == [.paste(.clip(relativePath: "2026/12/16/clip-13.txt"), clipboardOnly: false)])
     }
 
     @MainActor
-    @Test("Cmd+1…9,0 paste the recent slots; digits inside an expanded Fold Group pick within it")
+    @Test("Cmd+1…9,0 paste recent slots; while a Fold Group flyout is open they pick within the flyout")
     func commandDigits() {
         let (state, source) = makeState()
         source.groupClips[1] = (13...15).map { TestFixtures.clip($0) }
@@ -485,9 +613,31 @@ struct PanelNavigationStateTests {
         #expect(state.handle(.commandDigit(0)) == [.paste(.clip(relativePath: "2026/12/16/clip-10.txt"), clipboardOnly: false)])
         #expect(state.handle(.commandDigit(9)) == [.paste(.clip(relativePath: "2026/12/16/clip-9.txt"), clipboardOnly: false)])
 
-        state.expandFoldGroup(1)
+        state.openFoldGroup(1)
         #expect(state.handle(.commandDigit(2)) == [.paste(.clip(relativePath: "2026/12/16/clip-14.txt"), clipboardOnly: false)])
         #expect(state.handle(.commandDigit(4)).isEmpty)
+    }
+
+    @MainActor
+    @Test("Cmd+P, Delete, Space, and Cmd+S act on the focused flyout item")
+    func flyoutItemActionsAndSnippetSave() {
+        let (state, source) = makeState()
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14)]
+        state.select(index: state.foldHeaderIndex(1)!)
+        state.handle(.right)
+        state.handle(.down)
+
+        #expect(state.handle(.commandP) == [.togglePin(relativePath: "2026/12/16/clip-14.txt")])
+        #expect(state.handle(.space) == [.preview(.clip(relativePath: "2026/12/16/clip-14.txt"))])
+        #expect(state.handle(.optionDelete) == [.delete(.clip(relativePath: "2026/12/16/clip-14.txt"))])
+        #expect(state.handle(.commandDelete) == [.delete(.clip(relativePath: "2026/12/16/clip-14.txt"))])
+
+        // Cmd+S closes flyout and opens Save as Snippet form for the flyout text clip.
+        #expect(state.handle(.commandS).isEmpty)
+        #expect(state.activeFlyoutGroup == nil)
+        #expect(state.focusTarget == .mainList)
+        #expect(state.pendingSnippetSave == TestFixtures.clip(14))
+        #expect(state.snippetSaveTitle == "clip 14")
     }
 
     @MainActor
@@ -623,7 +773,7 @@ struct PanelNavigationStateTests {
     }
 
     @MainActor
-    @Test("State shortcutLabel follows active digit targets across recent, expanded Fold Group, plain digits, and search")
+    @Test("State shortcutLabel follows active digit targets across recent, open Fold Group flyout, plain digits, and search")
     func stateShortcutLabelRouting() {
         let group = TestFixtures.foldGroup(1, startRank: 12, size: 2)
         let (state, source) = makeState(
@@ -645,9 +795,9 @@ struct PanelNavigationStateTests {
         #expect(state.shortcut(for: state.rows[1]) == PanelRowShortcut(label: "1", isPlainDigit: true))
         #expect(state.shortcutLabel(for: state.rows[10]) == "0")
 
-        // Expanded Fold Group: foldedClip gets 1..0; recent rows lose digit labels.
-        state.expandFoldGroup(1)
-        let firstFolded = try! #require(state.rows.first { if case .foldedClip = $0 { return true }; return false })
+        // Open Fold Group flyout: flyout foldedClip gets 1..0; recent rows lose digit labels.
+        state.openFoldGroup(1)
+        let firstFolded = try! #require(state.flyoutRows.first)
         #expect(state.shortcutLabel(for: state.rows[1]) == nil)
         #expect(state.shortcutLabel(for: firstFolded) == "1")
 
@@ -656,8 +806,8 @@ struct PanelNavigationStateTests {
         #expect(state.shortcutLabel(for: state.rows[0]) == nil)
         state.setSearchText("")
         state.switchMode(.snippets)
-        state.expandSnippetGroup("work")
-        for row in state.rows {
+        state.openSnippetGroup("work")
+        for row in state.rows + state.flyoutRows {
             #expect(state.shortcutLabel(for: row) == nil)
         }
     }

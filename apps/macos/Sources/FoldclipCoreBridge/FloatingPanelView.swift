@@ -77,7 +77,7 @@ struct FloatingPanelView: View {
             }
         }
         .onChange(of: draft.searchText) { _, text in
-            state.setSearchText(text)
+            controller.setSearchText(text)
         }
         .onChange(of: state.searchText) { _, text in
             if text != draft.searchText { draft.searchText = text }
@@ -179,7 +179,7 @@ struct FloatingPanelView: View {
         let isActive = state.mode == mode
         let innerShape = RoundedRectangle(cornerRadius: Self.capsuleInnerRadius, style: .continuous)
         return Button {
-            state.switchMode(mode)
+            controller.switchMode(mode)
         } label: {
             Text(title)
                 .font(.system(size: 11, weight: isActive ? .semibold : .regular))
@@ -230,10 +230,10 @@ struct FloatingPanelView: View {
         } else {
             nil
         }
+        let isHighlighted = index == state.selectedIndex || isActiveFlyoutHeader(row)
         PanelRowView(
             row: row,
-            isSelected: index == state.selectedIndex,
-            isExpanded: isExpanded(row),
+            isSelected: isHighlighted,
             query: state.isSearching ? state.trimmedSearch : "",
             shortcut: state.shortcut(for: row),
             groupName: searchSnippetGroupName,
@@ -245,6 +245,13 @@ struct FloatingPanelView: View {
             },
             thumbnail: row.clip.flatMap(store.thumbnail(for:))
         )
+        .background {
+            if row.isGroupHeader {
+                InteractiveRectTracker(coordinateSpace: Self.coordinateSpaceName) { rect in
+                    controller.setGroupHeaderRect(rect, for: row.id)
+                }
+            }
+        }
         .onTapGesture {
             controller.click(index: index)
         }
@@ -253,12 +260,8 @@ struct FloatingPanelView: View {
         }
     }
 
-    private func isExpanded(_ row: PanelRow) -> Bool {
-        switch row {
-        case .foldGroup(let group): state.expandedFoldGroupIndex == group.index
-        case .snippetGroup(let group): state.expandedSnippetGroupId == group.id
-        default: false
-        }
+    private func isActiveFlyoutHeader(_ row: PanelRow) -> Bool {
+        state.activeFlyoutGroup?.headerRowID == row.id
     }
 
     /// "置顶条目" / "最近历史" / "更早历史" above the first row of each section (history, no search).
@@ -394,11 +397,9 @@ struct FloatingPanelView: View {
 
 // MARK: - Row
 
-private struct PanelRowView: View {
+struct PanelRowView: View {
     private static let rowHorizontalInset: CGFloat = FoldclipTheme.Spacing.compact
     private static let rowContentHorizontalPadding: CGFloat = 10
-    private static let groupChildIndent: CGFloat = 14
-    private static let groupGuideLeading: CGFloat = 18
     private static let rowCornerRadius = FoldclipTheme.Radius.inner(
         outer: FoldclipTheme.Radius.panel,
         padding: rowHorizontalInset
@@ -406,14 +407,12 @@ private struct PanelRowView: View {
 
     let row: PanelRow
     let isSelected: Bool
-    let isExpanded: Bool
     let query: String
     let shortcut: PanelRowShortcut?
     let groupName: String?
     let snippetBodyPreview: String?
     let thumbnail: NSImage?
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         HStack(spacing: 7) {
@@ -428,7 +427,12 @@ private struct PanelRowView: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: 84, alignment: .trailing)
             }
-            if row.isPinnedClip {
+            if row.isGroupHeader {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: isSelected, for: colorScheme))
+                    .frame(minWidth: 16, alignment: .trailing)
+            } else if row.isPinnedClip {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: isSelected, for: colorScheme))
@@ -440,19 +444,9 @@ private struct PanelRowView: View {
                     .frame(minWidth: shortcut.isPlainDigit ? 14 : 24, alignment: .trailing)
             }
         }
-        .padding(.leading, row.isGroupChild ? Self.rowContentHorizontalPadding + Self.groupChildIndent : Self.rowContentHorizontalPadding)
-        .padding(.trailing, Self.rowContentHorizontalPadding)
+        .padding(.horizontal, Self.rowContentHorizontalPadding)
         .padding(.vertical, 3)
         .frame(minHeight: 28)
-        .overlay(alignment: .leading) {
-            if row.isGroupChild {
-                Rectangle()
-                    .fill(FoldclipTheme.Contrast.guideLineColor(isSelected: isSelected, for: colorScheme))
-                    .frame(width: FoldclipTheme.Border.onePixel(for: displayScale))
-                    .padding(.leading, Self.groupGuideLeading)
-                    .padding(.vertical, FoldclipTheme.Spacing.xxs)
-            }
-        }
         .background(
             RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
                 .fill(isSelected ? FoldclipTheme.Contrast.selectedSurfaceFillColor : Color.clear)
@@ -465,8 +459,14 @@ private struct PanelRowView: View {
         let iconColor = FoldclipTheme.Contrast.iconColor(isSelected: isSelected, for: colorScheme)
         return Group {
             switch row {
-            case .foldGroup, .snippetGroup:
-                chevron
+            case .foldGroup:
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 12))
+                    .foregroundStyle(iconColor)
+            case .snippetGroup:
+                Image(systemName: "folder")
+                    .font(.system(size: 12))
+                    .foregroundStyle(iconColor)
             case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
                 if clip.kind == .image {
                     if let thumbnail {
@@ -495,19 +495,12 @@ private struct PanelRowView: View {
         .frame(width: 24)
     }
 
-    private var chevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: isSelected, for: colorScheme))
-            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-    }
-
     @ViewBuilder
     private var title: some View {
         switch row {
         case .foldGroup(let group):
             HStack(spacing: FoldclipTheme.Spacing.compact) {
-                Text(foldLabel(group))
+                Text(PanelRowPresentation.foldGroupLabel(for: group))
                     .font(.system(size: 12.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(FoldclipTheme.Contrast.primaryTextColor(isSelected: isSelected))
@@ -562,10 +555,6 @@ private struct PanelRowView: View {
 
     private var trailingTag: String? {
         PanelRowPresentation.trailingTag(for: row, groupName: groupName)
-    }
-
-    private func foldLabel(_ group: FoldGroup) -> String {
-        "\(group.startRank + 1)–\(group.endRank + 1)"
     }
 
     private func highlighted(_ text: String) -> Text {

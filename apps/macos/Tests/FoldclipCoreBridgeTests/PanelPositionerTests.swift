@@ -226,4 +226,168 @@ struct PanelPositionerTests {
         let narrowPreview = PanelPositioner.previewFrame(size: previewSize, beside: narrowAnchor, screens: [narrowScreen])
         #expect(narrowPreview == CGRect(x: 360, y: 50, width: 340, height: 480))
     }
+
+    @Test("flyoutPlacement aligns top with anchor row on the right by default, flips left near right edge, and clamps to visible screen")
+    func flyoutPlacementBehavior() {
+        let preferredSize = CGSize(width: 368, height: 294)
+        let mainPanel = CGRect(x: 200, y: 200, width: 420, height: 480)
+        let anchorRow = CGRect(x: 200, y: 420, width: 420, height: 28)
+
+        // Default right side with flyoutGap (5pt), top-aligned to anchorRow.maxY (448).
+        let rightResult = PanelPositioner.flyoutPlacement(
+            preferredSize: preferredSize,
+            anchorRowRect: anchorRow,
+            beside: mainPanel,
+            screens: screens
+        )
+        #expect(rightResult.side == .right)
+        #expect(rightResult.frame == CGRect(x: 620 + PanelPositioner.flyoutGap, y: 448 - 294, width: 368, height: 294))
+
+        // Near right edge of main display -> flips to left side of main panel.
+        let rightEdgePanel = CGRect(x: 980, y: 200, width: 420, height: 480)
+        let rightEdgeRow = CGRect(x: 980, y: 420, width: 420, height: 28)
+        let leftResult = PanelPositioner.flyoutPlacement(
+            preferredSize: preferredSize,
+            anchorRowRect: rightEdgeRow,
+            beside: rightEdgePanel,
+            screens: screens
+        )
+        #expect(leftResult.side == .left)
+        #expect(leftResult.frame == CGRect(x: 980 - PanelPositioner.flyoutGap - 368, y: 448 - 294, width: 368, height: 294))
+
+        // Anchor row near bottom -> clamped vertically inside visibleFrame.
+        let bottomRow = CGRect(x: 200, y: 40, width: 420, height: 28)
+        let bottomClamped = PanelPositioner.flyoutPlacement(
+            preferredSize: preferredSize,
+            anchorRowRect: bottomRow,
+            beside: mainPanel,
+            screens: screens
+        )
+        #expect(bottomClamped.frame.minY == screens[0].visibleFrame.minY)
+        #expect(screens[0].visibleFrame.contains(bottomClamped.frame))
+
+        // Tall preferred height exceeding visibleFrame.height -> height clamped to visibleFrame.height.
+        let tallSize = CGSize(width: 368, height: 1200)
+        let tallClamped = PanelPositioner.flyoutPlacement(
+            preferredSize: tallSize,
+            anchorRowRect: anchorRow,
+            beside: mainPanel,
+            screens: screens
+        )
+        #expect(tallClamped.frame.height == screens[0].visibleFrame.height)
+        #expect(screens[0].visibleFrame.contains(tallClamped.frame))
+
+        // External display placement stays within external visibleFrame (right when roomy, left near right edge).
+        let externalPanel = CGRect(x: 2000, y: 100, width: 420, height: 480)
+        let externalRow = CGRect(x: 2000, y: 320, width: 420, height: 28)
+        let externalResult = PanelPositioner.flyoutPlacement(
+            preferredSize: preferredSize,
+            anchorRowRect: externalRow,
+            beside: externalPanel,
+            screens: screens
+        )
+        #expect(externalResult.side == .right)
+        #expect(screens[1].visibleFrame.contains(externalResult.frame))
+
+        let externalEdgePanel = CGRect(x: 2800, y: 100, width: 420, height: 480)
+        let externalEdgeRow = CGRect(x: 2800, y: 320, width: 420, height: 28)
+        let externalEdgeResult = PanelPositioner.flyoutPlacement(
+            preferredSize: preferredSize,
+            anchorRowRect: externalEdgeRow,
+            beside: externalEdgePanel,
+            screens: screens
+        )
+        #expect(externalEdgeResult.side == .left)
+        #expect(screens[1].visibleFrame.contains(externalEdgeResult.frame))
+    }
+
+    @Test("previewFrame beside mainPanel and flyout prefers opposite side of mainPanel, falls back to outer side of flyout, and clamps")
+    func previewFrameWithFlyoutPlacement() {
+        let previewSize = CGSize(width: 340, height: 480)
+        let flyoutSize = CGSize(width: 368, height: 294)
+
+        // Flyout on right, plenty of room on left of mainPanel -> preview goes on left of mainPanel.
+        let centeredPanel = CGRect(x: 420, y: 200, width: 420, height: 480)
+        let centeredRow = CGRect(x: 420, y: 420, width: 420, height: 28)
+        let rightFlyout = PanelPositioner.flyoutPlacement(
+            preferredSize: flyoutSize,
+            anchorRowRect: centeredRow,
+            beside: centeredPanel,
+            screens: screens
+        )
+        #expect(rightFlyout.side == .right)
+        let oppositeLeftPreview = PanelPositioner.previewFrame(
+            size: previewSize,
+            beside: centeredPanel,
+            flyout: rightFlyout,
+            screens: screens
+        )
+        #expect(oppositeLeftPreview == CGRect(x: 420 - gap - 340, y: 200, width: 340, height: 480))
+
+        // Flyout on right, mainPanel near left edge -> opposite side insufficient, falls back to outer right of flyout.
+        let leftEdgePanel = CGRect(x: 60, y: 200, width: 420, height: 480)
+        let leftEdgeRow = CGRect(x: 60, y: 420, width: 420, height: 28)
+        let leftEdgeFlyout = PanelPositioner.flyoutPlacement(
+            preferredSize: flyoutSize,
+            anchorRowRect: leftEdgeRow,
+            beside: leftEdgePanel,
+            screens: screens
+        )
+        #expect(leftEdgeFlyout.side == .right)
+        let outerRightPreview = PanelPositioner.previewFrame(
+            size: previewSize,
+            beside: leftEdgePanel,
+            flyout: leftEdgeFlyout,
+            screens: screens
+        )
+        #expect(outerRightPreview == CGRect(x: leftEdgeFlyout.frame.maxX + gap, y: 200, width: 340, height: 480))
+
+        // Flyout on left, room on right of mainPanel -> preview goes on right of mainPanel.
+        let nearRightPanel = CGRect(x: 640, y: 200, width: 420, height: 480)
+        let leftFlyout = FlyoutPlacement(
+            frame: CGRect(x: 640 - PanelPositioner.flyoutGap - 368, y: 200, width: 368, height: 294),
+            side: .left
+        )
+        let oppositeRightPreview = PanelPositioner.previewFrame(
+            size: previewSize,
+            beside: nearRightPanel,
+            flyout: leftFlyout,
+            screens: screens
+        )
+        #expect(oppositeRightPreview == CGRect(x: nearRightPanel.maxX + gap, y: 200, width: 340, height: 480))
+
+        // Flyout on left, mainPanel pinned to right edge -> opposite right insufficient, falls back to outer left of flyout.
+        let pinnedRightPanel = CGRect(x: 980, y: 200, width: 420, height: 480)
+        let pinnedRightRow = CGRect(x: 980, y: 420, width: 420, height: 28)
+        let pinnedLeftFlyout = PanelPositioner.flyoutPlacement(
+            preferredSize: flyoutSize,
+            anchorRowRect: pinnedRightRow,
+            beside: pinnedRightPanel,
+            screens: screens
+        )
+        #expect(pinnedLeftFlyout.side == .left)
+        let outerLeftPreview = PanelPositioner.previewFrame(
+            size: previewSize,
+            beside: pinnedRightPanel,
+            flyout: pinnedLeftFlyout,
+            screens: screens
+        )
+        #expect(outerLeftPreview == CGRect(x: pinnedLeftFlyout.frame.minX - gap - 340, y: 200, width: 340, height: 480))
+
+        // Narrow screen where neither opposite side nor outer side fits -> picks side with more horizontal room and clamps.
+        let narrowScreen = PanelScreen(frame: CGRect(x: 0, y: 0, width: 900, height: 700), visibleFrame: CGRect(x: 0, y: 0, width: 900, height: 700))
+        let narrowMain = CGRect(x: 120, y: 100, width: 420, height: 480)
+        let narrowFlyout = FlyoutPlacement(
+            frame: CGRect(x: narrowMain.maxX + PanelPositioner.flyoutGap, y: 200, width: 350, height: 294),
+            side: .right
+        )
+        // Left room = 120 - 8 = 112; outer right room = 900 - (545 + 350 + 8) = -3 -> picks left and clamps to minX = 0.
+        let narrowPreview = PanelPositioner.previewFrame(
+            size: previewSize,
+            beside: narrowMain,
+            flyout: narrowFlyout,
+            screens: [narrowScreen]
+        )
+        #expect(narrowPreview == CGRect(x: 0, y: 100, width: 340, height: 480))
+    }
 }

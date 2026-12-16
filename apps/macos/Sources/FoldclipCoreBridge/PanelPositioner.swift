@@ -18,11 +18,30 @@ public struct PanelScreen: Equatable, Hashable, Sendable {
     }
 }
 
+/// Which horizontal edge of the main panel a flyout or preview sits on.
+public enum HorizontalSide: Equatable, Hashable, Sendable {
+    case left
+    case right
+}
+
+/// Computed screen frame and resolved horizontal side for a group flyout panel.
+public struct FlyoutPlacement: Equatable, Hashable, Sendable {
+    public let frame: CGRect
+    public let side: HorizontalSide
+
+    public init(frame: CGRect, side: HorizontalSide) {
+        self.frame = frame
+        self.side = side
+    }
+}
+
 /// Pure placement math for the floating panel. Every rect is in AppKit screen coordinates
 /// (origin at the bottom-left of the main display).
 public enum PanelPositioner {
     /// Gap between the panel and the caret / pointer / menu bar.
     public static let defaultGap: CGFloat = 8
+    /// Compact gap between the main floating panel and a group flyout panel.
+    public static let flyoutGap: CGFloat = 5
 
     /// Frame for a panel of `size`.
     ///
@@ -94,6 +113,99 @@ public enum PanelPositioner {
             let rightRoom = visible.maxX - (anchor.maxX + gap)
             let leftRoom = (anchor.minX - gap) - visible.minX
             proposed = rightRoom >= leftRoom ? right : left
+        }
+        return clamp(proposed, to: visible)
+    }
+
+    /// Group flyout placement: right of `mainPanelFrame` by default, flipped left when space
+    /// on the right is insufficient, top-aligned to `anchorRowRect.maxY`, height-capped and
+    /// clamped to the display containing `mainPanelFrame`.
+    public static func flyoutPlacement(
+        preferredSize: CGSize,
+        anchorRowRect: CGRect,
+        beside mainPanelFrame: CGRect,
+        screens: [PanelScreen],
+        gap: CGFloat = flyoutGap
+    ) -> FlyoutPlacement {
+        let targetScreen = screen(forFrame: mainPanelFrame, in: screens) ?? screens.first
+        let visible = targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let height = min(preferredSize.height, visible.height)
+        let width = preferredSize.width
+        let y = anchorRowRect.maxY - height
+        let rightX = mainPanelFrame.maxX + gap
+        let leftX = mainPanelFrame.minX - gap - width
+        let right = CGRect(x: rightX, y: y, width: width, height: height)
+        let left = CGRect(x: leftX, y: y, width: width, height: height)
+
+        let side: HorizontalSide
+        let proposed: CGRect
+        if right.maxX <= visible.maxX {
+            side = .right
+            proposed = right
+        } else if left.minX >= visible.minX {
+            side = .left
+            proposed = left
+        } else {
+            let rightRoom = visible.maxX - rightX
+            let leftRoom = (mainPanelFrame.minX - gap) - visible.minX
+            if rightRoom >= leftRoom {
+                side = .right
+                proposed = right
+            } else {
+                side = .left
+                proposed = left
+            }
+        }
+        return FlyoutPlacement(frame: clamp(proposed, to: visible), side: side)
+    }
+
+    /// Side preview placement when a group flyout is open: prefers the opposite side of
+    /// `mainPanel` from `flyout.side`, falls back to the outer side of `flyout`, and clamps
+    /// to the display containing `mainPanel`.
+    public static func previewFrame(
+        size: CGSize,
+        beside mainPanel: CGRect,
+        flyout: FlyoutPlacement,
+        screens: [PanelScreen],
+        gap: CGFloat = defaultGap
+    ) -> CGRect {
+        let targetScreen = screen(forFrame: mainPanel, in: screens) ?? screens.first
+        let visible = targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let y = mainPanel.maxY - size.height
+
+        let opposite: CGRect
+        let oppositeFits: Bool
+        let oppositeRoom: CGFloat
+        let outer: CGRect
+        let outerFits: Bool
+        let outerRoom: CGFloat
+
+        switch flyout.side {
+        case .right:
+            opposite = CGRect(x: mainPanel.minX - gap - size.width, y: y, width: size.width, height: size.height)
+            oppositeFits = opposite.minX >= visible.minX
+            oppositeRoom = (mainPanel.minX - gap) - visible.minX
+
+            outer = CGRect(x: flyout.frame.maxX + gap, y: y, width: size.width, height: size.height)
+            outerFits = outer.maxX <= visible.maxX
+            outerRoom = visible.maxX - (flyout.frame.maxX + gap)
+        case .left:
+            opposite = CGRect(x: mainPanel.maxX + gap, y: y, width: size.width, height: size.height)
+            oppositeFits = opposite.maxX <= visible.maxX
+            oppositeRoom = visible.maxX - (mainPanel.maxX + gap)
+
+            outer = CGRect(x: flyout.frame.minX - gap - size.width, y: y, width: size.width, height: size.height)
+            outerFits = outer.minX >= visible.minX
+            outerRoom = (flyout.frame.minX - gap) - visible.minX
+        }
+
+        let proposed: CGRect
+        if oppositeFits {
+            proposed = opposite
+        } else if outerFits {
+            proposed = outer
+        } else {
+            proposed = oppositeRoom >= outerRoom ? opposite : outer
         }
         return clamp(proposed, to: visible)
     }
