@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: false
+        type: string
+
+env:
+  TAP_REPO: cuminlo/homebrew-tap
+  # While cuminlo/foldclip is private, host public Release archives under cuminlo/homebrew-tap.
+  # Once cuminlo/foldclip is open-sourced, change RELEASE_REPO to cuminlo/foldclip and RELEASE_TAG_PREFIX to v.
+  RELEASE_REPO: cuminlo/homebrew-tap
+  RELEASE_TAG_PREFIX: foldclip-v
+
+jobs:
+  release-macos:
+    name: Release macOS Cask
+    runs-on: macos-15
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate release tag and Cargo.toml version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            raw_tag="${{ inputs.tag }}"
+          else
+            raw_tag="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ ! "$raw_tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?)$ ]]; then
+            echo "error: release tag must match vX.Y.Z (got: '$raw_tag')" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+
+          cargo_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' core/Cargo.toml | head -n 1)
+          if [ "$version" != "$cargo_version" ]; then
+            echo "error: tag version ($version) does not match core/Cargo.toml version ($cargo_version)" >&2
+            exit 1
+          fi
+
+          echo "tag=$raw_tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Validate HOMEBREW_TAP_TOKEN secret
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "error: HOMEBREW_TAP_TOKEN secret is not set." >&2
+            echo "Create a Fine-grained PAT scoped to cuminlo/homebrew-tap with Contents: Read and write, then set it via:" >&2
+            echo "  gh secret set HOMEBREW_TAP_TOKEN --repo cuminlo/foldclip" >&2
+            exit 1
+          fi
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust dependencies and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "core -> target"
+          shared-key: macos-15-arm64-dt14
+
+      - name: Build FoldclipFFI XCFramework and Swift bindings
+        run: |
+          scripts/build-macos-xcframework.sh --out-dir build/macos-ffi --install
+          test -d build/macos-ffi/FoldclipFFI.xcframework
+          test -f build/macos-ffi/foldclip_ffi.swift
+
+      - name: Build macOS release binary
+        run: |
+          swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
+
+      - name: Bundle and verify Foldclip.app
+        run: |
+          bin_dir=$(swift build --package-path apps/macos -c release --show-bin-path)
+          scripts/bundle-macos-app.sh \
+            --configuration release \
+            --binary "$bin_dir/FoldclipApp" \
+            --output build/release/Foldclip.app \
+            --version "${{ steps.version.outputs.version }}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/release/Foldclip.app/Contents/Info.plist)" = "${{ steps.version.outputs.version }}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/release/Foldclip.app/Contents/Info.plist)" = "com.foldclip.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' build/release/Foldclip.app/Contents/Info.plist)" = "14.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' build/release/Foldclip.app/Contents/Info.plist)" = "true"
+          codesign --verify --deep --strict --verbose=2 build/release/Foldclip.app
+
+      - name: Package archive and compute SHA-256
+        id: package
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          zip_path="build/release/Foldclip-${version}-arm64.zip"
+          ditto -c -k --keepParent build/release/Foldclip.app "$zip_path"
+          sha256=$(shasum -a 256 "$zip_path" | awk '{print $1}')
+          echo "zip_path=$zip_path" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Render and verify Homebrew Cask
+        run: |
+          scripts/render-homebrew-cask.sh \
+            --version "${{ steps.version.outputs.version }}" \
+            --sha256 "${{ steps.package.outputs.sha256 }}" \
+            --release-repo "${{ env.RELEASE_REPO }}" \
+            --tag-prefix "${{ env.RELEASE_TAG_PREFIX }}" \
+            --output build/release/foldclip.rb
+          ruby -c build/release/foldclip.rb
+
+      - name: Publish Release archive
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          release_tag="${RELEASE_TAG_PREFIX}${version}"
+          zip_path="${{ steps.package.outputs.zip_path }}"
+          if gh release view "$release_tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$release_tag" "$zip_path" --repo "$RELEASE_REPO" --clobber
+          else
+            gh release create "$release_tag" "$zip_path" \
+              --repo "$RELEASE_REPO" \
+              --title "Foldclip v${version}" \
+              --notes "Foldclip v${version} (macOS arm64, ad-hoc signed)"
+          fi
+
+      - name: Checkout Homebrew Tap repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap-repo
+
+      - name: Update Casks/foldclip.rb in Tap
+        working-directory: tap-repo
+        run: |
+          mkdir -p Casks
+          cp ../build/release/foldclip.rb Casks/foldclip.rb
+          if git diff --quiet -- Casks/foldclip.rb && [ -z "$(git status --porcelain -- Casks/foldclip.rb)" ]; then
+            echo "Casks/foldclip.rb is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/foldclip.rb
+          git commit -m "foldclip ${{ steps.version.outputs.version }}"
+          git push origin main

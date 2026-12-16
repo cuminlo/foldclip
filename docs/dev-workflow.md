@@ -38,3 +38,21 @@ gh workflow run ci.yml --ref <branch>
 ## 4. Android 云端构建与真机测试
 
 完整的 Android 构建（`cargo-ndk` 编译 `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`）在 GitHub Actions 上运行并上传 APK 产物。不要在本地安装 Android Studio、NDK、Gradle 或模拟器；通过 `gh run download` 下载产物并配合 `adb install -r` 在真机上测试。
+
+## 5. Homebrew 发布与安装（Tap 仓库）
+
+Foldclip 通过个人 Tap 仓库 [`cuminlo/homebrew-tap`](https://github.com/cuminlo/homebrew-tap) 分发 Apple Silicon（`arm64`）版 `Foldclip.app`（Homebrew Cask）。
+
+- **安装与升级**：
+  ```bash
+  brew install --cask cuminlo/tap/foldclip
+  brew upgrade --cask foldclip
+  ```
+- **发版步骤**：
+  1. 更新 [`core/Cargo.toml`](../core/Cargo.toml) 中的 `version`（如需更新依赖锁，同步执行第 1 节）；
+  2. 提交并推送与 `core/Cargo.toml` 版本一致的 SemVer tag（如 `git tag v0.1.0 && git push origin v0.1.0`）；
+  3. GitHub Actions [`.github/workflows/release.yml`](../.github/workflows/release.yml) 会自动校验版本、构建 `Foldclip.app`、打包 `Foldclip-<version>-arm64.zip`、上传 Release，并用 `scripts/render-homebrew-cask.sh` 更新 `cuminlo/homebrew-tap` 的 `Casks/foldclip.rb`。
+- **Token 权限要求**：
+  - 发布流程依赖 `cuminlo/foldclip` 仓库 Actions Secret `HOMEBREW_TAP_TOKEN`（Fine-grained PAT，Repository access 仅需授权 `cuminlo/homebrew-tap`，Permissions 仅需 `Contents: Read and write`）。
+- **开源后切回主仓库 Release**：
+  - 将 `cuminlo/foldclip` 设为 Public 后，在 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 顶部把 `RELEASE_REPO` 改为 `cuminlo/foldclip`、把 `RELEASE_TAG_PREFIX` 改为 `v` 即可，安装命令与 `cuminlo/homebrew-tap` 入口保持不变。
