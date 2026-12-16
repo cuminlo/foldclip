@@ -5,14 +5,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foldclip_core::{
     create_snippet, create_snippet_group, delete_clip, delete_snippet, delete_snippet_group,
-    emit_config_warnings, emit_zone_changes, import_external_batch, list_snippet_groups,
-    list_snippets, load_clip_image, load_clip_text, pin_clip, promote_history_clip, read_snippet,
-    unpin_clip, update_snippet, update_snippet_group, write_image_history_clip,
-    write_text_history_clip, CoreEvent as CoreDomainEvent, FileWatcher, LocalCache,
-    ReconcileReport, SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
+    emit_config_warnings, emit_zone_changes, list_snippet_groups, list_snippets, load_clip_image,
+    load_clip_text, pin_clip, promote_history_clip, read_snippet, unpin_clip, update_snippet,
+    update_snippet_group, write_image_history_clip, write_text_history_clip,
+    ExternalImportSession as CoreExternalImportSession, FileWatcher, LocalCache, ReconcileReport,
+    SearchOptions, SyncConfig as CoreSyncConfig, SyncFolder,
 };
 
 use crate::error::CoreError;
+use crate::external_import_session::ExternalImportSession;
 use crate::listener::{CoreEventListener, ListenerBridge};
 use crate::types::{
     widen, ClearHistoryReport, ClipSummary, ClipWriteOutcome, ConfigSnapshot,
@@ -35,7 +36,7 @@ pub struct CoreEngine {
     listener: ListenerBridge,
     /// The watcher's `Local Cache`, locked only for the duration of each query.
     cache: Arc<Mutex<LocalCache>>,
-    watcher: FileWatcher,
+    watcher: Arc<FileWatcher>,
 }
 
 fn absolute_open_path(label: &str, path: &str) -> Result<PathBuf, CoreError> {
@@ -71,7 +72,11 @@ impl CoreEngine {
         let folder = SyncFolder::init(&sync_folder)?;
         let cache = LocalCache::open(&folder, &cache_dir)?;
         let listener = ListenerBridge::new(listener);
-        let watcher = FileWatcher::start(folder.clone(), cache, Arc::new(listener.clone()))?;
+        let watcher = Arc::new(FileWatcher::start(
+            folder.clone(),
+            cache,
+            Arc::new(listener.clone()),
+        )?);
         let cache = watcher.cache();
         Ok(Arc::new(Self {
             folder,
@@ -491,6 +496,25 @@ impl CoreEngine {
         Ok(read_snippet(&self.folder, &relative_path)?.into())
     }
 
+    /// Opens a stateful chunked **External Import** session that reuses deduplication indices
+    /// across chunks and defers `LocalCache::reconcile` and `LocalCache::run_gc` until
+    /// [`ExternalImportSession::finish`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a config error if `config.toml` cannot be read.
+    pub fn begin_external_import(&self) -> Result<Arc<ExternalImportSession>, CoreError> {
+        let config = self.load_config()?;
+        let core_session = CoreExternalImportSession::new(self.folder.clone(), config);
+        Ok(Arc::new(ExternalImportSession::new(
+            self.folder.clone(),
+            self.listener.clone(),
+            Arc::clone(&self.cache),
+            Arc::clone(&self.watcher),
+            core_session,
+        )))
+    }
+
     /// Imports an external batch of clips, snippet groups, and optional Clipy `snippets.xml`
     /// content, then runs a single `Reconcile` and retention GC pass.
     ///
@@ -503,40 +527,12 @@ impl CoreEngine {
         &self,
         request: ExternalImportRequest,
     ) -> Result<ExternalImportReport, CoreError> {
-        let config = self.load_config()?;
-        let mut execution = import_external_batch(&self.folder, &config, &request.into())?;
-
-        let (reconcile_report, gc_report) = {
-            let mut cache = self.lock_cache();
-            let reconcile_report = cache.reconcile(&self.folder, &config)?;
-            let gc_report = cache.run_gc(&self.folder, &config)?;
-            (reconcile_report, gc_report)
-        };
-        self.watcher.note_reconcile_completed();
-
-        execution.report.history_clips_pruned_by_gc = gc_report.clips_removed;
-        let guard = self.watcher.self_write_guard();
-        for relative_path in &execution.written_relative_paths {
-            if self.folder.root().join(relative_path).is_file() {
-                guard.record_file(&self.folder, relative_path)?;
-            } else {
-                guard.record_deletion(relative_path);
-            }
+        let session = self.begin_external_import()?;
+        if let Err(err) = session.import_chunk(request) {
+            let _ = session.abort();
+            return Err(err);
         }
-
-        emit_zone_changes(&self.listener, &reconcile_report);
-        if gc_report.clips_removed > 0 {
-            foldclip_core::CoreEventListener::on_event(
-                &self.listener,
-                CoreDomainEvent::HistoryChanged {
-                    added: 0,
-                    updated: 0,
-                    removed: gc_report.clips_removed,
-                },
-            );
-        }
-
-        Ok(execution.report.into())
+        session.finish()
     }
 }
 

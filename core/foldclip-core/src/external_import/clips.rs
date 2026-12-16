@@ -13,13 +13,16 @@ use crate::image_meta::inspect_image;
 use crate::model::{ClipKind, ClipZone};
 use crate::sync_folder::SyncFolder;
 
-struct ZoneHashIndex {
+pub(super) struct ZoneHashIndex {
     history: HashSet<String>,
     pinned: HashSet<String>,
 }
 
 impl ZoneHashIndex {
-    fn from_folder(folder: &SyncFolder, config: &SyncConfig) -> Result<Self, FoldclipError> {
+    pub(super) fn from_folder(
+        folder: &SyncFolder,
+        config: &SyncConfig,
+    ) -> Result<Self, FoldclipError> {
         let mut history = HashSet::new();
         let mut pinned = HashSet::new();
         for clip in scan_clips(folder, config)?.clips {
@@ -54,19 +57,15 @@ impl ZoneHashIndex {
     }
 }
 
-pub(super) fn import_clips(
+pub(super) fn import_clips_with_index(
     folder: &SyncFolder,
     config: &SyncConfig,
     clips: &[ExternalImportClip],
+    existing: &mut ZoneHashIndex,
     execution: &mut ExternalImportExecution,
 ) -> Result<(), FoldclipError> {
-    if clips.is_empty() {
-        return Ok(());
-    }
-
-    let mut existing = ZoneHashIndex::from_folder(folder, config)?;
     for clip in clips {
-        import_single_clip(folder, config, clip, &mut existing, execution)?;
+        import_single_clip(folder, config, clip, existing, execution)?;
     }
     Ok(())
 }

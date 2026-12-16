@@ -12,11 +12,13 @@ uniffi::setup_scaffolding!();
 
 mod engine;
 mod error;
+mod external_import_session;
 mod listener;
 mod types;
 
 pub use engine::CoreEngine;
 pub use error::CoreError;
+pub use external_import_session::ExternalImportSession;
 pub use listener::CoreEventListener;
 pub use types::{
     ClearHistoryReport, ClipKind, ClipOrigin, ClipSummary, ClipWriteOutcome, ClipZone,

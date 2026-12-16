@@ -1,8 +1,6 @@
 import AppKit
 import Foundation
 
-extension MaccyImporter.ContentRecord: ExternalImportContentRecord {}
-
 extension MaccyImporter {
     // MARK: - Field conversion
 
@@ -40,7 +38,14 @@ extension MaccyImporter {
 
     // MARK: - Payload conversion
 
-    static func payload(from contents: [ContentRecord]) -> ExternalImportClipPayload? {
-        ExternalImportConversion.payload(from: contents, types: .maccy)
+    static func payload(
+        from candidates: [ExternalImportContentCandidate<Int64>],
+        loadData: (Int64) throws -> Data?
+    ) async throws -> ExternalImportClipPayload? {
+        try await ExternalImportConversion.payload(
+            from: candidates,
+            types: .maccy,
+            loadData: loadData
+        )
     }
 }

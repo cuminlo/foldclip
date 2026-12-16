@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import SQLite3
@@ -841,7 +842,7 @@ struct PreferencesViewModelTests {
     }
 
     @Test("Importing Clipy sqlite.db converts formats, preserves timestamps and device, filters unsupported, and merges snippets")
-    func importClipyStorageEndToEnd() throws {
+    func importClipyStorageEndToEnd() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -1069,7 +1070,7 @@ struct PreferencesViewModelTests {
         #expect(prompt.contains("最多 90 天"))
         #expect(model.stats?.historyCount == 0)
 
-        let report = try model.confirmClipyImport()
+        let report = try await model.confirmClipyImport()
         #expect(report.historyClipsImported == 7)
         #expect(report.pinnedClipsImported == 0)
         #expect(report.clipsDeduplicated == 0)
@@ -1177,7 +1178,7 @@ struct PreferencesViewModelTests {
     }
 
     @Test("Clipy import supports databases without createdAt and snapshots WAL companions")
-    func clipyLegacySchemaAndWALSnapshot() throws {
+    func clipyLegacySchemaAndWALSnapshot() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -1211,7 +1212,7 @@ struct PreferencesViewModelTests {
         legacyModel.load()
         let legacySummary = try legacyModel.prepareClipyImport()
         #expect(legacySummary.historyEntries == 1)
-        let legacyReport = try legacyModel.confirmClipyImport()
+        let legacyReport = try await legacyModel.confirmClipyImport()
         #expect(legacyReport.historyClipsImported == 1)
         let legacyOverview = try #require(store.overview)
         let legacyClip = try #require(
@@ -1224,8 +1225,7 @@ struct PreferencesViewModelTests {
         #expect(legacyClip.createdAtMs == baseMs)
 
         let walURL = fixture.root.appendingPathComponent("clipy-wal/sqlite.db")
-        var walReport: ExternalImportReport?
-        try makeClipyDatabase(
+        let walDatabase = try openAndSeedClipyDatabase(
             at: walURL,
             histories: [
                 ClipyFixtureHistory(
@@ -1242,7 +1242,10 @@ struct PreferencesViewModelTests {
             ],
             folders: [],
             journalMode: "WAL"
-        ) { _ in
+        )
+        let walReport: ExternalImportReport
+        do {
+            defer { sqlite3_close(walDatabase) }
             #expect(FileManager.default.fileExists(atPath: walURL.path + "-wal"))
             let walModel = PreferencesViewModel(
                 store: store,
@@ -1252,9 +1255,9 @@ struct PreferencesViewModelTests {
             walModel.load()
             let preview = try walModel.prepareClipyImport()
             #expect(preview.historyEntries == 1)
-            walReport = try walModel.confirmClipyImport()
+            walReport = try await walModel.confirmClipyImport()
         }
-        #expect(walReport?.historyClipsImported == 1)
+        #expect(walReport.historyClipsImported == 1)
         let walOverview = try #require(store.overview)
         let walClip = textClip(
             containing: "Uncheckpointed WAL text",
@@ -1265,7 +1268,7 @@ struct PreferencesViewModelTests {
     }
 
     @Test("Clipy import reports missing, corrupt and cancelled imports without leaving pending state")
-    func clipyImportErrorFeedback() throws {
+    func clipyImportErrorFeedback() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -1282,8 +1285,8 @@ struct PreferencesViewModelTests {
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingClipyImport == nil)
-        #expect(throws: ClipyImportError.noPendingImport) {
-            try model.confirmClipyImport()
+        await #expect(throws: ClipyImportError.noPendingImport) {
+            try await model.confirmClipyImport()
         }
 
         let corruptURL = fixture.root.appendingPathComponent("corrupt/sqlite.db")
@@ -1307,12 +1310,12 @@ struct PreferencesViewModelTests {
         #expect(model.pendingClipyImport == preview)
         model.cancelClipyImport()
         #expect(model.pendingClipyImport == nil)
-        #expect(throws: ClipyImportError.noPendingImport) {
-            try model.confirmClipyImport()
+        await #expect(throws: ClipyImportError.noPendingImport) {
+            try await model.confirmClipyImport()
         }
 
         _ = try model.prepareClipyImport(from: validURL)
-        let emptyReport = try model.confirmClipyImport()
+        let emptyReport = try await model.confirmClipyImport()
         #expect(emptyReport.historyClipsImported == 0)
         #expect(emptyReport.snippetsImported == 0)
         #expect(model.importSummaryMessage == "导入完成：未发现可导入的条目。")
@@ -1326,23 +1329,46 @@ struct PreferencesViewModelTests {
         folders: [ClipyFixtureFolder],
         includeCreatedAt: Bool = true,
         orphanAssets: [ClipyFixtureAsset] = [],
-        journalMode: String? = nil,
-        whileOpen: ((OpaquePointer) throws -> Void)? = nil
+        journalMode: String? = nil
     ) throws {
+        let database = try openAndSeedClipyDatabase(
+            at: url,
+            histories: histories,
+            folders: folders,
+            includeCreatedAt: includeCreatedAt,
+            orphanAssets: orphanAssets,
+            journalMode: journalMode
+        )
+        sqlite3_close(database)
+    }
+
+    private func openAndSeedClipyDatabase(
+        at url: URL,
+        histories: [ClipyFixtureHistory],
+        folders: [ClipyFixtureFolder],
+        includeCreatedAt: Bool = true,
+        orphanAssets: [ClipyFixtureAsset] = [],
+        journalMode: String? = nil
+    ) throws -> OpaquePointer {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        var database: OpaquePointer?
+        var opened: OpaquePointer?
         guard sqlite3_open_v2(
             url.path,
-            &database,
+            &opened,
             SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
             nil
-        ) == SQLITE_OK, let database else {
+        ) == SQLITE_OK, let database = opened else {
             throw ClipyFixtureError.sqlite("无法创建测试数据库")
         }
-        defer { sqlite3_close(database) }
+        var transferOwnership = false
+        defer {
+            if !transferOwnership {
+                sqlite3_close(database)
+            }
+        }
 
         if let journalMode {
             try sqliteExec("PRAGMA journal_mode=\(journalMode);", database: database)
@@ -1492,9 +1518,8 @@ struct PreferencesViewModelTests {
             }
         }
 
-        if let whileOpen {
-            try whileOpen(database)
-        }
+        transferOwnership = true
+        return database
     }
 
     private func makeClipyStatement(_ sql: String, database: OpaquePointer) throws -> OpaquePointer {
@@ -1626,7 +1651,7 @@ struct PreferencesViewModelTests {
     }
 
     @Test("Importing Maccy Storage.sqlite converts formats, maps pins, preserves timestamp and provenance, filters orphans, and deduplicates")
-    func importMaccyStorageEndToEnd() throws {
+    func importMaccyStorageEndToEnd() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -1769,7 +1794,7 @@ struct PreferencesViewModelTests {
         #expect(prompt.contains("最多 90 天"))
         #expect(model.stats?.historyCount == 0)
 
-        let report = try model.confirmMaccyImport()
+        let report = try await model.confirmMaccyImport()
         #expect(report.historyClipsImported == 5)
         #expect(report.pinnedClipsImported == 1)
         #expect(report.clipsDeduplicated == 0)
@@ -1842,7 +1867,7 @@ struct PreferencesViewModelTests {
         #expect(!allText.contains { $0.contains("Orphan content text") || $0.contains("Dangling content text") })
 
         _ = try model.prepareMaccyImport(from: databaseURL)
-        let secondReport = try model.confirmMaccyImport()
+        let secondReport = try await model.confirmMaccyImport()
         #expect(secondReport.historyClipsImported == 0)
         #expect(secondReport.pinnedClipsImported == 0)
         #expect(secondReport.clipsDeduplicated == 6)
@@ -1858,7 +1883,7 @@ struct PreferencesViewModelTests {
     }
 
     @Test("Maccy import reports missing, corrupt and cancelled imports without leaving pending state")
-    func maccyImportErrorFeedback() throws {
+    func maccyImportErrorFeedback() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -1875,8 +1900,8 @@ struct PreferencesViewModelTests {
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingMaccyImport == nil)
-        #expect(throws: MaccyImportError.noPendingImport) {
-            try model.confirmMaccyImport()
+        await #expect(throws: MaccyImportError.noPendingImport) {
+            try await model.confirmMaccyImport()
         }
 
         let corruptURL = fixture.root.appendingPathComponent("corrupt/Storage.sqlite")
@@ -1900,15 +1925,343 @@ struct PreferencesViewModelTests {
         #expect(model.pendingMaccyImport == preview)
         model.cancelMaccyImport()
         #expect(model.pendingMaccyImport == nil)
-        #expect(throws: MaccyImportError.noPendingImport) {
-            try model.confirmMaccyImport()
+        await #expect(throws: MaccyImportError.noPendingImport) {
+            try await model.confirmMaccyImport()
         }
 
         _ = try model.prepareMaccyImport(from: validURL)
-        let emptyReport = try model.confirmMaccyImport()
+        let emptyReport = try await model.confirmMaccyImport()
         #expect(emptyReport.historyClipsImported == 0)
         #expect(emptyReport.pinnedClipsImported == 0)
         #expect(model.importSummaryMessage == "导入完成：未发现可导入的条目。")
+    }
+
+    @Test("Streaming chunked import deduplicates across chunks, supports HTML fallback on background task, and trims memory immediately")
+    func chunkedStreamingImportDedupsAcrossChunksHandlesHTMLFallbackAndTrimsMemory() async throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let databaseURL = fixture.root.appendingPathComponent("maccy-chunked/Storage.sqlite")
+        let baseMs = (Int64(Date().timeIntervalSince1970) - 3_600) * 1_000
+        let items: [MaccyFixtureItem] = (0..<26).map { index in
+            let timestamp = Double(baseMs + Int64(index) * 1_000) / 1_000.0 - 978_307_200.0
+            let contents: [MaccyFixtureContent]
+            if index == 24 {
+                // HTML-only fallback row in chunk 2 must hop safely to MainActor without asserting.
+                contents = [
+                    MaccyFixtureContent(
+                        type: "public.html",
+                        value: Data("<html><body><p>Chunked <b>HTML</b> fallback</p></body></html>".utf8)
+                    ),
+                ]
+            } else if index == 25 {
+                // Duplicate of item 0 across the 20-item chunk boundary.
+                contents = [
+                    MaccyFixtureContent(
+                        type: "public.utf8-plain-text",
+                        value: Data("Chunked item 0".utf8)
+                    ),
+                ]
+            } else {
+                contents = [
+                    MaccyFixtureContent(
+                        type: "public.utf8-plain-text",
+                        value: Data("Chunked item \(index)".utf8)
+                    ),
+                ]
+            }
+            return MaccyFixtureItem(
+                primaryKey: Int64(index + 1),
+                application: nil,
+                firstCopiedAt: timestamp,
+                lastCopiedAt: timestamp,
+                pin: nil,
+                title: nil,
+                contents: contents
+            )
+        }
+        try makeMaccyDatabase(at: databaseURL, items: items, orphanContents: [], danglingContents: [])
+
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            maccyDatabaseCandidates: [databaseURL]
+        )
+        model.load()
+        #expect(store.lastMemoryTrimDate == nil)
+
+        let preview = try model.prepareMaccyImport(from: databaseURL)
+        #expect(preview.totalEntries == 26)
+
+        let report = try await model.confirmMaccyImport()
+        #expect(report.historyClipsImported == 25)
+        #expect(report.clipsDeduplicated == 1)
+        #expect(model.isImporting == false)
+        #expect(model.importProgressMessage == nil)
+        #expect(store.lastMemoryTrimDate != nil)
+        #expect(store.stats?.historyCount == 25)
+
+        let overview = try #require(store.overview)
+        let htmlClip = textClip(containing: "Chunked HTML fallback", in: overview.visibleHistory, store: store)
+        #expect(htmlClip != nil)
+    }
+
+    @Test("Chunked import session abort reconciles already-written files without rolling them back")
+    func chunkedSessionAbortReconcilesPersistedFilesAndSupportsDeduplicatedRetry() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let baseMs = (Int64(Date().timeIntervalSince1970) - 1_200) * 1_000
+        let session = try store.beginExternalImportSession()
+        try session.importChunk(
+            request: ExternalImportRequest(
+                clips: [
+                    ExternalImportClip(
+                        zone: .history,
+                        payload: .text("Persisted chunk clip A"),
+                        createdAtMs: baseMs,
+                        sidecar: .disabled
+                    ),
+                    ExternalImportClip(
+                        zone: .history,
+                        payload: .text("Persisted chunk clip B"),
+                        createdAtMs: baseMs + 1_000,
+                        sidecar: .disabled
+                    ),
+                ],
+                snippetGroups: [],
+                clipySnippetsXml: nil
+            )
+        )
+        store.refresh()
+        #expect(store.stats?.historyCount == 0)
+
+        #expect(throws: CoreError.self) {
+            try session.importChunk(
+                request: ExternalImportRequest(
+                    clips: [],
+                    snippetGroups: [],
+                    clipySnippetsXml: "<folders><unclosed>"
+                )
+            )
+        }
+        try session.abort()
+        store.refresh()
+        #expect(store.stats?.historyCount == 2)
+
+        let retry = try store.beginExternalImportSession()
+        try retry.importChunk(
+            request: ExternalImportRequest(
+                clips: [
+                    ExternalImportClip(
+                        zone: .history,
+                        payload: .text("Persisted chunk clip A"),
+                        createdAtMs: baseMs,
+                        sidecar: .disabled
+                    ),
+                    ExternalImportClip(
+                        zone: .history,
+                        payload: .text("Persisted chunk clip C"),
+                        createdAtMs: baseMs + 2_000,
+                        sidecar: .disabled
+                    ),
+                ],
+                snippetGroups: [],
+                clipySnippetsXml: nil
+            )
+        )
+        let retryReport = try retry.finish()
+        #expect(retryReport.historyClipsImported == 1)
+        #expect(retryReport.clipsDeduplicated == 1)
+    }
+
+    @Test("Background import disables conflicting actions while active and completes even after window closes")
+    func backgroundImportEnforcesMutualExclusionAndSurvivesWindowClose() async throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let databaseURL = fixture.root.appendingPathComponent("maccy-mutex/Storage.sqlite")
+        let tiffData = makeLargeTIFFData(width: 256, height: 256)
+        let baseMs = (Int64(Date().timeIntervalSince1970) - 2_000) * 1_000
+        let items: [MaccyFixtureItem] = (0..<32).map { index in
+            let timestamp = Double(baseMs + Int64(index) * 1_000) / 1_000.0 - 978_307_200.0
+            return MaccyFixtureItem(
+                primaryKey: Int64(index + 1),
+                application: "com.example.preview",
+                firstCopiedAt: timestamp,
+                lastCopiedAt: timestamp,
+                pin: nil,
+                title: nil,
+                contents: [
+                    MaccyFixtureContent(type: "public.tiff", value: tiffData),
+                    MaccyFixtureContent(type: "public.utf8-plain-text", value: Data("Fallback text \(index)".utf8)),
+                ]
+            )
+        }
+        try makeMaccyDatabase(at: databaseURL, items: items, orphanContents: [], danglingContents: [])
+
+        let controller = PreferencesWindowController(
+            store: store,
+            preferences: fixture.preferences,
+            notifyShortcutsChanged: {}
+        )
+        let model = controller.model
+        model.load()
+        _ = try model.prepareMaccyImport(from: databaseURL)
+        controller.show()
+
+        model.startMaccyImport()
+        let startedDeadline = Date().addingTimeInterval(5)
+        while !model.isImporting && model.lastImportReport == nil && Date() < startedDeadline {
+            await Task.yield()
+        }
+
+        if model.isImporting {
+            let originalPath = store.syncFolderPath
+            model.switchSyncFolder(to: fixture.folderB)
+            #expect(store.syncFolderPath == originalPath)
+            #expect(model.lastError == PreferencesActionError.importInProgress.errorDescription)
+
+            model.useDefaultSyncFolder()
+            #expect(store.syncFolderPath == originalPath)
+
+            #expect(throws: PreferencesActionError.importInProgress) {
+                try model.rebuildLocalCache()
+            }
+            #expect(throws: PreferencesActionError.importInProgress) {
+                try model.prepareMaccyImport(from: databaseURL)
+            }
+            #expect(throws: PreferencesActionError.importInProgress) {
+                try model.prepareClipyImport(from: databaseURL)
+            }
+            await #expect(throws: PreferencesActionError.importInProgress) {
+                try await model.confirmMaccyImport()
+            }
+        }
+
+        // Closing the Settings window must not cancel or abort the background import.
+        controller.close()
+
+        let completionDeadline = Date().addingTimeInterval(20)
+        while model.isImporting && Date() < completionDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!model.isImporting)
+        #expect(model.lastImportReport?.historyClipsImported == 1) // Identical TIFF image dedups to 1 unique clip.
+        #expect(model.lastImportReport?.clipsDeduplicated == 31)
+        #expect(store.lastMemoryTrimDate != nil)
+    }
+
+    @Test("Streaming multi-format Maccy import stays well below the 200 MB memory budget")
+    func streamingExternalImportStaysWithinMemoryBudget() async throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let databaseURL = fixture.root.appendingPathComponent("maccy-budget/Storage.sqlite")
+        let baseMs = (Int64(Date().timeIntervalSince1970) - 5_000) * 1_000
+        try autoreleasepool {
+            let rtfFiller = Data(("{\\rtf1\\ansi\\deff0 " + String(repeating: "unused rich text ", count: 8_000) + "}").utf8)
+            let htmlFiller = Data(("<html><body><p>" + String(repeating: "unused html ", count: 8_000) + "</p></body></html>").utf8)
+
+            // 28 multi-format image entries (~400 KB PNG + ~1.5 MB TIFF + RTF + HTML each => ~60 MB SQLite BLOBs).
+            let items: [MaccyFixtureItem] = (0..<28).map { index in
+                let timestamp = Double(baseMs + Int64(index) * 1_000) / 1_000.0 - 978_307_200.0
+                let png = makeNoisyPNGData(seed: UInt32(index + 1), width: 320, height: 320)
+                let tiff = makeLargeTIFFData(width: 600, height: 600)
+                return MaccyFixtureItem(
+                    primaryKey: Int64(index + 1),
+                    application: "com.example.design",
+                    firstCopiedAt: timestamp,
+                    lastCopiedAt: timestamp,
+                    pin: nil,
+                    title: nil,
+                    contents: [
+                        MaccyFixtureContent(type: "public.png", value: png),
+                        MaccyFixtureContent(type: "public.tiff", value: tiff),
+                        MaccyFixtureContent(type: "public.rtf", value: rtfFiller),
+                        MaccyFixtureContent(type: "public.html", value: htmlFiller),
+                    ]
+                )
+            }
+            try makeMaccyDatabase(at: databaseURL, items: items, orphanContents: [], danglingContents: [])
+        }
+
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            maccyDatabaseCandidates: [databaseURL]
+        )
+        model.load()
+        _ = try model.prepareMaccyImport(from: databaseURL)
+
+        let baselineBytes = currentPhysicalFootprintBytes() ?? 0
+        final class PeakTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var peak: UInt64
+            private var stopped = false
+
+            init(_ initial: UInt64) {
+                self.peak = initial
+            }
+
+            func record(_ sample: UInt64) {
+                lock.lock()
+                if sample > peak { peak = sample }
+                lock.unlock()
+            }
+
+            func stop() -> UInt64 {
+                lock.lock()
+                stopped = true
+                let result = peak
+                lock.unlock()
+                return result
+            }
+
+            var isStopped: Bool {
+                lock.lock()
+                let value = stopped
+                lock.unlock()
+                return value
+            }
+        }
+
+        let tracker = PeakTracker(baselineBytes)
+        let sampler = Task.detached(priority: .utility) {
+            while !tracker.isStopped {
+                if let sample = Self.readPhysicalFootprintBytes() {
+                    tracker.record(sample)
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        let report = try await model.confirmMaccyImport()
+        let peakBytes = tracker.stop()
+        sampler.cancel()
+        let afterTrimBytes = currentPhysicalFootprintBytes() ?? 0
+
+        let megabyte = 1024.0 * 1024.0
+        let baselineMB = Double(baselineBytes) / megabyte
+        let peakMB = Double(peakBytes) / megabyte
+        let afterTrimMB = Double(afterTrimBytes) / megabyte
+        print(
+            String(
+                format: "Maccy streaming import memory: baseline=%.1f MB, peak=%.1f MB, delta=+%.1f MB, afterTrim=%.1f MB",
+                baselineMB,
+                peakMB,
+                max(0, peakMB - baselineMB),
+                afterTrimMB
+            )
+        )
+
+        #expect(report.historyClipsImported == 28)
+        #expect(store.lastMemoryTrimDate != nil)
+        #expect(peakMB < 200.0)
     }
 
     // MARK: - Maccy test helpers
@@ -2152,5 +2505,84 @@ struct PreferencesViewModelTests {
 
     private func sidecarExists(for clip: ClipSummary, in folder: URL) -> Bool {
         FileManager.default.fileExists(atPath: sidecarURL(for: clip, in: folder).path)
+    }
+
+    private func makeLargeTIFFData(width: Int, height: Int) -> Data {
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return TestFixtures.tiffData()
+        }
+        return bitmap.representation(using: .tiff, properties: [:]) ?? TestFixtures.tiffData()
+    }
+
+    private func makeNoisyPNGData(seed: UInt32, width: Int, height: Int) -> Data {
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        var state = seed &+ 1
+        for offset in stride(from: 0, to: bytes.count, by: 4) {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            bytes[offset] = UInt8((state >> 24) & 0xFF)
+            bytes[offset + 1] = UInt8((state >> 16) & 0xFF)
+            bytes[offset + 2] = UInt8((state >> 8) & 0xFF)
+            bytes[offset + 3] = 255
+        }
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+            let cgImage = CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )
+        else {
+            return TestFixtures.pngData()
+        }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output as CFMutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return TestFixtures.pngData()
+        }
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            return TestFixtures.pngData()
+        }
+        return output as Data
+    }
+
+    private func currentPhysicalFootprintBytes() -> UInt64? {
+        Self.readPhysicalFootprintBytes()
+    }
+
+    nonisolated private static func readPhysicalFootprintBytes() -> UInt64? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return info.phys_footprint
     }
 }

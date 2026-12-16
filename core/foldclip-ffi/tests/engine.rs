@@ -9,9 +9,9 @@ use foldclip_core::{atomic_write, blake3_hex, history_relative_path, SyncFolder,
 use foldclip_ffi::{
     ClearHistoryReport, ClipOrigin, ClipWriteOutcome, ClipZone, CoreEngine, CoreError, CoreEvent,
     CoreEventListener, CreateSnippetGroupRequest, CreateSnippetRequest, ExternalImportClip,
-    ExternalImportClipPayload, ExternalImportRequest, OrderUpdate, PromoteClipOutcome,
-    PromoteSkipReason, SearchScope, SidecarOption, UpdateSnippetGroupRequest, UpdateSnippetRequest,
-    WriteClipOptions,
+    ExternalImportClipPayload, ExternalImportRequest, ExternalImportSnippet,
+    ExternalImportSnippetGroup, OrderUpdate, PromoteClipOutcome, PromoteSkipReason, SearchScope,
+    SidecarOption, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
 };
 use tempfile::TempDir;
 
@@ -1482,4 +1482,215 @@ fn request_reconcile_is_non_blocking_and_synchronous_reconcile_still_works() {
         .expect("search sync");
     assert_eq!(found_sync.clips.len(), 1);
     assert_eq!(found_sync.clips[0].relative_path, rel_sync);
+}
+
+#[test]
+fn chunked_external_import_session_dedups_and_reconciles_once_on_finish() {
+    let harness = open_engine();
+    let mut snapshot = harness.engine.config().expect("load config");
+    snapshot.config.history.max_items = 2;
+    snapshot.config.history.max_age_days = 0;
+    harness
+        .engine
+        .update_config(snapshot.config)
+        .expect("update config");
+
+    harness.listener.take();
+
+    let session = harness
+        .engine
+        .begin_external_import()
+        .expect("begin external import");
+
+    session
+        .import_chunk(ExternalImportRequest {
+            clips: vec![
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("chunk-alpha".into()),
+                    created_at_ms: Some(BASE_MS + 1_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("chunk-beta".into()),
+                    created_at_ms: Some(BASE_MS + 2_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            ],
+            snippet_groups: vec![ExternalImportSnippetGroup {
+                name: "Chunked".into(),
+                order: Some(1),
+                enabled: true,
+                snippets: vec![ExternalImportSnippet {
+                    title: "One".into(),
+                    body: "body-1".into(),
+                    order: Some(1),
+                    enabled: true,
+                }],
+            }],
+            clipy_snippets_xml: None,
+        })
+        .expect("chunk 1");
+
+    // No zone-change events and no Local Cache updates occur until finish().
+    assert!(harness.listener.take().is_empty());
+    assert_eq!(harness.engine.stats().expect("stats").history_count, 0);
+
+    session
+        .import_chunk(ExternalImportRequest {
+            clips: vec![
+                // Duplicate of chunk 1 -> deduplicated across chunks.
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("chunk-alpha".into()),
+                    created_at_ms: Some(BASE_MS + 3_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("chunk-gamma".into()),
+                    created_at_ms: Some(BASE_MS + 4_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::Pinned,
+                    payload: ExternalImportClipPayload::Image(SAMPLE_PNG_A.to_vec()),
+                    created_at_ms: Some(BASE_MS + 5_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            ],
+            snippet_groups: vec![ExternalImportSnippetGroup {
+                name: "Chunked".into(),
+                order: Some(2),
+                enabled: true,
+                snippets: vec![ExternalImportSnippet {
+                    title: "Two".into(),
+                    body: "body-2".into(),
+                    order: Some(2),
+                    enabled: true,
+                }],
+            }],
+            clipy_snippets_xml: None,
+        })
+        .expect("chunk 2");
+
+    assert!(harness.listener.take().is_empty());
+
+    let report = session.finish().expect("finish session");
+    assert_eq!(report.history_clips_imported, 3);
+    assert_eq!(report.pinned_clips_imported, 1);
+    assert_eq!(report.clips_deduplicated, 1);
+    assert_eq!(report.history_clips_pruned_by_gc, 1);
+    assert_eq!(report.snippet_groups_created, 1);
+    assert_eq!(report.snippet_groups_merged, 1);
+    assert_eq!(report.snippets_imported, 2);
+
+    let overview = harness.engine.history_overview().expect("overview");
+    assert_eq!(overview.total_history_count, 2);
+    assert_eq!(overview.pinned.len(), 1);
+
+    // Wait past watcher debounce to ensure self-writes do not cause duplicate notifications.
+    thread::sleep(WATCH_DEBOUNCE + Duration::from_millis(250));
+    let events = harness.listener.take();
+    assert_eq!(
+        count_matches(&events, |e| matches!(
+            e,
+            CoreEvent::HistoryChanged { added, .. } if *added > 0
+        )),
+        1,
+        "expected exactly one HistoryChanged add event: {events:?}"
+    );
+    assert_eq!(
+        count_matches(&events, |e| matches!(e, CoreEvent::PinnedChanged { .. })),
+        1,
+        "expected exactly one PinnedChanged event: {events:?}"
+    );
+    assert_eq!(
+        count_matches(&events, |e| matches!(e, CoreEvent::SnippetsChanged { .. })),
+        1,
+        "expected exactly one SnippetsChanged event: {events:?}"
+    );
+
+    // Calling import_chunk or finish after finish() fails with InvalidInput.
+    assert!(matches!(
+        session.import_chunk(ExternalImportRequest {
+            clips: Vec::new(),
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        }),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        session.finish(),
+        Err(CoreError::InvalidInput { .. })
+    ));
+}
+
+#[test]
+fn chunked_external_import_abort_reconciles_written_files_and_supports_retry() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    let session = harness
+        .engine
+        .begin_external_import()
+        .expect("begin external import");
+    session
+        .import_chunk(ExternalImportRequest {
+            clips: vec![ExternalImportClip {
+                zone: ClipZone::History,
+                payload: ExternalImportClipPayload::Text("persisted-chunk-1".into()),
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            }],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        })
+        .expect("chunk 1");
+
+    let err = session
+        .import_chunk(ExternalImportRequest {
+            clips: Vec::new(),
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: Some("<broken-xml".into()),
+        })
+        .expect_err("chunk 2 fails");
+    assert!(matches!(err, CoreError::InvalidInput { .. }));
+
+    session.abort().expect("abort reconciles chunk 1");
+    // Second abort() is a no-op.
+    session.abort().expect("idempotent abort");
+
+    let stats = harness.engine.stats().expect("stats after abort");
+    assert_eq!(stats.history_count, 1);
+
+    // Retrying the same clip in a fresh session deduplicates cleanly against disk/cache.
+    let retry = harness
+        .engine
+        .begin_external_import()
+        .expect("begin retry session");
+    retry
+        .import_chunk(ExternalImportRequest {
+            clips: vec![
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("persisted-chunk-1".into()),
+                    created_at_ms: Some(BASE_MS + 1_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("persisted-chunk-2".into()),
+                    created_at_ms: Some(BASE_MS + 2_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            ],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        })
+        .expect("retry chunk");
+    let retry_report = retry.finish().expect("finish retry");
+    assert_eq!(retry_report.history_clips_imported, 1);
+    assert_eq!(retry_report.clips_deduplicated, 1);
 }

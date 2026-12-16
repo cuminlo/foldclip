@@ -68,6 +68,18 @@ public final class SystemLaunchAtLoginController: LaunchAtLoginControlling {
     }
 }
 
+/// Errors thrown by `PreferencesViewModel` operations that conflict with active work.
+public enum PreferencesActionError: LocalizedError, Equatable, Sendable {
+    case importInProgress
+
+    public var errorDescription: String? {
+        switch self {
+        case .importInProgress:
+            return "数据导入进行中，请等待导入完成后再执行此操作。"
+        }
+    }
+}
+
 /// A recorded combination already belongs to another hotkey group.
 public struct ShortcutConflict: Error, Equatable, LocalizedError {
     public let action: HotkeyAction
@@ -122,6 +134,7 @@ public final class PreferencesViewModel {
     @ObservationIgnored private let clipyDatabaseCandidates: [URL]
     @ObservationIgnored private let clipyLegacyRealmCandidates: [URL]
     @ObservationIgnored private var isResolvingBlockedApplications = false
+    @ObservationIgnored private var activeImportTask: Task<Void, Never>?
 
     /// Text fields being edited; `appliedConfig` is what `config.toml` last held.
     public var configForm = SharedConfigForm()
@@ -138,6 +151,7 @@ public final class PreferencesViewModel {
     public private(set) var syncFolderNotice: String?
     public var lastError: String?
     public private(set) var isImporting = false
+    public private(set) var importProgressMessage: String?
     public private(set) var lastImportReport: ExternalImportReport?
     public private(set) var importSummaryMessage: String?
     public private(set) var importErrorMessage: String?
@@ -310,6 +324,10 @@ public final class PreferencesViewModel {
 
     /// Switches the Sync Folder; the previous folder is never touched, which the notice spells out.
     public func switchSyncFolder(to url: URL) {
+        guard !isImporting else {
+            lastError = PreferencesActionError.importInProgress.errorDescription
+            return
+        }
         let previous = store.syncFolderPath
         do {
             try store.switchSyncFolder(to: url.path)
@@ -336,6 +354,10 @@ public final class PreferencesViewModel {
 
     /// Uses the core default again (frees the custom path preference).
     public func useDefaultSyncFolder() {
+        guard !isImporting else {
+            lastError = PreferencesActionError.importInProgress.errorDescription
+            return
+        }
         let previous = store.syncFolderPath
         do {
             try store.switchSyncFolder(to: nil)
@@ -553,6 +575,9 @@ public final class PreferencesViewModel {
     // MARK: - Sync & Storage
 
     public func rebuildLocalCache() throws {
+        guard !isImporting else {
+            throw PreferencesActionError.importInProgress
+        }
         try store.rebuildLocalCache()
         loadConfig()
         refreshStorage()
@@ -596,6 +621,9 @@ public final class PreferencesViewModel {
 
     @discardableResult
     public func importClipySnippetsXML(from url: URL) throws -> ExternalImportReport {
+        guard !isImporting else {
+            throw PreferencesActionError.importInProgress
+        }
         isImporting = true
         defer { isImporting = false }
         importErrorMessage = nil
@@ -610,6 +638,7 @@ public final class PreferencesViewModel {
             let report = try store.importExternalBatch(
                 ExternalImportRequest(clips: [], snippetGroups: [], clipySnippetsXml: xml)
             )
+            store.trimMemory()
             lastImportReport = report
             importSummaryMessage = Self.formatImportSummary(report)
             refreshStorage()
@@ -623,6 +652,9 @@ public final class PreferencesViewModel {
 
     @discardableResult
     public func prepareMaccyImport(from url: URL? = nil) throws -> MaccyImportPreview {
+        guard !isImporting else {
+            throw PreferencesActionError.importInProgress
+        }
         let sourceURL = url ?? maccyDatabaseURL
         isImporting = true
         defer { isImporting = false }
@@ -658,50 +690,74 @@ public final class PreferencesViewModel {
         pendingMaccyImport = nil
     }
 
-    @discardableResult
-    public func confirmMaccyImport() throws -> ExternalImportReport {
-        guard let preview = pendingMaccyImport else {
-            throw MaccyImportError.noPendingImport
-        }
-        pendingMaccyImport = nil
-        isImporting = true
-        defer { isImporting = false }
-        importErrorMessage = nil
-        lastError = nil
-
-        do {
-            let extraction = try MaccyImporter.extract(from: preview.sourceURL)
-            let report = try store.importExternalBatch(
-                ExternalImportRequest(
-                    clips: extraction.clips,
-                    snippetGroups: [],
-                    clipySnippetsXml: nil
-                )
-            )
-            lastImportReport = report
-            lastMaccyImportResult = MaccyImportResult(
-                report: report,
-                skippedUnsupported: extraction.skippedUnsupported
-            )
-            importSummaryMessage = Self.formatImportSummary(
-                report,
-                additionalSkippedCount: extraction.skippedUnsupported,
-                skippedLabel: "跳过"
-            )
-            refreshStorage()
-            return report
-        } catch {
-            lastImportReport = nil
-            lastMaccyImportResult = nil
-            importSummaryMessage = nil
-            importErrorMessage = FoldclipStore.userFacingErrorMessage(for: error)
-            refreshMaccyImportAvailability()
-            throw error
+    /// Starts the pending Maccy import in a background task that survives closing the Settings window.
+    public func startMaccyImport() {
+        guard !isImporting else { return }
+        activeImportTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = try? await self.confirmMaccyImport()
         }
     }
 
     @discardableResult
+    public func confirmMaccyImport() async throws -> ExternalImportReport {
+        guard !isImporting else {
+            throw PreferencesActionError.importInProgress
+        }
+        guard let preview = pendingMaccyImport else {
+            throw MaccyImportError.noPendingImport
+        }
+        pendingMaccyImport = nil
+
+        return try await runBackgroundDatabaseImport(
+            initialProgressMessage: "正在导入 Maccy 数据…",
+            operation: { session, reportProgress in
+                let streamSummary = try await MaccyImporter.stream(
+                    from: preview.sourceURL,
+                    onProgress: { processed, total in
+                        reportProgress("正在导入 Maccy 数据（\(processed)/\(total)）…")
+                    },
+                    onClipChunk: { chunk in
+                        try session.importChunk(
+                            request: ExternalImportRequest(
+                                clips: chunk,
+                                snippetGroups: [],
+                                clipySnippetsXml: nil
+                            )
+                        )
+                    }
+                )
+                reportProgress("正在写入索引与清理缓存…")
+                let report = try session.finish()
+                return (report, streamSummary.skippedUnsupported)
+            },
+            onSuccess: { [weak self] report, skippedUnsupported in
+                guard let self else { return }
+                self.lastImportReport = report
+                self.lastMaccyImportResult = MaccyImportResult(
+                    report: report,
+                    skippedUnsupported: skippedUnsupported
+                )
+                self.importSummaryMessage = Self.formatImportSummary(
+                    report,
+                    additionalSkippedCount: skippedUnsupported,
+                    skippedLabel: "跳过"
+                )
+            },
+            onFailure: { [weak self] in
+                guard let self else { return }
+                self.lastImportReport = nil
+                self.lastMaccyImportResult = nil
+                self.refreshMaccyImportAvailability()
+            }
+        )
+    }
+
+    @discardableResult
     public func prepareClipyImport(from url: URL? = nil) throws -> ClipyImportPreview {
+        guard !isImporting else {
+            throw PreferencesActionError.importInProgress
+        }
         let sourceURL = url ?? clipyDatabaseURL
         isImporting = true
         defer { isImporting = false }
@@ -737,44 +793,125 @@ public final class PreferencesViewModel {
         pendingClipyImport = nil
     }
 
+    /// Starts the pending Clipy import in a background task that survives closing the Settings window.
+    public func startClipyImport() {
+        guard !isImporting else { return }
+        activeImportTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = try? await self.confirmClipyImport()
+        }
+    }
+
     @discardableResult
-    public func confirmClipyImport() throws -> ExternalImportReport {
+    public func confirmClipyImport() async throws -> ExternalImportReport {
+        guard !isImporting else {
+            throw PreferencesActionError.importInProgress
+        }
         guard let preview = pendingClipyImport else {
             throw ClipyImportError.noPendingImport
         }
         pendingClipyImport = nil
+
+        return try await runBackgroundDatabaseImport(
+            initialProgressMessage: "正在导入 Clipy 数据…",
+            operation: { session, reportProgress in
+                let streamSummary = try await ClipyImporter.stream(
+                    from: preview.sourceURL,
+                    onProgress: { processed, total in
+                        reportProgress("正在导入 Clipy 数据（\(processed)/\(total)）…")
+                    },
+                    onClipChunk: { chunk in
+                        try session.importChunk(
+                            request: ExternalImportRequest(
+                                clips: chunk,
+                                snippetGroups: [],
+                                clipySnippetsXml: nil
+                            )
+                        )
+                    },
+                    onSnippetGroupChunk: { groups in
+                        try session.importChunk(
+                            request: ExternalImportRequest(
+                                clips: [],
+                                snippetGroups: groups,
+                                clipySnippetsXml: nil
+                            )
+                        )
+                    }
+                )
+                reportProgress("正在写入索引与清理缓存…")
+                let report = try session.finish()
+                return (report, streamSummary.skippedUnsupported)
+            },
+            onSuccess: { [weak self] report, skippedUnsupported in
+                guard let self else { return }
+                self.lastImportReport = report
+                self.lastClipyImportResult = ClipyImportResult(
+                    report: report,
+                    skippedUnsupported: skippedUnsupported
+                )
+                self.importSummaryMessage = Self.formatImportSummary(
+                    report,
+                    additionalSkippedCount: skippedUnsupported,
+                    skippedLabel: "跳过"
+                )
+            },
+            onFailure: { [weak self] in
+                guard let self else { return }
+                self.lastImportReport = nil
+                self.lastClipyImportResult = nil
+                self.refreshClipyImportAvailability()
+            }
+        )
+    }
+
+    private func runBackgroundDatabaseImport(
+        initialProgressMessage: String,
+        operation: @Sendable @escaping (
+            ExternalImportSession,
+            @Sendable @escaping (String) -> Void
+        ) async throws -> (report: ExternalImportReport, skippedUnsupported: Int),
+        onSuccess: (ExternalImportReport, Int) -> Void,
+        onFailure: () -> Void
+    ) async throws -> ExternalImportReport {
         isImporting = true
-        defer { isImporting = false }
+        importProgressMessage = initialProgressMessage
         importErrorMessage = nil
         lastError = nil
+        defer {
+            activeImportTask = nil
+            importProgressMessage = nil
+            isImporting = false
+        }
 
         do {
-            let extraction = try ClipyImporter.extract(from: preview.sourceURL)
-            let report = try store.importExternalBatch(
-                ExternalImportRequest(
-                    clips: extraction.clips,
-                    snippetGroups: extraction.snippetGroups,
-                    clipySnippetsXml: nil
-                )
-            )
-            lastImportReport = report
-            lastClipyImportResult = ClipyImportResult(
-                report: report,
-                skippedUnsupported: extraction.skippedUnsupported
-            )
-            importSummaryMessage = Self.formatImportSummary(
-                report,
-                additionalSkippedCount: extraction.skippedUnsupported,
-                skippedLabel: "跳过"
-            )
+            let session = try store.beginExternalImportSession()
+            let reportProgress: @Sendable (String) -> Void = { [weak self] message in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isImporting else { return }
+                    self.importProgressMessage = message
+                }
+            }
+            let outcome = try await Task.detached(priority: .userInitiated) {
+                do {
+                    return try await operation(session, reportProgress)
+                } catch {
+                    try? session.abort()
+                    throw error
+                }
+            }.value
+
+            store.refresh()
+            store.trimMemory()
+            onSuccess(outcome.report, outcome.skippedUnsupported)
             refreshStorage()
-            return report
+            return outcome.report
         } catch {
-            lastImportReport = nil
-            lastClipyImportResult = nil
+            store.refresh()
+            store.trimMemory()
             importSummaryMessage = nil
             importErrorMessage = FoldclipStore.userFacingErrorMessage(for: error)
-            refreshClipyImportAvailability()
+            onFailure()
             throw error
         }
     }
