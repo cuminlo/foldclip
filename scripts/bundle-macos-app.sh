@@ -125,6 +125,13 @@ if [ ! -f "$binary_path" ]; then
   exit 1
 fi
 
+icon_path="$repo_root/apps/macos/Resources/AppIcon.icns"
+if [ ! -f "$icon_path" ]; then
+  echo "error: app icon not found at: $icon_path" >&2
+  echo "Run 'scripts/build-macos-app-icon.sh' first." >&2
+  exit 1
+fi
+
 output_parent=$(dirname "$output_app")
 mkdir -p "$output_parent"
 output_parent=$(cd "$output_parent" && pwd)
@@ -138,6 +145,7 @@ mkdir -p "$macos_dir" "$resources_dir"
 
 cp "$binary_path" "$macos_dir/FoldclipApp"
 chmod 755 "$macos_dir/FoldclipApp"
+cp "$icon_path" "$resources_dir/AppIcon.icns"
 
 printf 'APPL????' > "$contents_dir/PkgInfo"
 
@@ -152,6 +160,8 @@ cat > "$contents_dir/Info.plist" <<EOF
     <string>Foldclip</string>
     <key>CFBundleExecutable</key>
     <string>FoldclipApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.foldclip.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

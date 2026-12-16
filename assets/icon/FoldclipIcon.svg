@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- macOS 圆角矩形底板：墨黑，极轻垂直渐变 -->
+    <linearGradient id="bg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#23272E"/>
+      <stop offset="1" stop-color="#0D0F12"/>
+    </linearGradient>
+    <!-- 白纸：奶油白，轻微纵向渐变 -->
+    <linearGradient id="paper" x1="576" y1="260" x2="576" y2="750" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FCFAF4"/>
+      <stop offset="1" stop-color="#EDE8DB"/>
+    </linearGradient>
+    <!-- 折角背面：比纸面略暗 -->
+    <linearGradient id="fold" x1="640" y1="260" x2="756" y2="376" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D9D2C1"/>
+      <stop offset="1" stop-color="#C4BCA8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 底板 -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#414751" stroke-opacity="0.45" stroke-width="4"/>
+
+  <!-- 白纸：极柔分层投影 -->
+  <g fill="#000000">
+    <path d="M422 260 H640 L756 376 V724 Q756 750 730 750 H422 Q396 750 396 724 V286 Q396 260 422 260 Z" transform="translate(0 30)" opacity="0.10"/>
+    <path d="M422 260 H640 L756 376 V724 Q756 750 730 750 H422 Q396 750 396 724 V286 Q396 260 422 260 Z" transform="translate(0 21)" opacity="0.14"/>
+    <path d="M422 260 H640 L756 376 V724 Q756 750 730 750 H422 Q396 750 396 724 V286 Q396 260 422 260 Z" transform="translate(0 13)" opacity="0.20"/>
+    <path d="M422 260 H640 L756 376 V724 Q756 750 730 750 H422 Q396 750 396 724 V286 Q396 260 422 260 Z" transform="translate(0 7)" opacity="0.26"/>
+  </g>
+
+  <!-- 白纸 + 折角 -->
+  <g>
+    <path d="M422 260 H640 L756 376 V724 Q756 750 730 750 H422 Q396 750 396 724 V286 Q396 260 422 260 Z" fill="url(#paper)"/>
+    <path d="M640 260 V350 Q640 376 666 376 H756 Z" fill="url(#fold)"/>
+    <path d="M640 260 L756 376" fill="none" stroke="#B8AF9A" stroke-width="3" stroke-linecap="round" stroke-opacity="0.7"/>
+  </g>
+
+  <!-- 琥珀回形针，夹在纸页左侧并略微探出纸边 -->
+  <g transform="translate(405 527) rotate(-8)">
+    <g transform="scale(16.5) rotate(-45) translate(-12.25 -11.75)">
+      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+            fill="none" stroke="#000000" stroke-opacity="0.26" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <g transform="translate(398 516) rotate(-8)">
+    <g transform="scale(16.5) rotate(-45) translate(-12.25 -11.75)">
+      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+            fill="none" stroke="#EDA635" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

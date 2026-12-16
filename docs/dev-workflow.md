@@ -29,6 +29,7 @@ gh workflow run ci.yml --ref <branch>
   swift test --package-path apps/macos -Xswiftc -warnings-as-errors # 一并编译 FoldclipCoreBridge / FoldclipApp 并运行全部测试
   scripts/bundle-macos-app.sh         # 输出到 apps/macos/dist/Foldclip.app（已 gitignore）
   ```
+- **应用图标**：母版为 `assets/icon/FoldclipIcon.svg`，生成的 `apps/macos/Resources/AppIcon.icns` 入库；修改母版后运行 `scripts/build-macos-app-icon.sh` 重新生成（仅依赖 macOS 自带 `sips` 与 `iconutil`），`scripts/bundle-macos-app.sh` 会自动把 `.icns` 拷入 `Contents/Resources` 并写入 `CFBundleIconFile`。
 - **Swift 6.4 CLT 注意事项**：直接运行 `swift test --package-path apps/macos`（不要串联 `swift build && swift test`）；若刚执行过 `swift build` 后首次 `swift test` 报 `TestingMacros` 插件未找到，单独重跑一次 `swift test --package-path apps/macos` 即可。
 - 若需单独为 Swift / Kotlin 生成源码绑定，使用 `scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会上传 `uniffi-bindings` 产物）。
 - 如需在本地运行 `gen-bindings.sh` 或 `build-macos-xcframework.sh`，同样应使用临时 `CARGO_TARGET_DIR`，不得在本地保留 `core/target/`。
