@@ -41,6 +41,40 @@ struct PreferencesViewModelTests {
         case sqlite(String)
     }
 
+    private struct ClipyFixtureAsset {
+        let type: String
+        let value: Data
+    }
+
+    private struct ClipyFixtureHistory {
+        let id: String
+        let title: String
+        let createdAt: Int64?
+        let updateAt: Int64
+        let deviceID: String?
+        let assets: [ClipyFixtureAsset]
+    }
+
+    private struct ClipyFixtureSnippet {
+        let id: String
+        let title: String
+        let content: String
+        let index: Int
+        let enabled: Bool
+    }
+
+    private struct ClipyFixtureFolder {
+        let id: String
+        let title: String
+        let index: Int
+        let enabled: Bool
+        let snippets: [ClipyFixtureSnippet]
+    }
+
+    private enum ClipyFixtureError: Error {
+        case sqlite(String)
+    }
+
     private func makeFixture() throws -> Fixture {
         let root = try TestFixtures.makeTemporaryDirectory()
         let folderA = root.appendingPathComponent("sync-a", isDirectory: true)
@@ -709,6 +743,801 @@ struct PreferencesViewModelTests {
             try model.importClipySnippetsXML(from: missingURL)
         }
         #expect(model.importErrorMessage != nil)
+    }
+
+    // MARK: - External Import (Clipy sqlite.db)
+
+    @Test("Clipy default paths target Application Support sqlite.db and legacy default.realm")
+    func clipyDefaultDatabasePaths() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        #expect(PreferencesViewModel.defaultClipyDatabaseURLs.map(\.path) == [
+            home.appendingPathComponent(
+                "Library/Application Support/com.clipy-app.Clipy/sqlite.db"
+            ).path,
+        ])
+        #expect(PreferencesViewModel.defaultClipyLegacyRealmURLs.map(\.path) == [
+            home.appendingPathComponent(
+                "Library/Application Support/com.clipy-app.Clipy/default.realm"
+            ).path,
+        ])
+    }
+
+    @Test("Clipy detection prioritizes sqlite.db, flags unreadable databases, and surfaces legacy default.realm guidance")
+    func clipyDetectionAndLegacyRealmVisibility() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let databaseURL = fixture.root.appendingPathComponent("clipy/sqlite.db")
+        let realmURL = fixture.root.appendingPathComponent("clipy/default.realm")
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            clipyDatabaseCandidates: [databaseURL],
+            clipyLegacyRealmCandidates: [realmURL]
+        )
+        model.load()
+        #expect(!model.isClipyImportAvailable)
+        #expect(!model.isClipyLegacyRealmDetected)
+        #expect(model.clipyDatabaseURL == nil)
+        #expect(model.clipyLegacyRealmURL == nil)
+        #expect(throws: ClipyImportError.databaseNotFound) {
+            try model.prepareClipyImport()
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.pendingClipyImport == nil)
+
+        try FileManager.default.createDirectory(
+            at: realmURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("legacy realm placeholder".utf8).write(to: realmURL)
+        model.refreshStorage()
+        #expect(!model.isClipyImportAvailable)
+        #expect(model.isClipyLegacyRealmDetected)
+        #expect(model.clipyLegacyRealmURL == realmURL)
+
+        try makeClipyDatabase(at: databaseURL, histories: [], folders: [])
+        model.refreshStorage()
+        #expect(model.isClipyImportAvailable)
+        #expect(model.clipyDatabaseURL == databaseURL)
+        #expect(!model.clipyImportNeedsAuthorization)
+        #expect(!model.isClipyLegacyRealmDetected)
+        #expect(model.clipyLegacyRealmURL == nil)
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o000],
+            ofItemAtPath: databaseURL.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o644],
+                ofItemAtPath: databaseURL.path
+            )
+        }
+        model.refreshStorage()
+        #expect(model.isClipyImportAvailable)
+        #expect(model.clipyImportNeedsAuthorization)
+        #expect(throws: ClipyImportError.authorizationRequired) {
+            try model.prepareClipyImport()
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.pendingClipyImport == nil)
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: databaseURL.path
+        )
+        try FileManager.default.removeItem(at: databaseURL)
+        model.refreshStorage()
+        #expect(!model.isClipyImportAvailable)
+        #expect(model.isClipyLegacyRealmDetected)
+        #expect(model.clipyLegacyRealmURL == realmURL)
+    }
+
+    @Test("Importing Clipy sqlite.db converts formats, preserves timestamps and device, filters unsupported, and merges snippets")
+    func importClipyStorageEndToEnd() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let databaseURL = fixture.root.appendingPathComponent("clipy/sqlite.db")
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            clipyDatabaseCandidates: [databaseURL]
+        )
+        model.load()
+
+        let seedXML = fixture.root.appendingPathComponent("seed-clipy.xml")
+        let seed = """
+        <folders>
+          <folder>
+            <title>工作</title>
+            <snippets>
+              <snippet>
+                <title>已有片段</title>
+                <content>保留内容</content>
+              </snippet>
+            </snippets>
+          </folder>
+        </folders>
+        """
+        try Data(seed.utf8).write(to: seedXML)
+        _ = try model.importClipySnippetsXML(from: seedXML)
+
+        let baseMs = (Int64(Date().timeIntervalSince1970) - 3_600) * 1_000
+        let baseSeconds = baseMs / 1_000
+        let heic = try #require(makeHEICData())
+        let histories: [ClipyFixtureHistory] = [
+            ClipyFixtureHistory(
+                id: "plain",
+                title: "Clipy Custom Title",
+                createdAt: baseSeconds,
+                updateAt: baseSeconds + 50,
+                deviceID: "MacBook-Pro",
+                assets: [ClipyFixtureAsset(
+                    type: "public.utf8-plain-text",
+                    value: Data("Clipy plain history".utf8)
+                )]
+            ),
+            ClipyFixtureHistory(
+                id: "rtf",
+                title: "RTF Custom Title",
+                createdAt: nil,
+                updateAt: baseSeconds + 1,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(
+                    type: "public.rtf",
+                    value: Data(#"{\rtf1\ansi\deff0 Clipy rich text}"#.utf8)
+                )]
+            ),
+            ClipyFixtureHistory(
+                id: "html",
+                title: "HTML Custom Title",
+                createdAt: baseSeconds + 2,
+                updateAt: baseSeconds + 2,
+                deviceID: " ",
+                assets: [ClipyFixtureAsset(
+                    type: "public.html",
+                    value: Data("<html><body><p>Clipy <b>html</b> body</p></body></html>".utf8)
+                )]
+            ),
+            ClipyFixtureHistory(
+                id: "tiff",
+                title: "TIFF Custom Title",
+                createdAt: baseSeconds + 3,
+                updateAt: baseSeconds + 3,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(type: "public.tiff", value: TestFixtures.tiffData())]
+            ),
+            ClipyFixtureHistory(
+                id: "heic",
+                title: "HEIC Custom Title",
+                createdAt: baseSeconds + 4,
+                updateAt: baseSeconds + 4,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(type: "public.heic", value: heic)]
+            ),
+            ClipyFixtureHistory(
+                id: "png",
+                title: "PNG Custom Title",
+                createdAt: baseSeconds + 5,
+                updateAt: baseSeconds + 5,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(type: "public.png", value: TestFixtures.pngData())]
+            ),
+            ClipyFixtureHistory(
+                id: "legacy-text",
+                title: "Legacy Custom Title",
+                createdAt: baseSeconds + 6,
+                updateAt: baseSeconds + 6,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(
+                    type: "NSStringPboardType",
+                    value: Data("Legacy Clipy text".utf8)
+                )]
+            ),
+            ClipyFixtureHistory(
+                id: "pdf",
+                title: "PDF Custom Title",
+                createdAt: baseSeconds + 7,
+                updateAt: baseSeconds + 7,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(type: "com.adobe.pdf", value: Data("%PDF-1.4\n".utf8))]
+            ),
+            ClipyFixtureHistory(
+                id: "file-url",
+                title: "File Custom Title",
+                createdAt: baseSeconds + 8,
+                updateAt: baseSeconds + 8,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(
+                    type: "public.file-url",
+                    value: Data("file:///tmp/not-a-clip.txt".utf8)
+                )]
+            ),
+            ClipyFixtureHistory(
+                id: "binary",
+                title: "Binary Custom Title",
+                createdAt: baseSeconds + 9,
+                updateAt: baseSeconds + 9,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(
+                    type: "public.data",
+                    value: Data([0x00, 0x01, 0x02, 0x03])
+                )]
+            ),
+            ClipyFixtureHistory(
+                id: "blank",
+                title: "Blank Custom Title",
+                createdAt: baseSeconds + 10,
+                updateAt: baseSeconds + 10,
+                deviceID: nil,
+                assets: [ClipyFixtureAsset(
+                    type: "public.utf8-plain-text",
+                    value: Data(" \n\t ".utf8)
+                )]
+            ),
+            ClipyFixtureHistory(
+                id: "no-assets",
+                title: "Empty Custom Title",
+                createdAt: baseSeconds + 11,
+                updateAt: baseSeconds + 11,
+                deviceID: nil,
+                assets: []
+            ),
+        ]
+        let folders: [ClipyFixtureFolder] = [
+            ClipyFixtureFolder(
+                id: "folder-personal",
+                title: "个人",
+                index: 1,
+                enabled: false,
+                snippets: [
+                    ClipyFixtureSnippet(
+                        id: "snippet-address",
+                        title: "地址",
+                        content: "   第一行\n  第二行 ",
+                        index: 0,
+                        enabled: true
+                    ),
+                ]
+            ),
+            ClipyFixtureFolder(
+                id: "folder-work",
+                title: "工作",
+                index: 0,
+                enabled: true,
+                snippets: [
+                    ClipyFixtureSnippet(
+                        id: "snippet-existing",
+                        title: "已有片段",
+                        content: "保留内容",
+                        index: 0,
+                        enabled: true
+                    ),
+                    ClipyFixtureSnippet(
+                        id: "snippet-signature-1",
+                        title: "签名",
+                        content: "第一版签名",
+                        index: 1,
+                        enabled: true
+                    ),
+                    ClipyFixtureSnippet(
+                        id: "snippet-signature-2",
+                        title: "签名",
+                        content: "第二版签名",
+                        index: 2,
+                        enabled: false
+                    ),
+                ]
+            ),
+        ]
+        try makeClipyDatabase(
+            at: databaseURL,
+            histories: histories,
+            folders: folders,
+            orphanAssets: [ClipyFixtureAsset(
+                type: "public.utf8-plain-text",
+                value: Data("Orphan Clipy asset".utf8)
+            )]
+        )
+
+        model.refreshStorage()
+        #expect(model.isClipyImportAvailable)
+        #expect(model.clipyDatabaseURL == databaseURL)
+        #expect(!model.isClipyLegacyRealmDetected)
+
+        let preview = try model.prepareClipyImport()
+        #expect(preview.sourceURL == databaseURL)
+        #expect(preview.historyEntries == 12)
+        #expect(preview.snippetGroupCount == 2)
+        #expect(preview.snippetCount == 4)
+        #expect(preview.maxHistoryItems == 1_000)
+        #expect(preview.maxHistoryAgeDays == 90)
+        #expect(model.pendingClipyImport == preview)
+        #expect(model.isImporting == false)
+        let prompt = try #require(model.clipyImportPromptMessage)
+        #expect(prompt.contains("待导入历史 12 条"))
+        #expect(prompt.contains("片段分组 2 个（片段 4 条）"))
+        #expect(prompt.contains("最多 1000 条"))
+        #expect(prompt.contains("最多 90 天"))
+        #expect(model.stats?.historyCount == 0)
+
+        let report = try model.confirmClipyImport()
+        #expect(report.historyClipsImported == 7)
+        #expect(report.pinnedClipsImported == 0)
+        #expect(report.clipsDeduplicated == 0)
+        #expect(report.clipsSkipped == 0)
+        #expect(report.snippetGroupsCreated == 1)
+        #expect(report.snippetGroupsMerged == 1)
+        #expect(report.snippetsImported == 3)
+        #expect(report.snippetsDeduplicated == 1)
+        #expect(model.pendingClipyImport == nil)
+        #expect(model.importErrorMessage == nil)
+        #expect(model.lastImportReport == report)
+        let result = try #require(model.lastClipyImportResult)
+        #expect(result.skippedUnsupported == 5)
+        #expect(result.totalSkipped == 5)
+        let summary = try #require(model.importSummaryMessage)
+        #expect(summary.contains("新增历史 7 条"))
+        #expect(summary.contains("新建分组 1 个"))
+        #expect(summary.contains("合并分组 1 个"))
+        #expect(summary.contains("新增片段 3 条"))
+        #expect(summary.contains("去重跳过 1 条"))
+        #expect(summary.contains("跳过 5 条"))
+        #expect(!summary.contains("新增置顶"))
+        #expect(model.stats?.historyCount == 7)
+        #expect(model.stats?.pinnedCount == 0)
+        #expect(model.stats?.snippetGroupCount == 2)
+        #expect(model.stats?.snippetCount == 4)
+
+        let overview = try #require(store.overview)
+        #expect(overview.pinned.isEmpty)
+        let historyClips = overview.visibleHistory
+        let plainClip = try #require(
+            textClip(containing: "Clipy plain history", in: historyClips, store: store)
+        )
+        #expect(plainClip.createdAtMs == baseMs)
+        #expect(plainClip.sourceApp == nil)
+        #expect(plainClip.device == "MacBook-Pro")
+        #expect(plainClip.zone == .history)
+        let plainDate = utcDateString(milliseconds: baseMs, format: "yyyy-MM-dd/HHmmssSSS")
+        #expect(plainClip.relativePath.hasPrefix("history/\(plainDate)_"))
+        let plainSidecar = try sidecarText(for: plainClip, in: fixture.folderA)
+        #expect(plainSidecar.contains("schema = 1"))
+        #expect(plainSidecar.contains("created_at_ms = \(baseMs)"))
+        #expect(plainSidecar.contains("device = \"MacBook-Pro\""))
+        #expect(!plainSidecar.contains("Clipy Custom Title"))
+
+        let rtfClip = try #require(
+            textClip(containing: "Clipy rich text", in: historyClips, store: store)
+        )
+        #expect(rtfClip.createdAtMs == baseMs + 1_000)
+        #expect(rtfClip.sourceApp == nil)
+        #expect(rtfClip.device == nil)
+        #expect(!sidecarExists(for: rtfClip, in: fixture.folderA))
+        let htmlClip = try #require(
+            textClip(containing: "Clipy html body", in: historyClips, store: store)
+        )
+        #expect(htmlClip.createdAtMs == baseMs + 2_000)
+        let legacyClip = try #require(
+            textClip(containing: "Legacy Clipy text", in: historyClips, store: store)
+        )
+        #expect(legacyClip.createdAtMs == baseMs + 6_000)
+
+        let imageClips = historyClips.filter { $0.kind == .image }
+        #expect(imageClips.count == 3)
+        #expect(imageClips.allSatisfy { $0.relativePath.hasSuffix(".png") })
+        #expect(Set(imageClips.map(\.createdAtMs)) == [
+            baseMs + 3_000,
+            baseMs + 4_000,
+            baseMs + 5_000,
+        ])
+        for imageClip in imageClips {
+            #expect(TestFixtures.isPNG(try store.clipImage(relativePath: imageClip.relativePath)))
+        }
+
+        let allText = try historyClips
+            .filter { $0.kind == .text }
+            .map { try store.clipText(relativePath: $0.relativePath) }
+        #expect(!allText.contains { $0.contains("Orphan Clipy asset") })
+
+        let groups = store.snippetGroups
+        #expect(groups.map(\.name) == ["工作", "个人"])
+        #expect(groups.map(\.enabled) == [true, false])
+        #expect(store.snippets.contains {
+            $0.summary.groupName == "工作"
+                && $0.summary.title == "已有片段"
+                && $0.body == "保留内容"
+        })
+        #expect(store.snippets.contains {
+            $0.summary.title == "签名"
+                && $0.body == "第一版签名"
+                && $0.summary.enabled
+                && $0.summary.order == 3
+        })
+        #expect(store.snippets.contains {
+            $0.summary.title == "签名 (2)"
+                && $0.body == "第二版签名"
+                && !$0.summary.enabled
+                && $0.summary.order == 4
+        })
+        #expect(store.snippets.contains {
+            $0.summary.groupName == "个人"
+                && $0.summary.title == "地址"
+                && $0.body == "   第一行\n  第二行 "
+                && $0.summary.order == 1
+        })
+    }
+
+    @Test("Clipy import supports databases without createdAt and snapshots WAL companions")
+    func clipyLegacySchemaAndWALSnapshot() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let baseMs = (Int64(Date().timeIntervalSince1970) - 7_200) * 1_000
+        let baseSeconds = baseMs / 1_000
+
+        let legacyURL = fixture.root.appendingPathComponent("clipy-v1/sqlite.db")
+        try makeClipyDatabase(
+            at: legacyURL,
+            histories: [
+                ClipyFixtureHistory(
+                    id: "legacy-schema",
+                    title: "Ignored",
+                    createdAt: baseSeconds + 999,
+                    updateAt: baseSeconds,
+                    deviceID: nil,
+                    assets: [ClipyFixtureAsset(
+                        type: "public.utf8-plain-text",
+                        value: Data("Legacy schema text".utf8)
+                    )]
+                ),
+            ],
+            folders: [],
+            includeCreatedAt: false
+        )
+        let legacyModel = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            clipyDatabaseCandidates: [legacyURL]
+        )
+        legacyModel.load()
+        let legacySummary = try legacyModel.prepareClipyImport()
+        #expect(legacySummary.historyEntries == 1)
+        let legacyReport = try legacyModel.confirmClipyImport()
+        #expect(legacyReport.historyClipsImported == 1)
+        let legacyOverview = try #require(store.overview)
+        let legacyClip = try #require(
+            textClip(
+                containing: "Legacy schema text",
+                in: legacyOverview.visibleHistory,
+                store: store
+            )
+        )
+        #expect(legacyClip.createdAtMs == baseMs)
+
+        let walURL = fixture.root.appendingPathComponent("clipy-wal/sqlite.db")
+        var walReport: ExternalImportReport?
+        try makeClipyDatabase(
+            at: walURL,
+            histories: [
+                ClipyFixtureHistory(
+                    id: "wal-row",
+                    title: "Ignored",
+                    createdAt: baseSeconds + 10,
+                    updateAt: baseSeconds + 10,
+                    deviceID: nil,
+                    assets: [ClipyFixtureAsset(
+                        type: "public.utf8-plain-text",
+                        value: Data("Uncheckpointed WAL text".utf8)
+                    )]
+                ),
+            ],
+            folders: [],
+            journalMode: "WAL"
+        ) { _ in
+            #expect(FileManager.default.fileExists(atPath: walURL.path + "-wal"))
+            let walModel = PreferencesViewModel(
+                store: store,
+                preferences: fixture.preferences,
+                clipyDatabaseCandidates: [walURL]
+            )
+            walModel.load()
+            let preview = try walModel.prepareClipyImport()
+            #expect(preview.historyEntries == 1)
+            walReport = try walModel.confirmClipyImport()
+        }
+        #expect(walReport?.historyClipsImported == 1)
+        let walOverview = try #require(store.overview)
+        let walClip = textClip(
+            containing: "Uncheckpointed WAL text",
+            in: walOverview.visibleHistory,
+            store: store
+        )
+        #expect(walClip?.createdAtMs == baseMs + 10_000)
+    }
+
+    @Test("Clipy import reports missing, corrupt and cancelled imports without leaving pending state")
+    func clipyImportErrorFeedback() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let missingURL = fixture.root.appendingPathComponent("missing/sqlite.db")
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            clipyDatabaseCandidates: [missingURL]
+        )
+        model.load()
+        #expect(!model.isClipyImportAvailable)
+        #expect(throws: ClipyImportError.databaseNotFound) {
+            try model.prepareClipyImport()
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.pendingClipyImport == nil)
+        #expect(throws: ClipyImportError.noPendingImport) {
+            try model.confirmClipyImport()
+        }
+
+        let corruptURL = fixture.root.appendingPathComponent("corrupt/sqlite.db")
+        try FileManager.default.createDirectory(
+            at: corruptURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("not a sqlite database".utf8).write(to: corruptURL)
+        #expect(throws: ClipyImportError.self) {
+            try model.prepareClipyImport(from: corruptURL)
+        }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.pendingClipyImport == nil)
+
+        let validURL = fixture.root.appendingPathComponent("valid/sqlite.db")
+        try makeClipyDatabase(at: validURL, histories: [], folders: [])
+        let preview = try model.prepareClipyImport(from: validURL)
+        #expect(preview.historyEntries == 0)
+        #expect(preview.snippetGroupCount == 0)
+        #expect(preview.snippetCount == 0)
+        #expect(model.pendingClipyImport == preview)
+        model.cancelClipyImport()
+        #expect(model.pendingClipyImport == nil)
+        #expect(throws: ClipyImportError.noPendingImport) {
+            try model.confirmClipyImport()
+        }
+
+        _ = try model.prepareClipyImport(from: validURL)
+        let emptyReport = try model.confirmClipyImport()
+        #expect(emptyReport.historyClipsImported == 0)
+        #expect(emptyReport.snippetsImported == 0)
+        #expect(model.importSummaryMessage == "导入完成：未发现可导入的条目。")
+    }
+
+    // MARK: - Maccy test helpers
+
+    private func makeClipyDatabase(
+        at url: URL,
+        histories: [ClipyFixtureHistory],
+        folders: [ClipyFixtureFolder],
+        includeCreatedAt: Bool = true,
+        orphanAssets: [ClipyFixtureAsset] = [],
+        journalMode: String? = nil,
+        whileOpen: ((OpaquePointer) throws -> Void)? = nil
+    ) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(
+            url.path,
+            &database,
+            SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
+            nil
+        ) == SQLITE_OK, let database else {
+            throw ClipyFixtureError.sqlite("无法创建测试数据库")
+        }
+        defer { sqlite3_close(database) }
+
+        if let journalMode {
+            try sqliteExec("PRAGMA journal_mode=\(journalMode);", database: database)
+        }
+        if journalMode == "WAL" {
+            try sqliteExec("PRAGMA wal_autocheckpoint=0;", database: database)
+        }
+
+        let historySchema = includeCreatedAt
+            ? """
+              CREATE TABLE pasteboardHistories (
+                  id TEXT PRIMARY KEY,
+                  title TEXT NOT NULL,
+                  ocrText TEXT,
+                  pasteboardTypes TEXT NOT NULL,
+                  createdAt INTEGER,
+                  updateAt INTEGER NOT NULL,
+                  deviceID TEXT
+              )
+              """
+            : """
+              CREATE TABLE pasteboardHistories (
+                  id TEXT PRIMARY KEY,
+                  title TEXT NOT NULL,
+                  ocrText TEXT,
+                  pasteboardTypes TEXT NOT NULL,
+                  updateAt INTEGER NOT NULL,
+                  deviceID TEXT
+              )
+              """
+        try sqliteExec(
+            """
+            \(historySchema);
+            CREATE TABLE pasteboardHistoryAssets (
+                id TEXT PRIMARY KEY,
+                pasteboardHistoryID TEXT NOT NULL,
+                "index" INTEGER NOT NULL,
+                pasteboardType TEXT NOT NULL,
+                data BLOB NOT NULL
+            );
+            CREATE TABLE snippetFolders (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                "index" INTEGER NOT NULL,
+                isEnabled INTEGER NOT NULL
+            );
+            CREATE TABLE snippets (
+                id TEXT PRIMARY KEY,
+                folderID TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                "index" INTEGER NOT NULL,
+                isEnabled INTEGER NOT NULL
+            );
+            """,
+            database: database
+        )
+
+        let historySQL = includeCreatedAt
+            ? """
+              INSERT INTO pasteboardHistories (
+                  id, title, ocrText, pasteboardTypes, createdAt, updateAt, deviceID
+              ) VALUES (?, ?, NULL, '[]', ?, ?, ?)
+              """
+            : """
+              INSERT INTO pasteboardHistories (
+                  id, title, ocrText, pasteboardTypes, updateAt, deviceID
+              ) VALUES (?, ?, NULL, '[]', ?, ?)
+              """
+        let historyStatement = try makeClipyStatement(historySQL, database: database)
+        defer { sqlite3_finalize(historyStatement) }
+        for history in histories {
+            sqlite3_reset(historyStatement)
+            sqlite3_clear_bindings(historyStatement)
+            bindText(history.id, index: 1, statement: historyStatement)
+            bindText(history.title, index: 2, statement: historyStatement)
+            if includeCreatedAt {
+                bindClipyInt64(history.createdAt, index: 3, statement: historyStatement)
+                bindClipyInt64(history.updateAt, index: 4, statement: historyStatement)
+                bindText(history.deviceID, index: 5, statement: historyStatement)
+            } else {
+                bindClipyInt64(history.updateAt, index: 3, statement: historyStatement)
+                bindText(history.deviceID, index: 4, statement: historyStatement)
+            }
+            guard sqlite3_step(historyStatement) == SQLITE_DONE else {
+                throw ClipyFixtureError.sqlite(sqliteMessage(database))
+            }
+        }
+
+        var assetPrimaryKey: Int64 = 1
+        for history in histories {
+            for (index, asset) in history.assets.enumerated() {
+                try insertClipyAsset(
+                    asset,
+                    historyID: history.id,
+                    index: index,
+                    primaryKey: assetPrimaryKey,
+                    database: database
+                )
+                assetPrimaryKey += 1
+            }
+        }
+        for asset in orphanAssets {
+            try insertClipyAsset(
+                asset,
+                historyID: "missing-history",
+                index: 0,
+                primaryKey: assetPrimaryKey,
+                database: database
+            )
+            assetPrimaryKey += 1
+        }
+
+        let folderSQL = """
+        INSERT INTO snippetFolders (id, title, "index", isEnabled) VALUES (?, ?, ?, ?)
+        """
+        let folderStatement = try makeClipyStatement(folderSQL, database: database)
+        defer { sqlite3_finalize(folderStatement) }
+        let snippetSQL = """
+        INSERT INTO snippets (id, folderID, title, content, "index", isEnabled)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """
+        let snippetStatement = try makeClipyStatement(snippetSQL, database: database)
+        defer { sqlite3_finalize(snippetStatement) }
+        for folder in folders {
+            sqlite3_reset(folderStatement)
+            sqlite3_clear_bindings(folderStatement)
+            bindText(folder.id, index: 1, statement: folderStatement)
+            bindText(folder.title, index: 2, statement: folderStatement)
+            sqlite3_bind_int(folderStatement, 3, Int32(folder.index))
+            sqlite3_bind_int(folderStatement, 4, folder.enabled ? 1 : 0)
+            guard sqlite3_step(folderStatement) == SQLITE_DONE else {
+                throw ClipyFixtureError.sqlite(sqliteMessage(database))
+            }
+            for snippet in folder.snippets {
+                sqlite3_reset(snippetStatement)
+                sqlite3_clear_bindings(snippetStatement)
+                bindText(snippet.id, index: 1, statement: snippetStatement)
+                bindText(folder.id, index: 2, statement: snippetStatement)
+                bindText(snippet.title, index: 3, statement: snippetStatement)
+                bindText(snippet.content, index: 4, statement: snippetStatement)
+                sqlite3_bind_int(snippetStatement, 5, Int32(snippet.index))
+                sqlite3_bind_int(snippetStatement, 6, snippet.enabled ? 1 : 0)
+                guard sqlite3_step(snippetStatement) == SQLITE_DONE else {
+                    throw ClipyFixtureError.sqlite(sqliteMessage(database))
+                }
+            }
+        }
+
+        if let whileOpen {
+            try whileOpen(database)
+        }
+    }
+
+    private func makeClipyStatement(_ sql: String, database: OpaquePointer) throws -> OpaquePointer {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw ClipyFixtureError.sqlite(sqliteMessage(database))
+        }
+        return statement
+    }
+
+    private func insertClipyAsset(
+        _ asset: ClipyFixtureAsset,
+        historyID: String,
+        index: Int,
+        primaryKey: Int64,
+        database: OpaquePointer
+    ) throws {
+        let sql = """
+        INSERT INTO pasteboardHistoryAssets (
+            id, pasteboardHistoryID, "index", pasteboardType, data
+        ) VALUES (?, ?, ?, ?, ?)
+        """
+        let statement = try makeClipyStatement(sql, database: database)
+        defer { sqlite3_finalize(statement) }
+        bindText("asset-\(primaryKey)", index: 1, statement: statement)
+        bindText(historyID, index: 2, statement: statement)
+        sqlite3_bind_int(statement, 3, Int32(index))
+        bindText(asset.type, index: 4, statement: statement)
+        asset.value.withUnsafeBytes { buffer in
+            _ = sqlite3_bind_blob(
+                statement,
+                5,
+                buffer.baseAddress,
+                Int32(asset.value.count),
+                maccySQLiteTransient
+            )
+        }
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw ClipyFixtureError.sqlite(sqliteMessage(database))
+        }
+    }
+
+    private func bindClipyInt64(_ value: Int64?, index: Int32, statement: OpaquePointer) {
+        if let value {
+            sqlite3_bind_int64(statement, index, value)
+        } else {
+            sqlite3_bind_null(statement, index)
+        }
     }
 
     // MARK: - External Import (Maccy Storage.sqlite)

@@ -440,11 +440,25 @@ private struct SyncStorageTab: View {
                         Button("从 Maccy 导入") { beginMaccyImport() }
                             .disabled(model.isImporting)
                     }
+                    if model.isClipyImportAvailable {
+                        Button("从 Clipy 导入") { beginClipyImport() }
+                            .disabled(model.isImporting)
+                    }
                     Button("导入 Clipy snippets.xml…") { chooseClipySnippetsFile() }
                         .disabled(model.isImporting)
                 }
                 if model.maccyImportNeedsAuthorization {
                     Text("无法直接读取 Maccy 数据，点击「从 Maccy 导入」后将打开文件选择器，请选择 Storage.sqlite 以授权访问。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if model.clipyImportNeedsAuthorization {
+                    Text("无法直接读取 Clipy 数据，点击「从 Clipy 导入」后将打开文件选择器，请选择 sqlite.db 以授权访问。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if model.isClipyLegacyRealmDetected {
+                    Text("检测到旧版 Clipy 数据文件 default.realm。旧版 Realm 数据库不支持直接读取，请在 Clipy 中导出 snippets.xml 后使用上方「导入 Clipy snippets.xml…」导入。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -487,6 +501,17 @@ private struct SyncStorageTab: View {
         } message: {
             Text(model.maccyImportPromptMessage ?? "")
         }
+        .alert("从 Clipy 导入", isPresented: $model.isClipyImportPresented) {
+            Button("取消", role: .cancel) {
+                model.cancelClipyImport()
+            }
+            Button("开始导入") {
+                model.isClipyImportPresented = false
+                _ = try? model.confirmClipyImport()
+            }
+        } message: {
+            Text(model.clipyImportPromptMessage ?? "")
+        }
     }
 
     private func statRow(_ title: String, value: String) -> some View {
@@ -528,6 +553,35 @@ private struct SyncStorageTab: View {
             panel.allowedContentTypes = allowedContentTypes
         }
         return panel
+    }
+
+    private func beginClipyImport() {
+        if model.clipyImportNeedsAuthorization {
+            chooseClipyDatabaseFile()
+            return
+        }
+        do {
+            _ = try model.prepareClipyImport()
+            model.isClipyImportPresented = true
+        } catch ClipyImportError.authorizationRequired {
+            chooseClipyDatabaseFile()
+        } catch {
+            // The view model publishes the user-facing message in `importErrorMessage`.
+        }
+    }
+
+    private func chooseClipyDatabaseFile() {
+        let panel = makeImportOpenPanel(
+            title: "选择 Clipy sqlite.db",
+            prompt: "选择",
+            directoryURL: model.clipyDatabaseURL?.deletingLastPathComponent()
+        )
+        panel.begin { [model] response in
+            guard response == .OK, let url = panel.url else { return }
+            if (try? model.prepareClipyImport(from: url)) != nil {
+                model.isClipyImportPresented = true
+            }
+        }
     }
 
     private func chooseMaccyDatabaseFile() {
