@@ -469,9 +469,10 @@ public final class FloatingPanelController {
 
     public static let panelSize = NSSize(width: 420, height: 480)
     /// Hover delay before a group header opens its flyout.
-    static let hoverExpandDelay = Duration.milliseconds(180)
+    static let hoverFlyoutOpenDelay = Duration.milliseconds(180)
     /// Grace window while the pointer moves diagonally from a group header into the flyout.
     static let flyoutCloseGraceDelay = Duration.milliseconds(240)
+    private static let fallbackHeaderTopOffset: CGFloat = 40
     private static let animationDuration = 0.12
     private static let appearShift: CGFloat = 10
 
@@ -513,7 +514,7 @@ public final class FloatingPanelController {
     private var hoveredFlyoutIndex: Int?
     private var isPointerInFlyout = false
     private var flyoutTriggeredByPointer = false
-    private var cancelHoverExpand: CancelHandle?
+    private var cancelFlyoutOpen: CancelHandle?
     private var cancelFlyoutClose: CancelHandle?
     private var previewIsHoverDriven = false
     private var lastRowClick: RowClickRecord?
@@ -627,18 +628,14 @@ public final class FloatingPanelController {
         guard isShown, let panel else { return }
         isShown = false
         panel.cancelPendingDrag()
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
-        cancelFlyoutClose?()
-        cancelFlyoutClose = nil
+        cancelFlyoutTimers()
         hoveredRowIndex = nil
         hoveredFlyoutIndex = nil
         isPointerInFlyout = false
         flyoutTriggeredByPointer = false
         lastSyncedFlyoutGroup = nil
-        previewIsHoverDriven = false
         flyout.dismiss()
-        preview.dismiss()
+        dismissPreview()
         lastRowClick = nil
         dependencies.store.notePanelHidden()
         if restoreFocus {
@@ -729,12 +726,7 @@ public final class FloatingPanelController {
     func handlePanelDidMove() {
         guard isShown, let panel else { return }
         if state.isFlyoutOpen, let activeGroup = state.activeFlyoutGroup {
-            let placement = computeFlyoutPlacement(for: activeGroup, panelFrame: panel.frame)
-            if flyout.isShown {
-                flyout.updatePosition(placement)
-            } else {
-                flyout.show(placement: placement, controller: self)
-            }
+            presentOrUpdateFlyout(for: activeGroup, panelFrame: panel.frame)
         }
         if preview.isShown {
             preview.updatePosition(
@@ -835,28 +827,19 @@ public final class FloatingPanelController {
     func setSearchText(_ text: String) {
         state.setSearchText(text)
         if state.isSearching {
-            cancelHoverExpand?()
-            cancelHoverExpand = nil
-            cancelFlyoutClose?()
-            cancelFlyoutClose = nil
+            cancelFlyoutTimers()
         }
         syncFlyoutWindow()
     }
 
     func switchMode(_ mode: PanelMode) {
         state.switchMode(mode)
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
-        cancelFlyoutClose?()
-        cancelFlyoutClose = nil
+        cancelFlyoutTimers()
         syncFlyoutWindow()
     }
 
     func handleMainListScroll() {
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
-        cancelFlyoutClose?()
-        cancelFlyoutClose = nil
+        cancelFlyoutTimers()
         guard state.activeFlyoutGroup != nil || flyout.isShown else { return }
         state.closeFlyout(selectingHeader: false)
         syncFlyoutWindow()
@@ -894,10 +877,7 @@ public final class FloatingPanelController {
         )
         guard let key = PanelKeyTranslator.key(for: event, context: context) else { return event }
         lastRowClick = nil
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
-        cancelFlyoutClose?()
-        cancelFlyoutClose = nil
+        cancelFlyoutTimers()
         flyoutTriggeredByPointer = false
         perform(state.handle(key))
         return nil
@@ -921,9 +901,8 @@ public final class FloatingPanelController {
                 previewIsHoverDriven = true
                 showPreview(for: state.rows[index])
             }
-        } else if previewIsHoverDriven {
-            preview.dismiss()
-            previewIsHoverDriven = false
+        } else {
+            dismissHoverPreview()
         }
     }
 
@@ -1119,10 +1098,7 @@ public final class FloatingPanelController {
     /// immediately); a second click on the same selected item within `NSEvent.doubleClickInterval`
     /// pastes.
     func click(index: Int) {
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
-        cancelFlyoutClose?()
-        cancelFlyoutClose = nil
+        cancelFlyoutTimers()
         guard state.rows.indices.contains(index) else {
             lastRowClick = nil
             return
@@ -1158,21 +1134,8 @@ public final class FloatingPanelController {
     }
 
     func openGroupHeader(_ index: Int, focusFlyout: Bool) {
-        guard state.rows.indices.contains(index) else { return }
-        switch state.rows[index] {
-        case .foldGroup(let group):
-            state.openFoldGroup(group.index, focusFlyout: focusFlyout)
-            if let headerIndex = state.foldHeaderIndex(group.index) {
-                state.select(index: headerIndex)
-            }
-        case .snippetGroup(let group):
-            state.openSnippetGroup(group.id, focusFlyout: focusFlyout)
-            if let headerIndex = state.snippetHeaderIndex(group.id) {
-                state.select(index: headerIndex)
-            }
-        default:
-            break
-        }
+        guard state.openGroup(at: index, focusFlyout: focusFlyout) else { return }
+        state.select(index: index)
         syncFlyoutWindow()
     }
 
@@ -1190,25 +1153,23 @@ public final class FloatingPanelController {
     /// Hover on main list rows: group headers open the flyout after 180 ms; moving off a group
     /// header or onto a non-group row closes a pointer-driven flyout after a short grace window.
     func hover(index: Int, isHovering: Bool) {
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
         guard isHovering, state.rows.indices.contains(index) else {
+            // SwiftUI can deliver `onHover(false)` for the previous row after `onHover(true)` for the next row.
+            guard hoveredRowIndex == index else { return }
+            cancelFlyoutTimers(expand: true, close: false)
             hoveredRowIndex = nil
-            if previewIsHoverDriven {
-                preview.dismiss()
-                previewIsHoverDriven = false
-            }
+            dismissHoverPreview()
             if flyoutTriggeredByPointer && state.isFlyoutOpen && !isPointerInFlyout {
                 scheduleFlyoutCloseAfterGrace()
             }
             return
         }
+        cancelFlyoutTimers(expand: true, close: false)
         hoveredRowIndex = index
         let row = state.rows[index]
         if row.isGroupHeader {
-            cancelFlyoutClose?()
-            cancelFlyoutClose = nil
-            cancelHoverExpand = dependencies.scheduleDelay(Self.hoverExpandDelay) { [weak self] in
+            cancelFlyoutTimers(expand: false, close: true)
+            cancelFlyoutOpen = dependencies.scheduleDelay(Self.hoverFlyoutOpenDelay) { [weak self] in
                 guard let self, self.isShown else { return }
                 self.flyoutTriggeredByPointer = true
                 self.openGroupHeader(index, focusFlyout: false)
@@ -1228,42 +1189,27 @@ public final class FloatingPanelController {
         isPointerInFlyout = inside
         if inside {
             flyoutTriggeredByPointer = true
-            cancelHoverExpand?()
-            cancelHoverExpand = nil
-            cancelFlyoutClose?()
-            cancelFlyoutClose = nil
+            cancelFlyoutTimers()
         } else {
             hoveredFlyoutIndex = nil
-            if previewIsHoverDriven {
-                preview.dismiss()
-                previewIsHoverDriven = false
-            }
-            if flyoutTriggeredByPointer && state.isFlyoutOpen {
-                let hoveringActiveHeader = hoveredRowIndex.flatMap {
-                    state.rows.indices.contains($0) ? state.rows[$0].id == state.activeFlyoutGroup?.headerRowID : false
-                } ?? false
-                if !hoveringActiveHeader {
-                    scheduleFlyoutCloseAfterGrace()
-                }
+            dismissHoverPreview()
+            if flyoutTriggeredByPointer && state.isFlyoutOpen && !isHoveringActiveFlyoutHeader {
+                scheduleFlyoutCloseAfterGrace()
             }
         }
     }
 
     func hoverFlyout(index: Int, isHovering: Bool) {
         guard isHovering, state.flyoutRows.indices.contains(index) else {
+            // Ignore stale exit events after another flyout row already gained hover.
+            guard hoveredFlyoutIndex == index else { return }
             hoveredFlyoutIndex = nil
-            if previewIsHoverDriven {
-                preview.dismiss()
-                previewIsHoverDriven = false
-            }
+            dismissHoverPreview()
             return
         }
         isPointerInFlyout = true
         flyoutTriggeredByPointer = true
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
-        cancelFlyoutClose?()
-        cancelFlyoutClose = nil
+        cancelFlyoutTimers()
         hoveredFlyoutIndex = index
         state.selectFlyout(index: index, focusFlyout: true)
         let row = state.flyoutRows[index]
@@ -1274,10 +1220,7 @@ public final class FloatingPanelController {
     }
 
     func clickFlyout(index: Int) {
-        cancelHoverExpand?()
-        cancelHoverExpand = nil
-        cancelFlyoutClose?()
-        cancelFlyoutClose = nil
+        cancelFlyoutTimers()
         guard state.flyoutRows.indices.contains(index) else { return }
         state.selectFlyout(index: index, focusFlyout: true)
         let row = state.flyoutRows[index]
@@ -1286,16 +1229,41 @@ public final class FloatingPanelController {
         }
     }
 
+    private var isHoveringActiveFlyoutHeader: Bool {
+        guard let hovered = hoveredRowIndex, state.rows.indices.contains(hovered) else { return false }
+        return state.rows[hovered].id == state.activeFlyoutGroup?.headerRowID
+    }
+
+    private func cancelFlyoutTimers(expand: Bool = true, close: Bool = true) {
+        if expand {
+            cancelFlyoutOpen?()
+            cancelFlyoutOpen = nil
+        }
+        if close {
+            cancelFlyoutClose?()
+            cancelFlyoutClose = nil
+        }
+    }
+
+    private func dismissHoverPreview() {
+        guard previewIsHoverDriven else { return }
+        dismissPreview()
+    }
+
+    private func dismissPreview() {
+        previewIsHoverDriven = false
+        preview.dismiss()
+    }
+
     private func scheduleFlyoutCloseAfterGrace() {
-        cancelFlyoutClose?()
+        cancelFlyoutTimers(expand: false, close: true)
         cancelFlyoutClose = dependencies.scheduleDelay(Self.flyoutCloseGraceDelay) { [weak self] in
-            guard let self, self.isShown, self.flyoutTriggeredByPointer, !self.isPointerInFlyout else { return }
-            if let hovered = self.hoveredRowIndex,
-               self.state.rows.indices.contains(hovered),
-               self.state.rows[hovered].id == self.state.activeFlyoutGroup?.headerRowID
-            {
-                return
-            }
+            guard let self,
+                  self.isShown,
+                  self.flyoutTriggeredByPointer,
+                  !self.isPointerInFlyout,
+                  !self.isHoveringActiveFlyoutHeader
+            else { return }
             self.state.closeFlyout(selectingHeader: false)
             self.syncFlyoutWindow()
         }
@@ -1308,25 +1276,26 @@ public final class FloatingPanelController {
             lastSyncedFlyoutGroup = nil
             hoveredFlyoutIndex = nil
             isPointerInFlyout = false
-            cancelFlyoutClose?()
-            cancelFlyoutClose = nil
+            cancelFlyoutTimers(expand: false, close: true)
             if wasOpen && preview.isShown {
-                previewIsHoverDriven = false
-                preview.dismiss()
+                dismissPreview()
             }
             return
         }
         if lastSyncedFlyoutGroup != activeGroup, preview.isShown {
-            previewIsHoverDriven = false
-            preview.dismiss()
+            dismissPreview()
         }
-        let placement = computeFlyoutPlacement(for: activeGroup, panelFrame: panel.frame)
+        presentOrUpdateFlyout(for: activeGroup, panelFrame: panel.frame)
+        lastSyncedFlyoutGroup = activeGroup
+    }
+
+    private func presentOrUpdateFlyout(for activeGroup: ActiveFlyoutGroup, panelFrame: CGRect) {
+        let placement = computeFlyoutPlacement(for: activeGroup, panelFrame: panelFrame)
         if flyout.isShown {
             flyout.updatePosition(placement)
         } else {
             flyout.show(placement: placement, controller: self)
         }
-        lastSyncedFlyoutGroup = activeGroup
     }
 
     private func computeFlyoutPlacement(for activeGroup: ActiveFlyoutGroup, panelFrame: CGRect) -> FlyoutPlacement {
@@ -1342,9 +1311,9 @@ public final class FloatingPanelController {
         } else {
             anchorRowRect = CGRect(
                 x: panelFrame.minX,
-                y: panelFrame.maxY - 40 - GroupFlyoutController.rowHeight,
+                y: panelFrame.maxY - Self.fallbackHeaderTopOffset - PanelRowView.rowHeight,
                 width: panelFrame.width,
-                height: GroupFlyoutController.rowHeight
+                height: PanelRowView.rowHeight
             )
         }
         return PanelPositioner.flyoutPlacement(

@@ -201,7 +201,7 @@ struct FloatingPanelView: View {
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 1) {
+                LazyVStack(spacing: PanelRowView.rowSpacing) {
                     let rows = state.rows
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         rowView(row, index: index)
@@ -235,15 +235,9 @@ struct FloatingPanelView: View {
             row: row,
             isSelected: isHighlighted,
             query: state.isSearching ? state.trimmedSearch : "",
-            shortcut: state.shortcut(for: row),
-            groupName: searchSnippetGroupName,
-            snippetBodyPreview: row.snippet.flatMap {
-                PanelRowPresentation.snippetBodyPreview(
-                    body: store.snippetBody(forRelativePath: $0.relativePath),
-                    title: $0.title
-                )
-            },
-            thumbnail: row.clip.flatMap(store.thumbnail(for:))
+            state: state,
+            store: store,
+            groupName: searchSnippetGroupName
         )
         .background {
             if row.isGroupHeader {
@@ -398,6 +392,9 @@ struct FloatingPanelView: View {
 // MARK: - Row
 
 struct PanelRowView: View {
+    static let rowHeight: CGFloat = 28
+    static let rowSpacing: CGFloat = 1
+
     private static let rowHorizontalInset: CGFloat = FoldclipTheme.Spacing.compact
     private static let rowContentHorizontalPadding: CGFloat = 10
     private static let rowCornerRadius = FoldclipTheme.Radius.inner(
@@ -413,6 +410,29 @@ struct PanelRowView: View {
     let snippetBodyPreview: String?
     let thumbnail: NSImage?
     @Environment(\.colorScheme) private var colorScheme
+
+    @MainActor
+    init(
+        row: PanelRow,
+        isSelected: Bool,
+        query: String,
+        state: PanelNavigationState,
+        store: FoldclipStore,
+        groupName: String? = nil
+    ) {
+        self.row = row
+        self.isSelected = isSelected
+        self.query = query
+        self.shortcut = state.shortcut(for: row)
+        self.groupName = groupName
+        self.snippetBodyPreview = row.snippet.flatMap {
+            PanelRowPresentation.snippetBodyPreview(
+                body: store.snippetBody(forRelativePath: $0.relativePath),
+                title: $0.title
+            )
+        }
+        self.thumbnail = row.clip.flatMap(store.thumbnail(for:))
+    }
 
     var body: some View {
         HStack(spacing: 7) {
@@ -446,7 +466,7 @@ struct PanelRowView: View {
         }
         .padding(.horizontal, Self.rowContentHorizontalPadding)
         .padding(.vertical, 3)
-        .frame(minHeight: 28)
+        .frame(minHeight: Self.rowHeight)
         .background(
             RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
                 .fill(isSelected ? FoldclipTheme.Contrast.selectedSurfaceFillColor : Color.clear)

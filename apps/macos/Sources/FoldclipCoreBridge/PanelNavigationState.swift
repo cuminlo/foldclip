@@ -31,13 +31,13 @@ public enum PanelRow: Hashable, Identifiable {
     case pinned(ClipSummary)
     /// Recent History Clip; `slot` is 1-based and renders as `1…9, 0`.
     case recent(ClipSummary, slot: Int)
-    /// Header of a Fold Group (collapsed or expanded).
+    /// Header of a Fold Group.
     case foldGroup(FoldGroup)
-    /// Clip inside the expanded Fold Group; `slot` is 1-based within the group.
+    /// Clip inside an active Fold Group flyout; `slot` is 1-based within the group.
     case foldedClip(ClipSummary, slot: Int)
     case searchClip(ClipSummary)
     case searchSnippet(SnippetSummary)
-    /// Header of a Snippet Group (collapsed or expanded).
+    /// Header of a Snippet Group.
     case snippetGroup(SnippetGroup)
     case snippet(SnippetSummary)
 
@@ -64,13 +64,6 @@ public enum PanelRow: Hashable, Identifiable {
         switch self {
         case .searchSnippet(let snippet), .snippet(let snippet): return snippet
         default: return nil
-        }
-    }
-
-    public var isGroupChild: Bool {
-        switch self {
-        case .foldedClip, .snippet: return true
-        default: return false
         }
     }
 
@@ -153,14 +146,14 @@ public enum PanelKey: Hashable {
     case commandDelete, optionDelete
 }
 
-/// Keyboard state machine of the floating panel: mode, search, selection, single expanded
-/// Fold Group / Snippet Group, Esc fallback levels and command routing. Pure logic — core
-/// access happens through the injected `DataSource` (search and Fold Group loads only).
+/// Keyboard state machine of the floating panel: mode, search, main-list / side-flyout dual
+/// focus, Esc fallback levels and command routing. Pure logic — core access happens through the
+/// injected `DataSource` (search and Fold Group loads only).
 @MainActor
 @Observable
 public final class PanelNavigationState {
     /// Synchronous core reads. Search runs on every keystroke; Fold Group clips are read
-    /// when a group expands.
+    /// when a group opens in the flyout.
     public struct DataSource {
         public var searchClips: (String) throws -> SearchResults
         public var searchSnippets: (String) throws -> SearchResults
@@ -260,10 +253,6 @@ public final class PanelNavigationState {
         selection(for: activeRow)
     }
 
-    public var selectedSelection: PanelSelection? {
-        activeSelection
-    }
-
     public func clip(forRelativePath relativePath: String) -> ClipSummary? {
         rows.first(where: { $0.clip?.relativePath == relativePath })?.clip
             ?? flyoutRows.first(where: { $0.clip?.relativePath == relativePath })?.clip
@@ -346,21 +335,10 @@ public final class PanelNavigationState {
         if case .foldGroup(let index) = activeFlyoutGroup {
             let before = previous?.foldGroups.first { $0.index == index }
             let after = overview.foldGroups.first { $0.index == index }
-            if let after {
+            if after != nil {
                 if before != after || previous != overview {
-                    let previousClipID = selectedFlyoutRow?.id
-                    let previousIndex = flyoutSelectedIndex
                     let clips = loadFoldGroupClips(index)
-                    if clips.isEmpty {
-                        closeFlyout(selectingHeader: false)
-                    } else {
-                        flyoutRows = clips.enumerated().map { .foldedClip($1, slot: $0 + 1) }
-                        if let previousClipID, let matched = flyoutRows.firstIndex(where: { $0.id == previousClipID }) {
-                            flyoutSelectedIndex = matched
-                        } else {
-                            flyoutSelectedIndex = min(max(previousIndex, 0), flyoutRows.count - 1)
-                        }
-                    }
+                    refreshFlyoutRows(clips.enumerated().map { .foldedClip($1, slot: $0 + 1) })
                 }
             } else {
                 closeFlyout(selectingHeader: false)
@@ -376,22 +354,25 @@ public final class PanelNavigationState {
         self.snippetGroups = snippetGroups
         snippetSummaries = snippets
         if case .snippetGroup(let id) = activeFlyoutGroup {
-            let previousID = selectedFlyoutRow?.id
-            let previousIndex = flyoutSelectedIndex
-            let groupSnippets = snippetsForGroup(id)
-            if groupSnippets.isEmpty {
-                closeFlyout(selectingHeader: false)
-            } else {
-                flyoutRows = groupSnippets.map { .snippet($0) }
-                if let previousID, let matched = flyoutRows.firstIndex(where: { $0.id == previousID }) {
-                    flyoutSelectedIndex = matched
-                } else {
-                    flyoutSelectedIndex = min(max(previousIndex, 0), flyoutRows.count - 1)
-                }
-            }
+            refreshFlyoutRows(snippetsForGroup(id).map { .snippet($0) })
         }
         if isSearching { runSearch() }
         rebuildRows()
+    }
+
+    private func refreshFlyoutRows(_ newRows: [PanelRow]) {
+        guard !newRows.isEmpty else {
+            closeFlyout(selectingHeader: false)
+            return
+        }
+        let previousID = selectedFlyoutRow?.id
+        let previousIndex = flyoutSelectedIndex
+        flyoutRows = newRows
+        if let previousID, let matched = flyoutRows.firstIndex(where: { $0.id == previousID }) {
+            flyoutSelectedIndex = matched
+        } else {
+            flyoutSelectedIndex = min(max(previousIndex, 0), flyoutRows.count - 1)
+        }
     }
 
     public func setSearchText(_ text: String) {
@@ -443,39 +424,70 @@ public final class PanelNavigationState {
     public func openFoldGroup(_ index: UInt32, focusFlyout: Bool = false) {
         guard overview?.foldGroups.contains(where: { $0.index == index }) == true else { return }
         if activeFlyoutGroup == .foldGroup(index) {
-            if focusFlyout && !flyoutRows.isEmpty {
-                focusTarget = .flyout
-                flyoutSelectedIndex = 0
-            }
+            focusExistingFlyoutIfNeeded(focusFlyout)
             return
         }
         let clips = loadFoldGroupClips(index)
-        guard !clips.isEmpty else {
-            closeFlyout(selectingHeader: false)
-            return
-        }
-        activeFlyoutGroup = .foldGroup(index)
-        flyoutRows = clips.enumerated().map { .foldedClip($1, slot: $0 + 1) }
-        flyoutSelectedIndex = 0
-        focusTarget = focusFlyout ? .flyout : .mainList
+        populateFlyout(
+            for: .foldGroup(index),
+            rows: clips.enumerated().map { .foldedClip($1, slot: $0 + 1) },
+            focusFlyout: focusFlyout
+        )
     }
 
     /// Opens `id` in the side flyout idempotently (never toggles closed).
     public func openSnippetGroup(_ id: String, focusFlyout: Bool = false) {
         let groupSnippets = snippetsForGroup(id)
-        guard !groupSnippets.isEmpty else {
+        if activeFlyoutGroup == .snippetGroup(id) {
+            guard !groupSnippets.isEmpty else {
+                closeFlyout(selectingHeader: false)
+                return
+            }
+            focusExistingFlyoutIfNeeded(focusFlyout)
+            return
+        }
+        populateFlyout(
+            for: .snippetGroup(id),
+            rows: groupSnippets.map { .snippet($0) },
+            focusFlyout: focusFlyout
+        )
+    }
+
+    /// Opens the group header at `index` in the side flyout; returns `true` when `index` is a group header.
+    @discardableResult
+    public func openGroup(at index: Int, focusFlyout: Bool) -> Bool {
+        guard rows.indices.contains(index) else { return false }
+        return openGroup(row: rows[index], focusFlyout: focusFlyout)
+    }
+
+    @discardableResult
+    private func openGroup(row: PanelRow, focusFlyout: Bool) -> Bool {
+        switch row {
+        case .foldGroup(let group):
+            openFoldGroup(group.index, focusFlyout: focusFlyout)
+            return true
+        case .snippetGroup(let group):
+            openSnippetGroup(group.id, focusFlyout: focusFlyout)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func focusExistingFlyoutIfNeeded(_ focusFlyout: Bool) {
+        if focusFlyout && !flyoutRows.isEmpty {
+            focusTarget = .flyout
+            flyoutSelectedIndex = 0
+        }
+    }
+
+    private func populateFlyout(for group: ActiveFlyoutGroup, rows newRows: [PanelRow], focusFlyout: Bool) {
+        guard !newRows.isEmpty else {
             closeFlyout(selectingHeader: false)
             return
         }
-        if activeFlyoutGroup == .snippetGroup(id) {
-            if focusFlyout {
-                focusTarget = .flyout
-                flyoutSelectedIndex = 0
-            }
-            return
-        }
-        activeFlyoutGroup = .snippetGroup(id)
-        flyoutRows = groupSnippets.map { .snippet($0) }
+        activeFlyoutGroup = group
+        flyoutRows = newRows
         flyoutSelectedIndex = 0
         focusTarget = focusFlyout ? .flyout : .mainList
     }
@@ -494,15 +506,6 @@ public final class PanelNavigationState {
         }
     }
 
-    public func expandFoldGroup(_ index: UInt32) {
-        openFoldGroup(index, focusFlyout: false)
-    }
-
-    public func collapseFoldGroup() {
-        guard case .foldGroup = activeFlyoutGroup else { return }
-        closeFlyout(selectingHeader: true)
-    }
-
     private func loadFoldGroupClips(_ index: UInt32) -> [ClipSummary] {
         do {
             return try dataSource.foldGroupClips(index)
@@ -510,15 +513,6 @@ public final class PanelNavigationState {
             lastError = error.localizedDescription
             return []
         }
-    }
-
-    public func expandSnippetGroup(_ id: String) {
-        openSnippetGroup(id, focusFlyout: false)
-    }
-
-    public func collapseSnippetGroup() {
-        guard case .snippetGroup = activeFlyoutGroup else { return }
-        closeFlyout(selectingHeader: true)
     }
 
     private func snippetsForGroup(_ id: String) -> [SnippetSummary] {
@@ -689,16 +683,11 @@ public final class PanelNavigationState {
             return [.paste(selection, clipboardOnly: clipboardOnly)]
         }
         guard let row = selectedRow else { return [] }
-        switch row {
-        case .foldGroup(let group):
-            openFoldGroup(group.index, focusFlyout: true)
-        case .snippetGroup(let group):
-            openSnippetGroup(group.id, focusFlyout: true)
-        default:
-            guard let selection = selection(for: row) else { return [] }
-            return [.paste(selection, clipboardOnly: clipboardOnly)]
+        if openGroup(row: row, focusFlyout: true) {
+            return []
         }
-        return []
+        guard let selection = selection(for: row) else { return [] }
+        return [.paste(selection, clipboardOnly: clipboardOnly)]
     }
 
     /// `0` selects slot 10. With a Fold Group flyout open the digits pick inside that flyout.
@@ -759,17 +748,10 @@ public final class PanelNavigationState {
 
     private func openSelectedGroupIntoFlyout() {
         guard let row = selectedRow else { return }
-        switch row {
-        case .foldGroup(let group):
-            openFoldGroup(group.index, focusFlyout: true)
-        case .snippetGroup(let group):
-            openSnippetGroup(group.id, focusFlyout: true)
-        default:
-            break
-        }
+        _ = openGroup(row: row, focusFlyout: true)
     }
 
-    /// Index of the Fold Group header in `rows`; the group's clips follow it.
+    /// Index of the Fold Group header in `rows`.
     public func foldHeaderIndex(_ index: UInt32) -> Int? {
         rows.firstIndex { if case .foldGroup(let group) = $0 { return group.index == index }; return false }
     }

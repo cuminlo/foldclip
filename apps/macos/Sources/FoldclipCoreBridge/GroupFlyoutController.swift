@@ -14,15 +14,13 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 @MainActor
 final class GroupFlyoutController {
     static let width: CGFloat = 368
-    static let rowHeight: CGFloat = 28
-    static let rowSpacing: CGFloat = 1
     static let verticalPadding: CGFloat = FoldclipTheme.Spacing.xs
 
     static func preferredSize(itemCount: Int) -> CGSize {
         let count = max(itemCount, 1)
         let height = verticalPadding * 2
-            + CGFloat(count) * rowHeight
-            + CGFloat(max(count - 1, 0)) * rowSpacing
+            + CGFloat(count) * PanelRowView.rowHeight
+            + CGFloat(max(count - 1, 0)) * PanelRowView.rowSpacing
         return CGSize(width: width, height: height)
     }
 
@@ -82,7 +80,7 @@ private struct GroupFlyoutView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: GroupFlyoutController.rowSpacing) {
+                LazyVStack(spacing: PanelRowView.rowSpacing) {
                     let rows = state.flyoutRows
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         let isSelected = state.focusTarget == .flyout && index == state.flyoutSelectedIndex
@@ -90,15 +88,8 @@ private struct GroupFlyoutView: View {
                             row: row,
                             isSelected: isSelected,
                             query: "",
-                            shortcut: state.shortcut(for: row),
-                            groupName: nil,
-                            snippetBodyPreview: row.snippet.flatMap {
-                                PanelRowPresentation.snippetBodyPreview(
-                                    body: store.snippetBody(forRelativePath: $0.relativePath),
-                                    title: $0.title
-                                )
-                            },
-                            thumbnail: row.clip.flatMap(store.thumbnail(for:))
+                            state: state,
+                            store: store
                         )
                         .onTapGesture {
                             controller.clickFlyout(index: index)

@@ -732,22 +732,21 @@ struct PanelNavigationStateTests {
     // MARK: - Compact row metadata & presentation
 
     @MainActor
-    @Test("isGroupChild identifies only expanded group children")
-    func groupChildRows() {
+    @Test("isGroupHeader and isPinnedClip classify panel rows accurately")
+    func groupHeaderAndPinnedRows() {
         let clip = TestFixtures.clip(1)
-        let group = TestFixtures.foldGroup(1, startRank: 10, size: 2)
+        let group = TestFixtures.foldGroup(1, startRank: 11, size: 2)
         let sGroup = TestFixtures.snippetGroup("work", name: "Work")
         let snippet = TestFixtures.snippet("a", group: sGroup, title: "Deploy")
 
-        #expect(PanelRow.foldedClip(clip, slot: 1).isGroupChild)
-        #expect(PanelRow.snippet(snippet).isGroupChild)
-
-        #expect(!PanelRow.pinned(clip).isGroupChild)
-        #expect(!PanelRow.recent(clip, slot: 1).isGroupChild)
-        #expect(!PanelRow.foldGroup(group).isGroupChild)
-        #expect(!PanelRow.searchClip(clip).isGroupChild)
-        #expect(!PanelRow.searchSnippet(snippet).isGroupChild)
-        #expect(!PanelRow.snippetGroup(sGroup).isGroupChild)
+        #expect(PanelRow.foldGroup(group).isGroupHeader)
+        #expect(PanelRow.snippetGroup(sGroup).isGroupHeader)
+        #expect(!PanelRow.foldedClip(clip, slot: 1).isGroupHeader)
+        #expect(!PanelRow.snippet(snippet).isGroupHeader)
+        #expect(!PanelRow.pinned(clip).isGroupHeader)
+        #expect(!PanelRow.recent(clip, slot: 1).isGroupHeader)
+        #expect(!PanelRow.searchClip(clip).isGroupHeader)
+        #expect(!PanelRow.searchSnippet(snippet).isGroupHeader)
 
         let pinnedClip = TestFixtures.clip(2, zone: .pinned)
         #expect(PanelRow.pinned(pinnedClip).isPinnedClip)

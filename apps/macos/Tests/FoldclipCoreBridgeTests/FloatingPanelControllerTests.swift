@@ -978,4 +978,38 @@ struct FloatingPanelControllerTests {
         #expect(!controller.isFlyoutShown)
         #expect(!controller.isPreviewShown)
     }
+
+    @Test("Out-of-order onHover(false) from previous row does not cancel new row hover or flyout Option+Hover preview")
+    func outOfOrderHoverExitPreservesNewRow() throws {
+        let (harness, _) = try makeHarness(
+            texts: (1...5).map { "clip-\($0)" },
+            visibleHistory: 1,
+            foldGroupSize: 2
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let state = harness.state
+        controller.show(mode: .history)
+
+        // Hover group 0 (index 1), then move to group 1 (index 2) with enter arriving before exit.
+        controller.hover(index: 1, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(180))
+        #expect(state.expandedFoldGroupIndex == 0)
+
+        controller.hover(index: 2, isHovering: true)
+        controller.hover(index: 1, isHovering: false)
+        harness.scheduler.advance(by: .milliseconds(180))
+        #expect(controller.isFlyoutShown)
+        #expect(state.expandedFoldGroupIndex == 1)
+
+        // Move inside flyout with Option held: enter row 1 before exit row 0 does not dismiss preview.
+        state.isOptionKeyDown = true
+        controller.hoverFlyout(index: 0, isHovering: true)
+        #expect(controller.isPreviewShown)
+        controller.hoverFlyout(index: 1, isHovering: true)
+        controller.hoverFlyout(index: 0, isHovering: false)
+        #expect(state.flyoutSelectedIndex == 1)
+        #expect(controller.isPreviewShown)
+    }
 }

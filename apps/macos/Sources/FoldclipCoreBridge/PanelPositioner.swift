@@ -98,23 +98,9 @@ public enum PanelPositioner {
         screens: [PanelScreen],
         gap: CGFloat = defaultGap
     ) -> CGRect {
-        let targetScreen = screen(forFrame: anchor, in: screens) ?? screens.first
-        let visible = targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = visibleFrame(for: anchor, in: screens)
         let y = anchor.maxY - size.height
-        let right = CGRect(x: anchor.maxX + gap, y: y, width: size.width, height: size.height)
-        let left = CGRect(x: anchor.minX - gap - size.width, y: y, width: size.width, height: size.height)
-
-        let proposed: CGRect
-        if right.maxX <= visible.maxX {
-            proposed = right
-        } else if left.minX >= visible.minX {
-            proposed = left
-        } else {
-            let rightRoom = visible.maxX - (anchor.maxX + gap)
-            let leftRoom = (anchor.minX - gap) - visible.minX
-            proposed = rightRoom >= leftRoom ? right : left
-        }
-        return clamp(proposed, to: visible)
+        return placeRightOrLeft(size: size, y: y, beside: anchor, visible: visible, gap: gap).frame
     }
 
     /// Group flyout placement: right of `mainPanelFrame` by default, flipped left when space
@@ -127,36 +113,12 @@ public enum PanelPositioner {
         screens: [PanelScreen],
         gap: CGFloat = flyoutGap
     ) -> FlyoutPlacement {
-        let targetScreen = screen(forFrame: mainPanelFrame, in: screens) ?? screens.first
-        let visible = targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = visibleFrame(for: mainPanelFrame, in: screens)
         let height = min(preferredSize.height, visible.height)
-        let width = preferredSize.width
+        let size = CGSize(width: preferredSize.width, height: height)
         let y = anchorRowRect.maxY - height
-        let rightX = mainPanelFrame.maxX + gap
-        let leftX = mainPanelFrame.minX - gap - width
-        let right = CGRect(x: rightX, y: y, width: width, height: height)
-        let left = CGRect(x: leftX, y: y, width: width, height: height)
-
-        let side: HorizontalSide
-        let proposed: CGRect
-        if right.maxX <= visible.maxX {
-            side = .right
-            proposed = right
-        } else if left.minX >= visible.minX {
-            side = .left
-            proposed = left
-        } else {
-            let rightRoom = visible.maxX - rightX
-            let leftRoom = (mainPanelFrame.minX - gap) - visible.minX
-            if rightRoom >= leftRoom {
-                side = .right
-                proposed = right
-            } else {
-                side = .left
-                proposed = left
-            }
-        }
-        return FlyoutPlacement(frame: clamp(proposed, to: visible), side: side)
+        let result = placeRightOrLeft(size: size, y: y, beside: mainPanelFrame, visible: visible, gap: gap)
+        return FlyoutPlacement(frame: result.frame, side: result.usedPrimary ? .right : .left)
     }
 
     /// Side preview placement when a group flyout is open: prefers the opposite side of
@@ -169,45 +131,80 @@ public enum PanelPositioner {
         screens: [PanelScreen],
         gap: CGFloat = defaultGap
     ) -> CGRect {
-        let targetScreen = screen(forFrame: mainPanel, in: screens) ?? screens.first
-        let visible = targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = visibleFrame(for: mainPanel, in: screens)
         let y = mainPanel.maxY - size.height
-
-        let opposite: CGRect
-        let oppositeFits: Bool
-        let oppositeRoom: CGFloat
-        let outer: CGRect
-        let outerFits: Bool
-        let outerRoom: CGFloat
 
         switch flyout.side {
         case .right:
-            opposite = CGRect(x: mainPanel.minX - gap - size.width, y: y, width: size.width, height: size.height)
-            oppositeFits = opposite.minX >= visible.minX
-            oppositeRoom = (mainPanel.minX - gap) - visible.minX
-
-            outer = CGRect(x: flyout.frame.maxX + gap, y: y, width: size.width, height: size.height)
-            outerFits = outer.maxX <= visible.maxX
-            outerRoom = visible.maxX - (flyout.frame.maxX + gap)
+            let opposite = CGRect(x: mainPanel.minX - gap - size.width, y: y, width: size.width, height: size.height)
+            let outer = CGRect(x: flyout.frame.maxX + gap, y: y, width: size.width, height: size.height)
+            return placeHorizontally(
+                primary: opposite,
+                primaryFits: opposite.minX >= visible.minX,
+                primaryRoom: (mainPanel.minX - gap) - visible.minX,
+                secondary: outer,
+                secondaryFits: outer.maxX <= visible.maxX,
+                secondaryRoom: visible.maxX - (flyout.frame.maxX + gap),
+                visible: visible
+            ).frame
         case .left:
-            opposite = CGRect(x: mainPanel.maxX + gap, y: y, width: size.width, height: size.height)
-            oppositeFits = opposite.maxX <= visible.maxX
-            oppositeRoom = visible.maxX - (mainPanel.maxX + gap)
-
-            outer = CGRect(x: flyout.frame.minX - gap - size.width, y: y, width: size.width, height: size.height)
-            outerFits = outer.minX >= visible.minX
-            outerRoom = (flyout.frame.minX - gap) - visible.minX
+            let opposite = CGRect(x: mainPanel.maxX + gap, y: y, width: size.width, height: size.height)
+            let outer = CGRect(x: flyout.frame.minX - gap - size.width, y: y, width: size.width, height: size.height)
+            return placeHorizontally(
+                primary: opposite,
+                primaryFits: opposite.maxX <= visible.maxX,
+                primaryRoom: visible.maxX - (mainPanel.maxX + gap),
+                secondary: outer,
+                secondaryFits: outer.minX >= visible.minX,
+                secondaryRoom: (flyout.frame.minX - gap) - visible.minX,
+                visible: visible
+            ).frame
         }
+    }
 
-        let proposed: CGRect
-        if oppositeFits {
-            proposed = opposite
-        } else if outerFits {
-            proposed = outer
+    private static func visibleFrame(for frame: CGRect, in screens: [PanelScreen]) -> CGRect {
+        let targetScreen = screen(forFrame: frame, in: screens) ?? screens.first
+        return targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private static func placeRightOrLeft(
+        size: CGSize,
+        y: CGFloat,
+        beside anchor: CGRect,
+        visible: CGRect,
+        gap: CGFloat
+    ) -> (frame: CGRect, usedPrimary: Bool) {
+        let right = CGRect(x: anchor.maxX + gap, y: y, width: size.width, height: size.height)
+        let left = CGRect(x: anchor.minX - gap - size.width, y: y, width: size.width, height: size.height)
+        return placeHorizontally(
+            primary: right,
+            primaryFits: right.maxX <= visible.maxX,
+            primaryRoom: visible.maxX - (anchor.maxX + gap),
+            secondary: left,
+            secondaryFits: left.minX >= visible.minX,
+            secondaryRoom: (anchor.minX - gap) - visible.minX,
+            visible: visible
+        )
+    }
+
+    private static func placeHorizontally(
+        primary: CGRect,
+        primaryFits: Bool,
+        primaryRoom: CGFloat,
+        secondary: CGRect,
+        secondaryFits: Bool,
+        secondaryRoom: CGFloat,
+        visible: CGRect
+    ) -> (frame: CGRect, usedPrimary: Bool) {
+        let usePrimary: Bool
+        if primaryFits {
+            usePrimary = true
+        } else if secondaryFits {
+            usePrimary = false
         } else {
-            proposed = oppositeRoom >= outerRoom ? opposite : outer
+            usePrimary = primaryRoom >= secondaryRoom
         }
-        return clamp(proposed, to: visible)
+        return (clamp(usePrimary ? primary : secondary, to: visible), usePrimary)
     }
 
     /// Below the caret (or the pointer), flipped above it when the space underneath is
