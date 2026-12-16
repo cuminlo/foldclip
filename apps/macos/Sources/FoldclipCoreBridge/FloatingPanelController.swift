@@ -32,6 +32,8 @@ final class FloatingPanel: NSPanel {
     var onResignKey: (() -> Void)?
     /// Called after a user-initiated window drag changes the panel's origin.
     var onUserDidDrag: ((CGPoint) -> Void)?
+    /// Regions in `contentView` coordinates (e.g. search box capsule, mode toggle) that own mouse tracking.
+    var interactiveContentRects: () -> [CGRect] = { [] }
 
     private var pendingDragMouseDown: NSEvent?
 
@@ -61,20 +63,25 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func resignKey() {
-        pendingDragMouseDown = nil
+        cancelPendingDrag()
         super.resignKey()
         onResignKey?()
+    }
+
+    func cancelPendingDrag() {
+        pendingDragMouseDown = nil
     }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .leftMouseDown:
             let hitView = contentView?.hitTest(event.locationInWindow)
-            if !Self.viewBlocksWindowDrag(hitView) {
+            let contentPoint = contentView?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            if !Self.blocksWindowDrag(hitView: hitView, contentPoint: contentPoint, interactiveRects: interactiveContentRects()) {
                 pendingDragMouseDown = event
                 return
             }
-            pendingDragMouseDown = nil
+            cancelPendingDrag()
             super.sendEvent(event)
         case .leftMouseDragged:
             if let mouseDown = pendingDragMouseDown {
@@ -98,6 +105,13 @@ final class FloatingPanel: NSPanel {
         default:
             super.sendEvent(event)
         }
+    }
+
+    static func blocksWindowDrag(hitView: NSView?, contentPoint: CGPoint, interactiveRects: [CGRect]) -> Bool {
+        if interactiveRects.contains(where: { $0.contains(contentPoint) }) {
+            return true
+        }
+        return viewBlocksWindowDrag(hitView)
     }
 
     /// Blocks dragging inside editable/selectable text inputs, scrollbars, and AppKit controls so
@@ -473,6 +487,7 @@ public final class FloatingPanelController {
     private var hoverExpandTask: Task<Void, Never>?
     private var previewIsHoverDriven = false
     private var lastRowClick: RowClickRecord?
+    private var interactiveHeaderRects: [String: CGRect] = [:]
 
     public init(
         state: PanelNavigationState,
@@ -554,6 +569,7 @@ public final class FloatingPanelController {
     public func hide(restoreFocus: Bool) {
         guard isShown, let panel else { return }
         isShown = false
+        panel.cancelPendingDrag()
         previewIsHoverDriven = false
         preview.dismiss()
         hoverExpandTask?.cancel()
@@ -611,6 +627,10 @@ public final class FloatingPanelController {
         panel.onUserDidDrag = { [weak self] origin in
             self?.recordUserDraggedOrigin(origin)
         }
+        panel.interactiveContentRects = { [weak self] in
+            guard let self else { return [] }
+            return Array(self.interactiveHeaderRects.values)
+        }
         moveObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didMoveNotification,
             object: panel,
@@ -625,6 +645,10 @@ public final class FloatingPanelController {
         return panel
     }
 
+    func setInteractiveHeaderRect(_ rect: CGRect, for key: String) {
+        interactiveHeaderRects[key] = rect
+    }
+
     func movePanel(to frame: CGRect) {
         panel?.setFrame(frame, display: true)
     }
@@ -635,6 +659,7 @@ public final class FloatingPanelController {
     }
 
     func recordUserDraggedOrigin(_ origin: CGPoint) {
+        guard dependencies.preferences.preferences.panelPositionMode == .rememberLastPosition else { return }
         dependencies.preferences.setLastPanelOrigin(PanelOrigin(origin))
     }
 

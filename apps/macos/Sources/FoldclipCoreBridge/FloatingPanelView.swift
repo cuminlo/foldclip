@@ -24,6 +24,7 @@ struct FloatingPanelView: View {
         ("Tab", "切换"),
     ]
 
+    private static let coordinateSpaceName = "floatingPanel"
     private static let edgeInset: CGFloat = 6
     private static let controlRadius = FoldclipTheme.Radius.inner(
         outer: FoldclipTheme.Radius.panel,
@@ -59,6 +60,7 @@ struct FloatingPanelView: View {
             Divider()
             footer
         }
+        .coordinateSpace(name: Self.coordinateSpaceName)
         .frame(minWidth: 400, minHeight: 440)
         .floatingPanelSurface()
         .onAppear {
@@ -142,9 +144,19 @@ struct FloatingPanelView: View {
                     .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
             )
             .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
+            .background(
+                InteractiveRectTracker(coordinateSpace: Self.coordinateSpaceName) { rect in
+                    controller.setInteractiveHeaderRect(rect, for: "searchBox")
+                }
+            )
 
             modeCapsule
                 .fixedSize(horizontal: true, vertical: false)
+                .background(
+                    InteractiveRectTracker(coordinateSpace: Self.coordinateSpaceName) { rect in
+                        controller.setInteractiveHeaderRect(rect, for: "modeCapsule")
+                    }
+                )
         }
         .padding(.horizontal, Self.edgeInset)
         .padding(.vertical, FoldclipTheme.Spacing.compact)
@@ -564,6 +576,20 @@ private struct PanelRowView: View {
             } else {
                 partial = partial + Text(segment.text)
             }
+        }
+    }
+}
+
+private struct InteractiveRectTracker: View {
+    let coordinateSpace: String
+    let onChange: (CGRect) -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .named(coordinateSpace))
+            Color.clear
+                .onAppear { onChange(frame) }
+                .onChange(of: frame) { _, newFrame in onChange(newFrame) }
         }
     }
 }

@@ -474,9 +474,82 @@ struct FloatingPanelControllerTests {
         #expect(!FloatingPanel.shouldStartWindowDrag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 11, y: 11)))
         #expect(FloatingPanel.shouldStartWindowDrag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 13, y: 10)))
         #expect(FloatingPanel.shouldStartWindowDrag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 12.2, y: 12.2)))
+
+        let interactiveRects = [CGRect(x: 6, y: 6, width: 280, height: 26), CGRect(x: 300, y: 6, width: 114, height: 26)]
+        #expect(FloatingPanel.blocksWindowDrag(
+            hitView: NSView(frame: .zero),
+            contentPoint: CGPoint(x: 14, y: 19),
+            interactiveRects: interactiveRects
+        ))
+        #expect(FloatingPanel.blocksWindowDrag(
+            hitView: NSView(frame: .zero),
+            contentPoint: CGPoint(x: 350, y: 19),
+            interactiveRects: interactiveRects
+        ))
+        #expect(!FloatingPanel.blocksWindowDrag(
+            hitView: NSView(frame: .zero),
+            contentPoint: CGPoint(x: 200, y: 120),
+            interactiveRects: interactiveRects
+        ))
     }
 
-    @Test("Transient modes ignore previously dragged coordinates on next open while rememberLastPosition restores and clamps them")
+    @Test("Sub-threshold mouse sequence does not start window drag and hide cancels pending drag replay")
+    func subThresholdSendEventAndHideCancelsPendingDrag() throws {
+        let panel = FloatingPanel(contentRect: NSRect(x: 100, y: 100, width: 420, height: 480))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 480))
+        panel.contentView = content
+
+        var dragCallbackCount = 0
+        panel.onUserDidDrag = { _ in dragCallbackCount += 1 }
+
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 200, y: 200),
+            modifierFlags: [],
+            timestamp: 1,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let smallDrag = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 201, y: 201),
+            modifierFlags: [],
+            timestamp: 1.01,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let up = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: NSPoint(x: 201, y: 201),
+            modifierFlags: [],
+            timestamp: 1.02,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            eventNumber: 3,
+            clickCount: 1,
+            pressure: 0
+        ))
+
+        panel.sendEvent(down)
+        panel.sendEvent(smallDrag)
+        panel.sendEvent(up)
+        #expect(dragCallbackCount == 0)
+        #expect(panel.frame.origin == NSPoint(x: 100, y: 100))
+
+        // Cancelling pending drag (as hide() does) leaves subsequent mouseUp harmless.
+        panel.sendEvent(down)
+        panel.cancelPendingDrag()
+        panel.sendEvent(up)
+        #expect(dragCallbackCount == 0)
+    }
+
+    @Test("Transient modes do not overwrite lastPanelOrigin while rememberLastPosition persists, restores, and clamps it")
     func dragPersistenceAndPositioningModes() throws {
         let mainScreen = PanelScreen(
             frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
@@ -495,14 +568,14 @@ struct FloatingPanelControllerTests {
 
         let controller = harness.controller
 
-        // Transient modes (.followCursor / .screenCenter / .belowMenuBar) persist the latest drag origin
-        // for future opt-in, yet always re-open according to their own rule.
+        // Transient modes (.followCursor / .screenCenter / .belowMenuBar) never overwrite
+        // lastPanelOrigin and always re-open according to their own rule.
         for mode in [PanelPositionMode.followCursor, .screenCenter, .belowMenuBar] {
             harness.preferences.setPanelPositionMode(mode)
             controller.show()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
             controller.recordUserDraggedOrigin(CGPoint(x: 90, y: 110))
-            #expect(harness.preferences.preferences.lastPanelOrigin == PanelOrigin(x: 90, y: 110))
+            #expect(harness.preferences.preferences.lastPanelOrigin == nil)
             controller.hide(restoreFocus: false)
 
             controller.show()
@@ -520,7 +593,7 @@ struct FloatingPanelControllerTests {
 
         // Remember mode without any saved coordinate falls back to screen center.
         harness.preferences.setPanelPositionMode(.rememberLastPosition)
-        harness.preferences.setLastPanelOrigin(nil)
+        #expect(harness.preferences.preferences.lastPanelOrigin == nil)
         controller.show()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
         let centerExpected = PanelPositioner.panelFrame(
@@ -532,9 +605,10 @@ struct FloatingPanelControllerTests {
         )
         #expect(try #require(controller.panelFrame).origin == centerExpected.origin)
 
-        // Dragging and re-opening in rememberLastPosition restores the saved coordinate.
+        // Dragging and re-opening in rememberLastPosition persists and restores the saved coordinate.
         let externalOrigin = CGPoint(x: 2300, y: 220)
         controller.recordUserDraggedOrigin(externalOrigin)
+        #expect(harness.preferences.preferences.lastPanelOrigin == PanelOrigin(externalOrigin))
         controller.hide(restoreFocus: false)
 
         controller.show()
