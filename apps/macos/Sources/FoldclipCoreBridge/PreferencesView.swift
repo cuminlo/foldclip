@@ -497,7 +497,7 @@ private struct SyncStorageTab: View {
             cancel: model.cancelMaccyImport,
             confirm: {
                 model.isMaccyImportPresented = false
-                _ = try model.confirmMaccyImport()
+                _ = try? model.confirmMaccyImport()
             }
         )
         .externalImportAlert(
@@ -507,7 +507,7 @@ private struct SyncStorageTab: View {
             cancel: model.cancelClipyImport,
             confirm: {
                 model.isClipyImportPresented = false
-                _ = try model.confirmClipyImport()
+                _ = try? model.confirmClipyImport()
             }
         )
     }
@@ -641,13 +641,11 @@ private extension View {
         isPresented: Binding<Bool>,
         prompt: String?,
         cancel: @escaping () -> Void,
-        confirm: @escaping () throws -> Void
+        confirm: @escaping () -> Void
     ) -> some View {
         alert(title, isPresented: isPresented) {
             Button("取消", role: .cancel, action: cancel)
-            Button("开始导入") {
-                _ = try? confirm()
-            }
+            Button("开始导入", action: confirm)
         } message: {
             Text(prompt ?? "")
         }

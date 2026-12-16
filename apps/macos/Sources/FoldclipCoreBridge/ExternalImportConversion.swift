@@ -119,36 +119,28 @@ enum ExternalImportConversion {
         from contents: [C],
         types: ExternalImportPayloadTypes
     ) -> String? {
-        for preferredType in types.plainText {
-            for content in contents where matches(type: content.type, expected: preferredType) {
-                if let text = String(data: content.value, encoding: .utf8), !isBlank(text) {
-                    return text
-                }
+        let attempts: [([String], (Data) -> String?)] = [
+            (types.plainText, { String(data: $0, encoding: .utf8) }),
+            (types.rtf, { attributedText(from: $0, documentType: .rtf) }),
+            (types.rtfd, { attributedText(from: $0, documentType: .rtfd) }),
+            (types.html, { attributedText(from: $0, documentType: .html) }),
+        ]
+        for (catalog, extract) in attempts {
+            if let text = firstText(from: contents, types: catalog, extract: extract) {
+                return text
             }
         }
-        for preferredType in types.rtf {
+        return nil
+    }
+
+    private static func firstText<C: ExternalImportContentRecord>(
+        from contents: [C],
+        types: [String],
+        extract: (Data) -> String?
+    ) -> String? {
+        for preferredType in types {
             for content in contents where matches(type: content.type, expected: preferredType) {
-                if let text = attributedText(from: content.value, documentType: .rtf),
-                    !isBlank(text)
-                {
-                    return text
-                }
-            }
-        }
-        for preferredType in types.rtfd {
-            for content in contents where matches(type: content.type, expected: preferredType) {
-                if let text = attributedText(from: content.value, documentType: .rtfd),
-                    !isBlank(text)
-                {
-                    return text
-                }
-            }
-        }
-        for preferredType in types.html {
-            for content in contents where matches(type: content.type, expected: preferredType) {
-                if let text = attributedText(from: content.value, documentType: .html),
-                    !isBlank(text)
-                {
+                if let text = extract(content.value), !isBlank(text) {
                     return text
                 }
             }

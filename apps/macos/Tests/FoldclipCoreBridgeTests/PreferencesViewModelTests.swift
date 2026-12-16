@@ -7,7 +7,7 @@ import Testing
 import UniformTypeIdentifiers
 import FoldclipCoreBridge
 
-private let maccySQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 @MainActor
 @Suite("PreferencesViewModel")
@@ -756,6 +756,9 @@ struct PreferencesViewModelTests {
             ).path,
         ])
         #expect(PreferencesViewModel.defaultClipyLegacyRealmURLs.map(\.path) == [
+            home.appendingPathComponent(
+                "Library/Application Support/Clipy/default.realm"
+            ).path,
             home.appendingPathComponent(
                 "Library/Application Support/com.clipy-app.Clipy/default.realm"
             ).path,
@@ -1524,7 +1527,7 @@ struct PreferencesViewModelTests {
                 5,
                 buffer.baseAddress,
                 Int32(asset.value.count),
-                maccySQLiteTransient
+                sqliteTransient
             )
         }
         guard sqlite3_step(statement) == SQLITE_DONE else {
@@ -2027,7 +2030,7 @@ struct PreferencesViewModelTests {
                 3,
                 buffer.baseAddress,
                 Int32(content.value.count),
-                maccySQLiteTransient
+                sqliteTransient
             )
         }
         if let itemKey {
@@ -2057,7 +2060,7 @@ struct PreferencesViewModelTests {
     private func bindText(_ value: String?, index: Int32, statement: OpaquePointer) {
         if let value {
             value.withCString { pointer in
-                _ = sqlite3_bind_text(statement, index, pointer, -1, maccySQLiteTransient)
+                _ = sqlite3_bind_text(statement, index, pointer, -1, sqliteTransient)
             }
         } else {
             sqlite3_bind_null(statement, index)

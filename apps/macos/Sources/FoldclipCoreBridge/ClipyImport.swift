@@ -131,13 +131,22 @@ enum ClipyImporter {
         ]
     }
 
-    /// Legacy Clipy 1.2.x Realm store next to the SQLite database.
+    /// Legacy Clipy 1.2.x Realm stores. Older builds used the app name `Clipy`, while some
+    /// installations kept Realm data beside the newer `com.clipy-app.Clipy` SQLite database.
     nonisolated static var defaultLegacyRealmURLs: [URL] {
-        defaultDatabaseURLs.map { databaseURL in
-            databaseURL
-                .deletingLastPathComponent()
-                .appendingPathComponent("default.realm", isDirectory: false)
+        guard let applicationSupport = defaultDatabaseURLs.first?
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        else {
+            return []
         }
+        return [
+            applicationSupport.appendingPathComponent("Clipy/default.realm", isDirectory: false),
+            applicationSupport.appendingPathComponent(
+                "com.clipy-app.Clipy/default.realm",
+                isDirectory: false
+            ),
+        ]
     }
 
     /// Returns the first existing regular database file, noting when it cannot be read directly.
