@@ -13,11 +13,12 @@ public final class SnippetManagerWindowController: NSWindowController, NSWindowD
         let window = NSWindow(contentViewController: NSHostingController(
             rootView: SnippetManagerView(model: model, draft: draft)
         ))
-        window.title = "Snippet Manager"
+        window.title = "片段管理器"
+        window.toolbarStyle = .unified
         window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         window.isReleasedWhenClosed = false
         let contentSize = window.contentRect(forFrameRect: window.frame).size
-        window.setContentSize(NSSize(width: max(contentSize.width, 860), height: max(contentSize.height, 540)))
+        window.setContentSize(NSSize(width: max(contentSize.width, 880), height: max(contentSize.height, 560)))
         window.center()
         super.init(window: window)
         window.delegate = self
@@ -29,7 +30,7 @@ public final class SnippetManagerWindowController: NSWindowController, NSWindowD
     }
 
     public func show() {
-        if model.selectedGroupID == nil {
+        if model.selection == nil {
             model.selectGroup(model.groups.first?.id)
         }
         guard let window else { return }
@@ -38,6 +39,6 @@ public final class SnippetManagerWindowController: NSWindowController, NSWindowD
     }
 
     public func windowWillClose(_ notification: Notification) {
-        model.saveDraftIfNeeded()
+        model.saveAllDraftsIfNeeded()
     }
 }

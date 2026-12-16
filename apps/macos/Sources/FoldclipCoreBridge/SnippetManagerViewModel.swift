@@ -10,20 +10,52 @@ import Observation
 public final class SnippetManagerViewModel {
     /// Id of the core's built-in group; it cannot be renamed, re-ordered or deleted.
     public static let uncategorizedGroupID = "__uncategorized__"
+    public static let uncategorizedGroupDisplayName = "未分组"
+    public static let defaultGroupName = "默认片段"
+    public static let defaultSnippetTitle = "未命名片段"
+
+    public enum Selection: Equatable, Hashable, Sendable {
+        case group(String)
+        case snippet(String)
+    }
+
+    public static func isBuiltInUncategorized(_ groupID: String) -> Bool {
+        groupID == uncategorizedGroupID
+    }
+
+    public static func displayName(for group: SnippetGroup) -> String {
+        isBuiltInUncategorized(group.id) ? uncategorizedGroupDisplayName : group.name
+    }
+
+    public func relativeDirectoryPath(for group: SnippetGroup) -> String {
+        if !Self.isBuiltInUncategorized(group.id) {
+            return group.id
+        }
+        if let samplePath = store.snippets.first(where: { $0.summary.groupId == group.id })?.summary.relativePath,
+           let slash = samplePath.lastIndex(of: "/") {
+            return String(samplePath[..<slash])
+        }
+        return "片段根目录"
+    }
 
     public let store: FoldclipStore
     public let preferencesStore: LocalPreferencesStore
 
+    public private(set) var selection: Selection?
     public private(set) var selectedGroupID: String?
     public private(set) var selectedSnippetPath: String?
     public private(set) var draftTitle = ""
     public private(set) var draftBody = ""
+    public private(set) var draftGroupName = ""
     public var lastError: String?
     /// Path of the snippet most recently written, for the "Saved" status line.
     public private(set) var lastSavedPath: String?
+    public private(set) var lastSavedGroupID: String?
+    public private(set) var titleFocusRequestID = 0
 
     @ObservationIgnored private var loadedTitle = ""
     @ObservationIgnored private var loadedBody = ""
+    @ObservationIgnored private var loadedGroupName = ""
 
     public init(store: FoldclipStore, preferencesStore: LocalPreferencesStore) {
         self.store = store
@@ -49,29 +81,46 @@ public final class SnippetManagerViewModel {
         }
     }
 
-    /// Applies a store reload to the window: a vanished selected group or snippet clears the
-    /// selection, an externally edited selected snippet reloads into the editor when no local
-    /// edits are pending (a pending draft is never overwritten), and a now-empty selection of
-    /// a still-existing group falls back to its first snippet.
+    /// Applies a store reload to the window: a vanished selected group falls back to cleared
+    /// selection; an externally renamed group updates its inline name draft if clean; an externally
+    /// edited selected snippet reloads when no local edits are pending; a vanished selected snippet
+    /// falls back to its group's detail page when the group still exists.
     public func handleStoreSnippetsChanged() {
-        if selectedGroupID != nil, selectedGroup == nil {
-            selectedGroupID = nil
-            loadDraft(from: nil)
-            return
-        }
-        if selectedSnippetPath == nil, let groupID = selectedGroupID,
-           let first = store.snippets.first(where: { $0.summary.groupId == groupID }) {
-            loadDraft(from: first.summary.relativePath)
-            return
-        }
-        guard let path = selectedSnippetPath else { return }
-        guard let snippet = snippet(at: path) else {
-            loadDraft(from: nil)
-            return
-        }
-        guard !isDirty else { return }
-        if snippet.summary.title != loadedTitle || snippet.body != loadedBody {
-            loadDraft(from: path)
+        switch selection {
+        case .group(let groupID):
+            guard let group = groups.first(where: { $0.id == groupID }) else {
+                selection = nil
+                selectedGroupID = nil
+                loadDraft(from: nil)
+                loadGroupNameDraft(from: nil)
+                return
+            }
+            if !isGroupNameDirty {
+                let display = Self.displayName(for: group)
+                if display != loadedGroupName {
+                    loadGroupNameDraft(from: group)
+                }
+            }
+        case .snippet(let path):
+            guard let snippet = snippet(at: path) else {
+                loadDraft(from: nil)
+                if let groupID = selectedGroupID, let group = groups.first(where: { $0.id == groupID }) {
+                    selection = .group(groupID)
+                    loadGroupNameDraft(from: group)
+                } else {
+                    selection = nil
+                    selectedGroupID = nil
+                    loadGroupNameDraft(from: nil)
+                }
+                return
+            }
+            selectedGroupID = snippet.summary.groupId
+            guard !isDirty else { return }
+            if snippet.summary.title != loadedTitle || snippet.body != loadedBody {
+                loadDraft(from: path)
+            }
+        case nil:
+            break
         }
     }
 
@@ -111,6 +160,66 @@ public final class SnippetManagerViewModel {
         isDirty && !draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    public var isGroupNameDirty: Bool {
+        guard case .group(let id) = selection, !Self.isBuiltInUncategorized(id) else {
+            return false
+        }
+        return draftGroupName != loadedGroupName
+    }
+
+    public var canSaveGroupName: Bool {
+        isGroupNameDirty && !trimmed(draftGroupName).isEmpty
+    }
+
+    public var canToggleSelectedEnabled: Bool {
+        switch selection {
+        case .group(let groupID):
+            return !Self.isBuiltInUncategorized(groupID) && selectedGroup != nil
+        case .snippet:
+            return selectedSnippet != nil
+        case nil:
+            return false
+        }
+    }
+
+    public var isSelectedEnabled: Bool {
+        switch selection {
+        case .group:
+            return selectedGroup?.enabled ?? false
+        case .snippet:
+            return selectedSnippet?.summary.enabled ?? false
+        case nil:
+            return false
+        }
+    }
+
+    public var canDeleteSelected: Bool {
+        switch selection {
+        case .group(let groupID):
+            return !Self.isBuiltInUncategorized(groupID) && selectedGroup != nil
+        case .snippet:
+            return selectedSnippet != nil
+        case nil:
+            return false
+        }
+    }
+
+    public var canRevealInFinder: Bool {
+        switch selection {
+        case .group:
+            return selectedGroup != nil && store.syncFolderURL != nil
+        case .snippet(let path):
+            return store.snippetFileURL(relativePath: path) != nil
+        case nil:
+            return false
+        }
+    }
+
+    public var canOpenInExternalEditor: Bool {
+        guard case .snippet(let path) = selection else { return false }
+        return store.snippetFileURL(relativePath: path) != nil
+    }
+
     private func snippet(at path: String?) -> Snippet? {
         guard let path else { return nil }
         return store.snippets.first { $0.summary.relativePath == path }
@@ -118,21 +227,43 @@ public final class SnippetManagerViewModel {
 
     // MARK: - Selection
 
-    /// Selects a group; the snippet selection follows into that group (or clears).
-    public func selectGroup(_ groupID: String?) {
-        saveDraftIfNeeded()
-        selectedGroupID = groupID
-        if let first = groupID.flatMap({ id in store.snippets.first { $0.summary.groupId == id } }) {
-            loadDraft(from: first.summary.relativePath)
-        } else {
+    public func select(_ newSelection: Selection?) {
+        switch newSelection {
+        case .group(let groupID):
+            selectGroup(groupID)
+        case .snippet(let relativePath):
+            selectSnippet(relativePath: relativePath)
+        case nil:
+            saveAllDraftsIfNeeded()
+            selection = nil
+            selectedGroupID = nil
             loadDraft(from: nil)
+            loadGroupNameDraft(from: nil)
         }
     }
 
-    /// Selects a snippet, saving any pending draft of the previously selected one first.
+    /// Selects a group and opens its Group Detail view without auto-selecting a child snippet.
+    public func selectGroup(_ groupID: String?) {
+        saveAllDraftsIfNeeded()
+        selectedGroupID = groupID
+        selection = groupID.map(Selection.group)
+        loadDraft(from: nil)
+        loadGroupNameDraft(from: selectedGroup)
+    }
+
+    /// Selects a snippet, saving any pending draft first.
     public func selectSnippet(relativePath: String?) {
-        saveDraftIfNeeded()
-        loadDraft(from: relativePath)
+        saveAllDraftsIfNeeded()
+        loadGroupNameDraft(from: nil)
+        if let relativePath, let snippet = snippet(at: relativePath) {
+            selection = .snippet(relativePath)
+            selectedGroupID = snippet.summary.groupId
+            loadDraft(from: relativePath)
+        } else {
+            selection = nil
+            selectedGroupID = nil
+            loadDraft(from: nil)
+        }
     }
 
     private func loadDraft(from relativePath: String?) {
@@ -144,6 +275,12 @@ public final class SnippetManagerViewModel {
         draftBody = loadedBody
     }
 
+    private func loadGroupNameDraft(from group: SnippetGroup?) {
+        let name = group.map(Self.displayName(for:)) ?? ""
+        loadedGroupName = name
+        draftGroupName = name
+    }
+
     // MARK: - Draft editing
 
     public func setTitle(_ title: String) {
@@ -152,6 +289,10 @@ public final class SnippetManagerViewModel {
 
     public func setBody(_ body: String) {
         draftBody = body
+    }
+
+    public func setGroupName(_ name: String) {
+        draftGroupName = name
     }
 
     public func setUsesMonospaceEditor(_ enabled: Bool) {
@@ -179,7 +320,7 @@ public final class SnippetManagerViewModel {
             lastError = nil
             return updated
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
@@ -190,8 +331,39 @@ public final class SnippetManagerViewModel {
         do {
             try saveDraft()
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
         }
+    }
+
+    public func saveGroupName() throws {
+        guard case .group(let groupID) = selection else { return }
+        guard !Self.isBuiltInUncategorized(groupID) else {
+            throw SnippetManagerError.builtInGroupReadOnly
+        }
+        guard isGroupNameDirty else { return }
+        let name = trimmed(draftGroupName)
+        guard !name.isEmpty else {
+            throw SnippetManagerError.blankName
+        }
+        try renameGroup(groupID: groupID, to: name)
+        loadedGroupName = name
+        draftGroupName = name
+        lastSavedGroupID = groupID
+        lastError = nil
+    }
+
+    public func saveGroupNameIfNeeded() {
+        guard isGroupNameDirty else { return }
+        do {
+            try saveGroupName()
+        } catch {
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
+        }
+    }
+
+    public func saveAllDraftsIfNeeded() {
+        saveDraftIfNeeded()
+        saveGroupNameIfNeeded()
     }
 
     // MARK: - Groups
@@ -210,12 +382,15 @@ public final class SnippetManagerViewModel {
             lastError = nil
             return group
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
 
     public func renameGroup(groupID: String, to name: String) throws {
+        guard !Self.isBuiltInUncategorized(groupID) else {
+            throw SnippetManagerError.builtInGroupReadOnly
+        }
         let name = trimmed(name)
         guard !name.isEmpty else {
             throw SnippetManagerError.blankName
@@ -228,12 +403,15 @@ public final class SnippetManagerViewModel {
             store.refresh()
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
 
     public func setGroupEnabled(_ enabled: Bool, groupID: String) throws {
+        guard !Self.isBuiltInUncategorized(groupID) else {
+            throw SnippetManagerError.builtInGroupReadOnly
+        }
         do {
             try store.updateSnippetGroup(
                 groupId: groupID,
@@ -242,12 +420,15 @@ public final class SnippetManagerViewModel {
             store.refresh()
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
 
     public func deleteGroup(groupID: String) throws {
+        guard !Self.isBuiltInUncategorized(groupID) else {
+            throw SnippetManagerError.builtInGroupReadOnly
+        }
         do {
             try store.deleteSnippetGroup(groupId: groupID)
             store.refresh()
@@ -256,7 +437,7 @@ public final class SnippetManagerViewModel {
             }
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
@@ -280,6 +461,27 @@ public final class SnippetManagerViewModel {
 
     // MARK: - Snippets
 
+    /// Zero-modal quick creation: creates a snippet with the default title in the explicit,
+    /// currently selected, or first available group; if no group exists yet, creates "默认片段" first.
+    @discardableResult
+    public func createQuickSnippet(inGroup explicitGroupID: String? = nil) throws -> Snippet {
+        saveAllDraftsIfNeeded()
+        let targetGroupID: String
+        if let explicitGroupID {
+            targetGroupID = explicitGroupID
+        } else if let selectedGroupID, groups.contains(where: { $0.id == selectedGroupID }) {
+            targetGroupID = selectedGroupID
+        } else if let firstGroupID = groups.first?.id {
+            targetGroupID = firstGroupID
+        } else {
+            let defaultGroup = try createGroup(named: Self.defaultGroupName)
+            targetGroupID = defaultGroup.id
+        }
+        let created = try createSnippet(inGroup: targetGroupID, title: Self.defaultSnippetTitle)
+        titleFocusRequestID += 1
+        return created
+    }
+
     @discardableResult
     public func createSnippet(inGroup groupID: String, title: String) throws -> Snippet {
         let title = trimmed(title)
@@ -292,25 +494,42 @@ public final class SnippetManagerViewModel {
             )
             store.refresh()
             selectedGroupID = groupID
+            selection = .snippet(snippet.summary.relativePath)
+            loadGroupNameDraft(from: nil)
             loadDraft(from: snippet.summary.relativePath)
             lastError = nil
             return snippet
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
 
     public func deleteSnippet(relativePath: String) throws {
+        let owningGroupID = snippet(at: relativePath)?.summary.groupId ?? selectedGroupID
         do {
             try store.deleteSnippet(relativePath: relativePath)
             store.refresh()
             if selectedSnippetPath == relativePath {
-                loadDraft(from: snippetsInSelectedGroup.first?.summary.relativePath)
+                if let nextSnippet = snippetsInSelectedGroup.first {
+                    selection = .snippet(nextSnippet.summary.relativePath)
+                    loadGroupNameDraft(from: nil)
+                    loadDraft(from: nextSnippet.summary.relativePath)
+                } else if let owningGroupID, let group = groups.first(where: { $0.id == owningGroupID }) {
+                    selection = .group(owningGroupID)
+                    selectedGroupID = owningGroupID
+                    loadDraft(from: nil)
+                    loadGroupNameDraft(from: group)
+                } else {
+                    selection = nil
+                    selectedGroupID = nil
+                    loadDraft(from: nil)
+                    loadGroupNameDraft(from: nil)
+                }
             }
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
@@ -324,7 +543,7 @@ public final class SnippetManagerViewModel {
             store.refresh()
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
             throw error
         }
     }
@@ -349,7 +568,56 @@ public final class SnippetManagerViewModel {
         store.refresh()
     }
 
+    // MARK: - Selection toolbar actions
+
+    public func toggleSelectedEnabled() throws {
+        switch selection {
+        case .group(let groupID):
+            guard let group = groups.first(where: { $0.id == groupID }) else { return }
+            try setGroupEnabled(!group.enabled, groupID: groupID)
+        case .snippet(let path):
+            guard let snippet = snippet(at: path) else { return }
+            try setSnippetEnabled(!snippet.summary.enabled, relativePath: path)
+        case nil:
+            break
+        }
+    }
+
+    public func deleteSelected() throws {
+        switch selection {
+        case .group(let groupID):
+            try deleteGroup(groupID: groupID)
+        case .snippet(let path):
+            try deleteSnippet(relativePath: path)
+        case nil:
+            break
+        }
+    }
+
     // MARK: - Finder & external editor
+
+    public func revealSelectedInFinder() {
+        switch selection {
+        case .snippet(let path):
+            revealInFinder(relativePath: path)
+        case .group(let groupID):
+            if !Self.isBuiltInUncategorized(groupID),
+               let dirURL = store.snippetFileURL(relativePath: groupID) {
+                NSWorkspace.shared.activateFileViewerSelecting([dirURL])
+            } else if !snippetsInSelectedGroup.isEmpty {
+                revealInFinder(relativePath: nil)
+            } else if let rootURL = store.syncFolderURL {
+                NSWorkspace.shared.activateFileViewerSelecting([rootURL])
+            }
+        case nil:
+            break
+        }
+    }
+
+    public func openSelectedInExternalEditor() {
+        guard case .snippet(let path) = selection else { return }
+        openInExternalEditor(relativePath: path)
+    }
 
     /// Reveals the given snippet, or every snippet of the selected group, in Finder.
     public func revealInFinder(relativePath: String?) {
@@ -379,12 +647,14 @@ public enum SnippetManagerError: LocalizedError, Equatable {
     case blankTitle
     case blankName
     case fileUnavailable
+    case builtInGroupReadOnly
 
     public var errorDescription: String? {
         switch self {
-        case .blankTitle: "A Snippet needs a title."
-        case .blankName: "A Snippet Group needs a name."
-        case .fileUnavailable: "That Snippet file is no longer available in the Sync Folder."
+        case .blankTitle: "片段标题不能为空。"
+        case .blankName: "分组名称不能为空。"
+        case .fileUnavailable: "同步文件夹中找不到该片段文件。"
+        case .builtInGroupReadOnly: "内置「未分组」为只读，无法修改或删除。"
         }
     }
 }

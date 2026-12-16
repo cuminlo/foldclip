@@ -301,22 +301,185 @@ struct SnippetManagerViewModelTests {
         #expect(model.selectedGroupID != work.id)
     }
 
-    @Test("A pending snippet created elsewhere is selected automatically when its group reloads")
-    func externalNewSnippetRefreshesEmptySelection() async throws {
+    @Test("A group selection stays on group detail when a new snippet arrives via sync")
+    func externalNewSnippetKeepsGroupDetailAndRefreshesCount() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
         let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
         let group = try model.createGroup(named: "Work")
         model.selectGroup(group.id)
+        #expect(model.selection == .group(group.id))
         #expect(model.selectedSnippet == nil)
 
-        // Simulate the Sync Folder gaining a snippet while the group is selected.
+        // Simulate the Sync Folder gaining a snippet while the group detail is open.
         _ = try store.createSnippet(CreateSnippetRequest(groupId: group.id, title: "From sync", body: "external body", order: nil, enabled: true))
         store.refresh()
         await settle()
-        #expect(model.selectedSnippet?.summary.title == "From sync")
-        #expect(model.draftTitle == "From sync")
-        #expect(model.draftBody == "external body")
+        #expect(model.selection == .group(group.id))
+        #expect(model.selectedSnippet == nil)
+        #expect(model.snippetsInSelectedGroup.map(\.summary.title) == ["From sync"])
+        #expect(model.selectedGroup?.snippetCount == 1)
+    }
+
+    @Test("Selecting a group opens group detail and supports inline rename with blank-name guard")
+    func groupDetailInlineRename() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+
+        let work = try model.createGroup(named: "Work")
+        let other = try model.createGroup(named: "Other")
+        _ = try model.createSnippet(inGroup: work.id, title: "Greeting")
+
+        model.selectGroup(work.id)
+        #expect(model.selection == .group(work.id))
+        #expect(model.selectedGroupID == work.id)
+        #expect(model.selectedSnippetPath == nil)
+        #expect(model.draftGroupName == "Work")
+        #expect(!model.isGroupNameDirty)
+        #expect(!model.canSaveGroupName)
+
+        // Blank name is rejected and does not overwrite disk metadata.
+        model.setGroupName("   ")
+        #expect(model.isGroupNameDirty)
+        #expect(!model.canSaveGroupName)
+        #expect(throws: SnippetManagerError.blankName) {
+            try model.saveGroupName()
+        }
+        #expect(model.groups.first(where: { $0.id == work.id })?.name == "Work")
+
+        // Valid name saves and preserves dirName.
+        model.setGroupName("  Work Renamed  ")
+        #expect(model.canSaveGroupName)
+        try model.saveGroupName()
+        let updated = try #require(model.groups.first(where: { $0.id == work.id }))
+        #expect(updated.name == "Work Renamed")
+        #expect(updated.dirName == work.dirName)
+        #expect(model.draftGroupName == "Work Renamed")
+        #expect(!model.isGroupNameDirty)
+        #expect(model.lastSavedGroupID == work.id)
+
+        // Pending inline group rename autosaves when switching selection.
+        model.setGroupName("Work Autosaved")
+        model.selectGroup(other.id)
+        #expect(model.lastError == nil)
+        #expect(model.groups.first(where: { $0.id == work.id })?.name == "Work Autosaved")
+        #expect(model.selection == .group(other.id))
+        #expect(model.draftGroupName == "Other")
+    }
+
+    @Test("Quick snippet creation creates 默认片段 when no groups exist and reuses selected group otherwise")
+    func quickSnippetCreation() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+
+        #expect(model.groups.isEmpty)
+        #expect(model.titleFocusRequestID == 0)
+
+        let first = try model.createQuickSnippet()
+        #expect(model.groups.count == 1)
+        let defaultGroup = try #require(model.groups.first)
+        #expect(defaultGroup.name == "默认片段")
+        #expect(first.summary.title == "未命名片段")
+        #expect(first.summary.groupId == defaultGroup.id)
+        #expect(model.selection == .snippet(first.summary.relativePath))
+        #expect(model.draftTitle == "未命名片段")
+        #expect(model.titleFocusRequestID == 1)
+
+        // When another group is selected, createQuickSnippet adds directly to it without creating another default group.
+        let work = try model.createGroup(named: "Work")
+        model.selectGroup(work.id)
+        let second = try model.createQuickSnippet()
+        #expect(model.groups.count == 2)
+        #expect(second.summary.groupId == work.id)
+        #expect(second.summary.title == "未命名片段")
+        #expect(model.selection == .snippet(second.summary.relativePath))
+        #expect(model.titleFocusRequestID == 2)
+    }
+
+    @Test("Built-in __uncategorized__ displays as 未分组 and enforces read-only protection")
+    func builtInUncategorizedProtection() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+
+        // Create a snippet directly in the built-in uncategorized group.
+        _ = try model.createSnippet(inGroup: SnippetManagerViewModel.uncategorizedGroupID, title: "Loose")
+        let builtIn = try #require(model.groups.first { $0.id == SnippetManagerViewModel.uncategorizedGroupID })
+
+        #expect(SnippetManagerViewModel.isBuiltInUncategorized(builtIn.id))
+        #expect(SnippetManagerViewModel.displayName(for: builtIn) == "未分组")
+        #expect(model.relativeDirectoryPath(for: builtIn) == "snippets")
+
+        let work = try model.createGroup(named: "Work")
+        #expect(model.relativeDirectoryPath(for: work) == work.id)
+
+        model.selectGroup(builtIn.id)
+        #expect(model.draftGroupName == "未分组")
+        #expect(!model.isGroupNameDirty)
+        #expect(!model.canToggleSelectedEnabled)
+        #expect(!model.canDeleteSelected)
+
+        #expect(throws: SnippetManagerError.builtInGroupReadOnly) {
+            try model.renameGroup(groupID: builtIn.id, to: "Other")
+        }
+        #expect(throws: SnippetManagerError.builtInGroupReadOnly) {
+            try model.setGroupEnabled(false, groupID: builtIn.id)
+        }
+        #expect(throws: SnippetManagerError.builtInGroupReadOnly) {
+            try model.deleteGroup(groupID: builtIn.id)
+        }
+    }
+
+    @Test("Toolbar state and actions operate uniformly across group and snippet selections")
+    func toolbarSelectionActions() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+
+        // Nothing selected
+        #expect(!model.canToggleSelectedEnabled)
+        #expect(!model.canDeleteSelected)
+        #expect(!model.canRevealInFinder)
+        #expect(!model.canOpenInExternalEditor)
+
+        let work = try model.createGroup(named: "Work")
+        let snippet = try model.createSnippet(inGroup: work.id, title: "Greeting")
+
+        // Snippet selected
+        #expect(model.selection == .snippet(snippet.summary.relativePath))
+        #expect(model.canToggleSelectedEnabled)
+        #expect(model.isSelectedEnabled)
+        #expect(model.canDeleteSelected)
+        #expect(model.canRevealInFinder)
+        #expect(model.canOpenInExternalEditor)
+
+        try model.toggleSelectedEnabled()
+        #expect(!model.isSelectedEnabled)
+        #expect(model.selectedSnippet?.summary.enabled == false)
+
+        // Deleting the only snippet falls back to its owning group's detail view.
+        try model.deleteSelected()
+        #expect(model.selection == .group(work.id))
+        #expect(model.selectedSnippet == nil)
+        #expect(model.canToggleSelectedEnabled)
+        #expect(model.isSelectedEnabled)
+        #expect(model.canDeleteSelected)
+        #expect(model.canRevealInFinder)
+        #expect(!model.canOpenInExternalEditor)
+
+        try model.toggleSelectedEnabled()
+        #expect(!model.isSelectedEnabled)
+        #expect(model.selectedGroup?.enabled == false)
+
+        try model.deleteSelected()
+        #expect(!model.groups.contains(where: { $0.id == work.id }))
+        #expect(model.selection == nil)
     }
 }
