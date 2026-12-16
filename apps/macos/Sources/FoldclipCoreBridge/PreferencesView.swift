@@ -95,14 +95,10 @@ private struct GeneralTab: View {
             Section("同步文件夹") {
                 VStack(alignment: .leading, spacing: FoldclipTheme.Spacing.sm) {
                     HStack(spacing: FoldclipTheme.Spacing.sm) {
-                        Text(model.syncFolderPath ?? "不可用")
-                            .font(.system(.callout, design: .monospaced))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
+                        MonospacedPathText(model.syncFolderPath ?? "不可用")
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("在 Finder 中显示") { model.revealSyncFolderInFinder() }
-                            .disabled(model.store.syncFolderURL == nil)
+                            .disabled(model.syncFolderPath == nil)
                     }
                     HStack(spacing: FoldclipTheme.Spacing.sm) {
                         Button("选择目录…") { chooseSyncFolder() }
@@ -217,17 +213,18 @@ private struct HistoryDisplayTab: View {
                     Toggle("搜索框为空时允许直接按数字键选择", isOn: model.preferences.preferenceBinding(\.plainNumberKeySelectionEnabled))
                     Toggle("显示底部快捷键提示栏", isOn: model.preferences.preferenceBinding(\.showShortcutHints))
                 }
+                ErrorFooter(model: model)
             }
             .formStyle(.grouped)
 
             Divider()
 
             HStack(spacing: FoldclipTheme.Spacing.sm) {
-                ErrorFooter(model: model)
-                if model.lastError == nil, model.statusMessage == nil, model.isConfigDirty {
+                if model.isConfigDirty {
                     Text("有未保存的共享配置更改")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Button("还原") { model.revertSharedConfig() }
@@ -414,46 +411,20 @@ private struct SyncStorageTab: View {
         Form {
             Section("同步文件夹") {
                 LabeledContent("位置") {
-                    Text(model.syncFolderPath ?? "不可用")
-                        .font(.system(.callout, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                    MonospacedPathText(model.syncFolderPath ?? "不可用")
                 }
-                LabeledContent("磁盘占用") {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(model.stats?.totalBytes ?? 0), countStyle: .file))
-                        .monospacedDigit()
-                }
-                LabeledContent("历史条目") {
-                    Text("\(model.stats?.historyCount ?? 0)")
-                        .monospacedDigit()
-                }
-                LabeledContent("置顶条目") {
-                    Text("\(model.stats?.pinnedCount ?? 0)")
-                        .monospacedDigit()
-                }
-                LabeledContent("片段分组") {
-                    Text("\(model.stats?.snippetGroupCount ?? 0)")
-                        .monospacedDigit()
-                }
-                LabeledContent("片段") {
-                    Text("\(model.stats?.snippetCount ?? 0)")
-                        .monospacedDigit()
-                }
+                statRow("磁盘占用", value: ByteCountFormatter.string(fromByteCount: Int64(model.stats?.totalBytes ?? 0), countStyle: .file))
+                statRow("历史条目", value: "\(model.stats?.historyCount ?? 0)")
+                statRow("置顶条目", value: "\(model.stats?.pinnedCount ?? 0)")
+                statRow("片段分组", value: "\(model.stats?.snippetGroupCount ?? 0)")
+                statRow("片段", value: "\(model.stats?.snippetCount ?? 0)")
                 Button("立即对账") { perform(model) { try model.reconcileNow() } }
             }
             Section("本机缓存") {
                 LabeledContent("位置") {
-                    Text(model.cacheDirectoryPath)
-                        .font(.system(.callout, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                    MonospacedPathText(model.cacheDirectoryPath)
                 }
-                LabeledContent("占用空间") {
-                    Text(ByteCountFormatter.string(fromByteCount: model.localCacheBytes, countStyle: .file))
-                        .monospacedDigit()
-                }
+                statRow("占用空间", value: ByteCountFormatter.string(fromByteCount: model.localCacheBytes, countStyle: .file))
                 Button("重建本机缓存") { perform(model) { try model.rebuildLocalCache() } }
                     .help("根据同步文件夹重新建立搜索索引，缩略图会在后台重新生成。")
             }
@@ -472,6 +443,29 @@ private struct SyncStorageTab: View {
         .onAppear {
             model.refreshStorage()
         }
+    }
+
+    private func statRow(_ title: String, value: String) -> some View {
+        LabeledContent(title) {
+            Text(value)
+                .monospacedDigit()
+        }
+    }
+}
+
+private struct MonospacedPathText: View {
+    private let path: String
+
+    init(_ path: String) {
+        self.path = path
+    }
+
+    var body: some View {
+        Text(path)
+            .font(.system(.callout, design: .monospaced))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
     }
 }
 

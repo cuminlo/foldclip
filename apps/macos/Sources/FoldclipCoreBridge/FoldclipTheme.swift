@@ -71,12 +71,36 @@ public extension View {
 
 /// Compact native keycap badge used for shortcut display and inline key hints.
 public struct KeycapBadge: View {
+    public enum Size: Sendable {
+        case compact
+        case regular
+
+        var fontSize: CGFloat {
+            switch self {
+            case .compact: 11
+            case .regular: 12
+            }
+        }
+
+        var horizontalPadding: CGFloat {
+            switch self {
+            case .compact: 6
+            case .regular: 10
+            }
+        }
+
+        var verticalPadding: CGFloat {
+            switch self {
+            case .compact: 2
+            case .regular: 4
+            }
+        }
+    }
+
     private let text: String
     private let isHighlighted: Bool
     private let minWidth: CGFloat?
-    private let fontSize: CGFloat
-    private let horizontalPadding: CGFloat
-    private let verticalPadding: CGFloat
+    private let size: Size
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
@@ -85,26 +109,22 @@ public struct KeycapBadge: View {
         _ text: String,
         isHighlighted: Bool = false,
         minWidth: CGFloat? = nil,
-        fontSize: CGFloat = 11,
-        horizontalPadding: CGFloat = 6,
-        verticalPadding: CGFloat = 2
+        size: Size = .compact
     ) {
         self.text = text
         self.isHighlighted = isHighlighted
         self.minWidth = minWidth
-        self.fontSize = fontSize
-        self.horizontalPadding = horizontalPadding
-        self.verticalPadding = verticalPadding
+        self.size = size
     }
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: FoldclipTheme.Radius.keycap, style: .continuous)
         Text(text)
-            .font(.system(size: fontSize, weight: .medium))
+            .font(.system(size: size.fontSize, weight: .medium))
             .monospacedDigit()
             .foregroundStyle(isHighlighted ? Color.accentColor : .secondary)
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, verticalPadding)
+            .padding(.horizontal, size.horizontalPadding)
+            .padding(.vertical, size.verticalPadding)
             .frame(minWidth: minWidth)
             .background(
                 shape.fill(isHighlighted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.06))

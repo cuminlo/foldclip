@@ -524,4 +524,35 @@ struct PreferencesViewModelTests {
         #expect(queriedIdentifiers.count == countBeforeInactiveAdd)
         #expect(model.resolvedBlockedApplications.isEmpty)
     }
+
+    @Test("Workspace app resolver rasterizes a 18x18pt bitmap and windowWillClose releases Privacy cache")
+    func workspaceResolverAndWindowCloseCleanup() throws {
+        let missing = PreferencesViewModel.resolveWorkspaceApplication(bundleIdentifier: "com.foldclip.nonexistent.\(UUID().uuidString)")
+        #expect(missing.displayName == nil)
+        #expect(missing.icon == nil)
+
+        // Finder exists on every macOS host and produces a rasterized 18×18pt NSBitmapImageRep.
+        let finder = PreferencesViewModel.resolveWorkspaceApplication(bundleIdentifier: "com.apple.finder")
+        let icon = try #require(finder.icon)
+        #expect(icon.size == NSSize(width: 18, height: 18))
+        #expect(icon.representations.count == 1)
+        #expect(icon.representations.first is NSBitmapImageRep)
+
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let controller = PreferencesWindowController(
+            store: store,
+            preferences: fixture.preferences,
+            notifyShortcutsChanged: {}
+        )
+        #expect(controller.window?.title == "Foldclip 设置")
+        controller.model.resolveBlockedApplications()
+        #expect(!controller.model.resolvedBlockedApplications.isEmpty)
+
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: controller.window))
+        #expect(controller.model.resolvedBlockedApplications.isEmpty)
+        #expect(controller.model.recordingAction == nil)
+    }
 }

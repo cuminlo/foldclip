@@ -15,6 +15,11 @@ struct StatusBarControllerTests {
         UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
     }
 
+    private func trigger(_ item: NSMenuItem?) {
+        guard let item, let action = item.action else { return }
+        _ = item.target?.perform(action, with: item)
+    }
+
     @Test("Menu uses unified '设置…' wording, restrained SF Symbols template icons, and clear separators")
     func menuItemsAndIcons() {
         let (preferences, suiteName) = makePreferences()
@@ -67,9 +72,7 @@ struct StatusBarControllerTests {
         let settingsItem = menu.items.first { $0.title == "设置…" }
         #expect(settingsItem?.keyEquivalent == ",")
         #expect(settingsItem?.keyEquivalentModifierMask == .command)
-        if let settingsItem, let action = settingsItem.action {
-            _ = settingsItem.target?.perform(action, with: settingsItem)
-        }
+        trigger(settingsItem)
         #expect(triggeredSettings == 1)
     }
 
@@ -140,12 +143,8 @@ struct StatusBarControllerTests {
         #expect(conflictItem.image?.isTemplate == true)
         #expect(dismissItem.image?.isTemplate == true)
 
-        if let action = conflictItem.action {
-            _ = conflictItem.target?.perform(action, with: conflictItem)
-        }
-        if let action = dismissItem.action {
-            _ = dismissItem.target?.perform(action, with: dismissItem)
-        }
+        trigger(conflictItem)
+        trigger(dismissItem)
         #expect(openedManager == 1)
         #expect(dismissed == 1)
     }

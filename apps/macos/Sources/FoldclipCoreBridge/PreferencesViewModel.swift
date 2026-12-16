@@ -395,23 +395,68 @@ public final class PreferencesViewModel {
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
             return ResolvedApplicationInfo(bundleIdentifier: bundleIdentifier, displayName: nil, icon: nil)
         }
+        let localizedName = (try? appURL.resourceValues(forKeys: [.localizedNameKey]))?.localizedName?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedLocalizedName: String? = localizedName.flatMap { name in
+            let stripped = name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+            return stripped.isEmpty ? nil : stripped
+        }
+
         let bundle = Bundle(url: appURL)
-        let bundleName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+        let bundleName = (bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
+            ?? (bundle?.localizedInfoDictionary?["CFBundleName"] as? String)
+            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
             ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-        let displayName = bundleName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName: String? = if let displayName, !displayName.isEmpty {
-            displayName
+        let trimmedBundleName = bundleName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName: String? = if let cleanedLocalizedName {
+            cleanedLocalizedName
+        } else if let trimmedBundleName, !trimmedBundleName.isEmpty {
+            trimmedBundleName
         } else {
             appURL.deletingPathExtension().lastPathComponent
         }
 
         let iconSize = NSSize(width: 18, height: 18)
         let rawIcon = NSWorkspace.shared.icon(forFile: appURL.path)
-        let smallIcon = NSImage(size: iconSize, flipped: false) { rect in
-            rawIcon.draw(in: rect)
-            return true
-        }
+        let smallIcon = rasterizedSmallIcon(from: rawIcon, pointSize: iconSize)
         return ResolvedApplicationInfo(bundleIdentifier: bundleIdentifier, displayName: resolvedName, icon: smallIcon)
+    }
+
+    private static func rasterizedSmallIcon(from source: NSImage, pointSize: NSSize) -> NSImage {
+        let pixelWidth = Int(pointSize.width * 2)
+        let pixelHeight = Int(pointSize.height * 2)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return NSImage(size: pointSize)
+        }
+        rep.size = pointSize
+
+        NSGraphicsContext.saveGraphicsState()
+        if let context = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = context
+            context.imageInterpolation = .high
+            source.draw(
+                in: NSRect(origin: .zero, size: pointSize),
+                from: .zero,
+                operation: .copy,
+                fraction: 1.0
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let result = NSImage(size: pointSize)
+        result.addRepresentation(rep)
+        return result
     }
 
     /// Blocks the applications at `urls` (as picked from an `NSOpenPanel`); returns the

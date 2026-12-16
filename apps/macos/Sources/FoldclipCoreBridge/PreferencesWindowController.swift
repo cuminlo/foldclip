@@ -4,7 +4,7 @@ import SwiftUI
 /// Owns the single Settings window (five sidebar categories, `PreferencesView`). Re-shown on every
 /// "设置…" activation instead of being recreated, so unsaved forms survive.
 @MainActor
-public final class PreferencesWindowController: NSWindowController {
+public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     public let model: PreferencesViewModel
     private let draft = PreferencesViewDraft()
 
@@ -27,6 +27,7 @@ public final class PreferencesWindowController: NSWindowController {
         window.setContentSize(NSSize(width: 720, height: 540))
         window.center()
         super.init(window: window)
+        window.delegate = self
     }
 
     @available(*, unavailable)
@@ -39,7 +40,16 @@ public final class PreferencesWindowController: NSWindowController {
         if !window.isVisible {
             window.center()
         }
+        if draft.selectedTab == .privacy {
+            model.resolveBlockedApplications()
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        model.recordingAction = nil
+        model.clearShortcutConflict()
+        model.clearResolvedBlockedApplications()
     }
 }
