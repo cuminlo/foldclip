@@ -30,6 +30,34 @@ private final class VirtualClock {
     }
 }
 
+private final class StubScreensProvider: PanelScreenProviding {
+    var panelScreens: [PanelScreen]
+
+    init(_ screens: [PanelScreen]) {
+        self.panelScreens = screens
+    }
+}
+
+private final class StubMouseLocationProvider: MouseLocationProviding {
+    var mouseLocation: CGPoint
+
+    init(_ point: CGPoint) {
+        self.mouseLocation = point
+    }
+}
+
+private final class StubTextCursorLocator: TextCursorLocating {
+    var rect: CGRect?
+
+    init(_ rect: CGRect? = nil) {
+        self.rect = rect
+    }
+
+    func textCursorRect() -> CGRect? {
+        rect
+    }
+}
+
 @MainActor
 @Suite("FloatingPanelController")
 struct FloatingPanelControllerTests {
@@ -37,13 +65,18 @@ struct FloatingPanelControllerTests {
     private struct Harness {
         let root: URL
         let store: FoldclipStore
+        let preferences: LocalPreferencesStore
         let suiteName: String
         let autoPaste: RecordingAutoPaste
+        let screens: StubScreensProvider
+        let mouse: StubMouseLocationProvider
+        let cursor: StubTextCursorLocator
         let state: PanelNavigationState
         let controller: FloatingPanelController
         let clock: VirtualClock
 
         func cleanUp() {
+            controller.hide(restoreFocus: false)
             store.shutdown()
             UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: root)
@@ -56,7 +89,15 @@ struct FloatingPanelControllerTests {
         snippetGroupNames: [String] = [],
         visibleHistory: UInt32 = 10,
         foldGroupSize: UInt32 = 10,
-        startTime: TimeInterval = 100.0
+        startTime: TimeInterval = 100.0,
+        screens: [PanelScreen] = [
+            PanelScreen(
+                frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875)
+            ),
+        ],
+        mouseLocation: CGPoint = CGPoint(x: 720, y: 500),
+        textCursorRect: CGRect? = nil
     ) throws -> (harness: Harness, groups: [SnippetGroup]) {
         let root = try TestFixtures.makeTemporaryDirectory()
         let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
@@ -98,6 +139,9 @@ struct FloatingPanelControllerTests {
             foldGroupClips: { try store.foldGroupClips(groupIndex: $0) }
         ))
         let clock = VirtualClock(now: startTime, doubleClickInterval: 0.35)
+        let screensProvider = StubScreensProvider(screens)
+        let mouseProvider = StubMouseLocationProvider(mouseLocation)
+        let cursorLocator = StubTextCursorLocator(textCursorRect)
         var dependencies = FloatingPanelController.Dependencies(
             store: store,
             preferences: preferences,
@@ -105,6 +149,9 @@ struct FloatingPanelControllerTests {
             frontmostApplication: StubApplicationProvider(),
             focusRestorer: FakeFocusRestorer()
         )
+        dependencies.screens = screensProvider
+        dependencies.mouseLocation = mouseProvider
+        dependencies.textCursor = cursorLocator
         dependencies.now = { clock.now }
         dependencies.doubleClickInterval = { clock.doubleClickInterval }
 
@@ -116,8 +163,12 @@ struct FloatingPanelControllerTests {
             Harness(
                 root: root,
                 store: store,
+                preferences: preferences,
                 suiteName: suite.suiteName,
                 autoPaste: autoPaste,
+                screens: screensProvider,
+                mouse: mouseProvider,
+                cursor: cursorLocator,
                 state: state,
                 controller: controller,
                 clock: clock
@@ -390,5 +441,160 @@ struct FloatingPanelControllerTests {
         #expect(FloatingPanelView.coreHints.count == 4)
         #expect(FloatingPanelView.coreHints.map(\.key) == ["↵", "⌘P", "Space", "Tab"])
         #expect(FloatingPanelView.coreHints.map(\.label) == ["粘贴", "置顶", "预览", "切换"])
+    }
+
+    @Test("FloatingPanel drag guard blocks search inputs, scrollers and controls while allowing background areas and threshold checks")
+    func dragHitTestGuardAndThreshold() {
+        #expect(!FloatingPanel.viewBlocksWindowDrag(nil))
+        #expect(!FloatingPanel.viewBlocksWindowDrag(NSView(frame: .zero)))
+        #expect(!FloatingPanel.viewBlocksWindowDrag(NSTextField(labelWithString: "静态标签")))
+
+        let editableField = NSTextField(string: "search")
+        #expect(FloatingPanel.viewBlocksWindowDrag(editableField))
+
+        let selectableField = NSTextField(labelWithString: "selectable")
+        selectableField.isSelectable = true
+        #expect(FloatingPanel.viewBlocksWindowDrag(selectableField))
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+        let textChild = NSView(frame: .zero)
+        textView.addSubview(textChild)
+        #expect(FloatingPanel.viewBlocksWindowDrag(textView))
+        #expect(FloatingPanel.viewBlocksWindowDrag(textChild))
+
+        let scroller = NSScroller(frame: NSRect(x: 0, y: 0, width: 12, height: 100))
+        #expect(FloatingPanel.viewBlocksWindowDrag(scroller))
+
+        let button = NSButton(title: "Clear", target: nil, action: nil)
+        let buttonChild = NSView(frame: .zero)
+        button.addSubview(buttonChild)
+        #expect(FloatingPanel.viewBlocksWindowDrag(button))
+        #expect(FloatingPanel.viewBlocksWindowDrag(buttonChild))
+
+        #expect(!FloatingPanel.shouldStartWindowDrag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 11, y: 11)))
+        #expect(FloatingPanel.shouldStartWindowDrag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 13, y: 10)))
+        #expect(FloatingPanel.shouldStartWindowDrag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 12.2, y: 12.2)))
+    }
+
+    @Test("Transient modes ignore previously dragged coordinates on next open while rememberLastPosition restores and clamps them")
+    func dragPersistenceAndPositioningModes() throws {
+        let mainScreen = PanelScreen(
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 24, width: 1440, height: 876)
+        )
+        let externalScreen = PanelScreen(
+            frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 1440, y: 0, width: 1920, height: 1055)
+        )
+        let (harness, _) = try makeHarness(
+            screens: [mainScreen, externalScreen],
+            mouseLocation: CGPoint(x: 720, y: 700),
+            textCursorRect: CGRect(x: 600, y: 650, width: 4, height: 16)
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+
+        // Transient modes (.followCursor / .screenCenter / .belowMenuBar) persist the latest drag origin
+        // for future opt-in, yet always re-open according to their own rule.
+        for mode in [PanelPositionMode.followCursor, .screenCenter, .belowMenuBar] {
+            harness.preferences.setPanelPositionMode(mode)
+            controller.show()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+            controller.recordUserDraggedOrigin(CGPoint(x: 90, y: 110))
+            #expect(harness.preferences.preferences.lastPanelOrigin == PanelOrigin(x: 90, y: 110))
+            controller.hide(restoreFocus: false)
+
+            controller.show()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+            let expected = PanelPositioner.panelFrame(
+                size: FloatingPanelController.panelSize,
+                mode: mode,
+                textCursor: mode == .followCursor ? harness.cursor.rect : nil,
+                mouseLocation: harness.mouse.mouseLocation,
+                screens: harness.screens.panelScreens
+            )
+            #expect(try #require(controller.panelFrame).origin == expected.origin)
+            controller.hide(restoreFocus: false)
+        }
+
+        // Remember mode without any saved coordinate falls back to screen center.
+        harness.preferences.setPanelPositionMode(.rememberLastPosition)
+        harness.preferences.setLastPanelOrigin(nil)
+        controller.show()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        let centerExpected = PanelPositioner.panelFrame(
+            size: FloatingPanelController.panelSize,
+            mode: .screenCenter,
+            textCursor: nil,
+            mouseLocation: harness.mouse.mouseLocation,
+            screens: harness.screens.panelScreens
+        )
+        #expect(try #require(controller.panelFrame).origin == centerExpected.origin)
+
+        // Dragging and re-opening in rememberLastPosition restores the saved coordinate.
+        let externalOrigin = CGPoint(x: 2300, y: 220)
+        controller.recordUserDraggedOrigin(externalOrigin)
+        controller.hide(restoreFocus: false)
+
+        controller.show()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        #expect(try #require(controller.panelFrame).origin == externalOrigin)
+        controller.hide(restoreFocus: false)
+
+        // When the external display disconnects, re-opening clamps back into the main display visibleFrame.
+        harness.screens.panelScreens = [mainScreen]
+        controller.show()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        let clampedFrame = try #require(controller.panelFrame)
+        #expect(mainScreen.visibleFrame.contains(clampedFrame))
+        #expect(clampedFrame.origin == CGPoint(x: 1440 - FloatingPanelController.panelSize.width, y: 220))
+    }
+
+    @Test("Side preview follows panel moves in real time, flips left near right edge, and clamps to visible frame")
+    func sidePreviewFollowsPanelMove() throws {
+        let mainScreen = PanelScreen(
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 24, width: 1440, height: 876)
+        )
+        let (harness, _) = try makeHarness(
+            texts: ["preview target"],
+            screens: [mainScreen]
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        harness.preferences.setPanelPositionMode(.rememberLastPosition)
+        harness.preferences.setLastPanelOrigin(PanelOrigin(x: 180, y: 240))
+        controller.show()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+
+        // Open Space preview while positioned on the left half -> preview appears on the right.
+        controller.perform(harness.state.handle(.space))
+        #expect(controller.isPreviewShown)
+        let initialPreview = try #require(controller.previewFrame)
+        #expect(initialPreview.minX == 180 + FloatingPanelController.panelSize.width + PanelPositioner.defaultGap)
+        #expect(initialPreview.minY == 240)
+
+        // Move panel near the right edge -> didMoveNotification triggers live follow and flips preview to the left.
+        let rightEdgeFrame = CGRect(
+            origin: CGPoint(x: 1000, y: 380),
+            size: FloatingPanelController.panelSize
+        )
+        controller.movePanel(to: rightEdgeFrame)
+        let flippedPreview = try #require(controller.previewFrame)
+        #expect(flippedPreview.minX == 1000 - PanelPositioner.defaultGap - PreviewPopoverController.size.width)
+        #expect(flippedPreview.minY == 380)
+        #expect(mainScreen.visibleFrame.contains(flippedPreview))
+
+        // Move panel near top-right corner -> preview stays flipped left and clamps within visibleFrame.maxY.
+        let topCornerFrame = CGRect(
+            origin: CGPoint(x: 1020, y: 450),
+            size: FloatingPanelController.panelSize
+        )
+        controller.movePanel(to: topCornerFrame)
+        let clampedPreview = try #require(controller.previewFrame)
+        #expect(clampedPreview.maxY == mainScreen.visibleFrame.maxY)
+        #expect(mainScreen.visibleFrame.contains(clampedPreview))
     }
 }

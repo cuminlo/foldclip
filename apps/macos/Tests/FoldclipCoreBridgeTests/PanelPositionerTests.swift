@@ -115,4 +115,115 @@ struct PanelPositionerTests {
         #expect(!screen.contains(CGPoint(x: 1439, y: 0)))
         #expect(!screen.contains(CGPoint(x: 3360, y: 0)))
     }
+
+    @Test("rememberLastPosition restores saved coordinates, falls back to center when missing, and clamps across display changes")
+    func rememberLastPosition() {
+        let mainSaved = CGPoint(x: 180, y: 310)
+        let restoredMain = PanelPositioner.panelFrame(
+            size: panel,
+            mode: .rememberLastPosition,
+            textCursor: nil,
+            mouseLocation: CGPoint(x: 2000, y: 500),
+            screens: screens,
+            lastOrigin: mainSaved
+        )
+        #expect(restoredMain == CGRect(origin: mainSaved, size: panel))
+
+        // Saved coordinate on the external display stays there even if the pointer is on the main display.
+        let externalSaved = CGPoint(x: 2300, y: 200)
+        let restoredExternal = PanelPositioner.panelFrame(
+            size: panel,
+            mode: .rememberLastPosition,
+            textCursor: nil,
+            mouseLocation: CGPoint(x: 200, y: 200),
+            screens: screens,
+            lastOrigin: externalSaved
+        )
+        #expect(restoredExternal == CGRect(origin: externalSaved, size: panel))
+
+        // Without saved origin (or with non-finite coordinates), fall back to screen center on the active display.
+        let fallbackNoOrigin = PanelPositioner.panelFrame(
+            size: panel,
+            mode: .rememberLastPosition,
+            textCursor: nil,
+            mouseLocation: CGPoint(x: 2000, y: 500),
+            screens: screens,
+            lastOrigin: nil
+        )
+        #expect(fallbackNoOrigin.origin == CGPoint(x: 2140, y: 142.5))
+
+        let fallbackNaN = PanelPositioner.panelFrame(
+            size: panel,
+            mode: .rememberLastPosition,
+            textCursor: nil,
+            mouseLocation: nil,
+            screens: screens,
+            lastOrigin: CGPoint(x: CGFloat.nan, y: 100)
+        )
+        #expect(fallbackNaN.origin == CGPoint(x: 460, y: 262.5))
+
+        // Overlapping Dock / menu bar on main display is clamped into visibleFrame.
+        let dockOverlap = PanelPositioner.panelFrame(
+            size: panel,
+            mode: .rememberLastPosition,
+            textCursor: nil,
+            mouseLocation: nil,
+            screens: screens,
+            lastOrigin: CGPoint(x: 100, y: 0)
+        )
+        #expect(dockOverlap == CGRect(x: 100, y: 25, width: panel.width, height: panel.height))
+
+        // External display disconnected: only main display remains, so external coordinates clamp into main visibleFrame.
+        let disconnected = PanelPositioner.panelFrame(
+            size: panel,
+            mode: .rememberLastPosition,
+            textCursor: nil,
+            mouseLocation: nil,
+            screens: [screens[0]],
+            lastOrigin: externalSaved
+        )
+        #expect(screens[0].visibleFrame.contains(disconnected))
+        #expect(disconnected == CGRect(x: 1440 - panel.width, y: 200, width: panel.width, height: panel.height))
+
+        // Extreme off-screen negative origin clamps cleanly back inside visibleFrame.
+        let extremeNegative = PanelPositioner.panelFrame(
+            size: panel,
+            mode: .rememberLastPosition,
+            textCursor: nil,
+            mouseLocation: nil,
+            screens: [screens[0]],
+            lastOrigin: CGPoint(x: -5000, y: -3000)
+        )
+        #expect(extremeNegative == CGRect(x: 0, y: 25, width: panel.width, height: panel.height))
+    }
+
+    @Test("previewFrame places on the right when room permits, flips left near right edge, and clamps vertically")
+    func previewFramePlacement() {
+        let previewSize = CGSize(width: 340, height: 480)
+        let anchorSize = CGSize(width: 420, height: 480)
+
+        // Roomy right side on main display.
+        let leftAnchor = CGRect(origin: CGPoint(x: 200, y: 200), size: anchorSize)
+        let rightPlaced = PanelPositioner.previewFrame(size: previewSize, beside: leftAnchor, screens: screens)
+        #expect(rightPlaced == CGRect(x: 620 + gap, y: 200, width: 340, height: 480))
+
+        // Near right edge of main display: flips to left side.
+        let rightEdgeAnchor = CGRect(origin: CGPoint(x: 980, y: 200), size: anchorSize)
+        let flippedLeft = PanelPositioner.previewFrame(size: previewSize, beside: rightEdgeAnchor, screens: screens)
+        #expect(flippedLeft == CGRect(x: 980 - gap - 340, y: 200, width: 340, height: 480))
+
+        // Near top and bottom on external display: flips at external right edge and clamps vertically.
+        let externalNearRightTop = CGRect(origin: CGPoint(x: 2900, y: 450), size: anchorSize)
+        let externalPreview = PanelPositioner.previewFrame(size: previewSize, beside: externalNearRightTop, screens: screens)
+        #expect(externalPreview.maxY == screens[1].visibleFrame.maxY)
+        #expect(externalPreview.minX == 2900 - gap - 340)
+        #expect(screens[1].visibleFrame.contains(externalPreview))
+
+        // Narrow screen where neither side fits fully: chooses the side with more horizontal room and clamps.
+        let narrowScreen = PanelScreen(frame: CGRect(x: 0, y: 0, width: 700, height: 600), visibleFrame: CGRect(x: 0, y: 0, width: 700, height: 600))
+        let narrowAnchor = CGRect(origin: CGPoint(x: 100, y: 50), size: anchorSize)
+        // Left room = 100 - 8 = 92; Right room = 700 - (520 + 8) = 172 -> picks right and clamps to 700 - 340 = 360.
+        let narrowPreview = PanelPositioner.previewFrame(size: previewSize, beside: narrowAnchor, screens: [narrowScreen])
+        #expect(narrowPreview == CGRect(x: 360, y: 50, width: 340, height: 480))
+    }
 }

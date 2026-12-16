@@ -26,8 +26,14 @@ class NonKeyPanel: NSPanel {
 /// Floating list panel: `.nonactivatingPanel`, so it takes keyboard input without activating
 /// Foldclip; the frontmost application keeps its focus for the paste that follows.
 final class FloatingPanel: NSPanel {
+    static let dragThreshold: CGFloat = 3
+
     /// Called when another window or application takes key status.
     var onResignKey: (() -> Void)?
+    /// Called after a user-initiated window drag changes the panel's origin.
+    var onUserDidDrag: ((CGPoint) -> Void)?
+
+    private var pendingDragMouseDown: NSEvent?
 
     init(contentRect: NSRect) {
         super.init(
@@ -43,6 +49,7 @@ final class FloatingPanel: NSPanel {
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
+        isMovable = true
         isMovableByWindowBackground = false
         animationBehavior = .none
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -54,8 +61,68 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func resignKey() {
+        pendingDragMouseDown = nil
         super.resignKey()
         onResignKey?()
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            let hitView = contentView?.hitTest(event.locationInWindow)
+            if !Self.viewBlocksWindowDrag(hitView) {
+                pendingDragMouseDown = event
+                return
+            }
+            pendingDragMouseDown = nil
+            super.sendEvent(event)
+        case .leftMouseDragged:
+            if let mouseDown = pendingDragMouseDown {
+                if Self.shouldStartWindowDrag(from: mouseDown.locationInWindow, to: event.locationInWindow) {
+                    pendingDragMouseDown = nil
+                    let originBeforeDrag = frame.origin
+                    performDrag(with: mouseDown)
+                    if frame.origin != originBeforeDrag {
+                        onUserDidDrag?(frame.origin)
+                    }
+                }
+                return
+            }
+            super.sendEvent(event)
+        case .leftMouseUp:
+            if let mouseDown = pendingDragMouseDown {
+                pendingDragMouseDown = nil
+                super.sendEvent(mouseDown)
+            }
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
+
+    /// Blocks dragging inside editable/selectable text inputs, scrollbars, and AppKit controls so
+    /// search text selection, scrolling, and native controls keep their normal mouse handling.
+    static func viewBlocksWindowDrag(_ view: NSView?) -> Bool {
+        var current = view
+        while let node = current {
+            if node is NSTextView || node is NSScroller {
+                return true
+            }
+            if let textField = node as? NSTextField {
+                return textField.isEditable || textField.isSelectable
+            }
+            if node is NSControl {
+                return true
+            }
+            current = node.superview
+        }
+        return false
+    }
+
+    static func shouldStartWindowDrag(from startPoint: CGPoint, to currentPoint: CGPoint) -> Bool {
+        let dx = currentPoint.x - startPoint.x
+        let dy = currentPoint.y - startPoint.y
+        return dx * dx + dy * dy >= dragThreshold * dragThreshold
     }
 }
 
@@ -213,6 +280,10 @@ public final class PreviewPopoverController {
     private var panel: NonKeyPanel?
     private var shownKey: String?
 
+    var panelFrame: CGRect? {
+        panel?.frame
+    }
+
     /// Shows (or re-targets) the preview next to `anchor`.
     public func show(
         _ selection: PanelSelection,
@@ -237,6 +308,15 @@ public final class PreviewPopoverController {
             }
         }
         isShown = true
+    }
+
+    /// Repositions an already-visible preview beside `anchorFrame`.
+    public func updatePosition(beside anchorFrame: CGRect, screens: [PanelScreen]) {
+        guard isShown, let panel else { return }
+        let target = Self.frame(beside: anchorFrame, screens: screens)
+        if panel.frame != target {
+            panel.setFrame(target, display: true)
+        }
     }
 
     /// Closes the preview and drops the loaded content.
@@ -285,13 +365,7 @@ public final class PreviewPopoverController {
 
     /// Right of the anchor, or left when there is no room; top-aligned, clamped to the display.
     static func frame(beside anchor: CGRect, screens: [PanelScreen]) -> CGRect {
-        let anchorPoint = CGPoint(x: anchor.midX, y: anchor.midY)
-        let screen = screens.first { $0.contains(anchorPoint) } ?? screens.first
-        let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let right = CGRect(x: anchor.maxX + gap, y: anchor.maxY - size.height, width: size.width, height: size.height)
-        let left = CGRect(x: anchor.minX - gap - size.width, y: anchor.maxY - size.height, width: size.width, height: size.height)
-        let proposed = right.maxX <= visible.maxX ? right : left
-        return PanelPositioner.clamp(proposed, to: visible)
+        PanelPositioner.previewFrame(size: size, beside: anchor, screens: screens, gap: gap)
     }
 
     private func ensurePanel() -> NonKeyPanel {
@@ -391,8 +465,9 @@ public final class FloatingPanelController {
     private let toast: ToastController
     private let preview: PreviewPopoverController
     private var panel: FloatingPanel?
-    private var keyMonitor: Any?
-    private var flagsMonitor: Any?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var flagsMonitor: Any?
+    nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     private var isSearchFocused = false
     private var hoveredRowIndex: Int?
     private var hoverExpandTask: Task<Void, Never>?
@@ -414,6 +489,30 @@ public final class FloatingPanelController {
         observePreferences()
     }
 
+    deinit {
+        if let moveObserver {
+            NotificationCenter.default.removeObserver(moveObserver)
+        }
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        if let flagsMonitor {
+            NSEvent.removeMonitor(flagsMonitor)
+        }
+    }
+
+    var panelFrame: CGRect? {
+        panel?.frame
+    }
+
+    var previewFrame: CGRect? {
+        preview.panelFrame
+    }
+
+    var isPreviewShown: Bool {
+        preview.isShown
+    }
+
     // MARK: - Presentation
 
     /// Shows the panel (or switches its mode when already visible) and focuses the search field.
@@ -431,6 +530,9 @@ public final class FloatingPanelController {
         if isShown {
             panel.setFrame(frame, display: true, animate: true)
             panel.makeKey()
+            if preview.isShown {
+                preview.updatePosition(beside: frame, screens: dependencies.screens.panelScreens)
+            }
         } else {
             isShown = true
             panel.setFrame(frame.offsetBy(dx: 0, dy: -Self.appearShift), display: false)
@@ -482,15 +584,17 @@ public final class FloatingPanelController {
 
     private func positionedFrame() -> NSRect {
         let screens = dependencies.screens.panelScreens
-        let cursor = dependencies.preferences.preferences.panelPositionMode == .followCursor
+        let prefs = dependencies.preferences.preferences
+        let cursor = prefs.panelPositionMode == .followCursor
             ? dependencies.textCursor?.textCursorRect()
             : nil
         return PanelPositioner.panelFrame(
             size: Self.panelSize,
-            mode: dependencies.preferences.preferences.panelPositionMode,
+            mode: prefs.panelPositionMode,
             textCursor: cursor,
             mouseLocation: dependencies.mouseLocation.mouseLocation,
-            screens: screens
+            screens: screens,
+            lastOrigin: prefs.lastPanelOrigin?.cgPoint
         )
     }
 
@@ -504,9 +608,34 @@ public final class FloatingPanelController {
             // Focus went elsewhere by itself: do not steal it back.
             self?.hide(restoreFocus: false)
         }
+        panel.onUserDidDrag = { [weak self] origin in
+            self?.recordUserDraggedOrigin(origin)
+        }
+        moveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: panel,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handlePanelDidMove()
+            }
+        }
         self.panel = panel
         installEventMonitors()
         return panel
+    }
+
+    func movePanel(to frame: CGRect) {
+        panel?.setFrame(frame, display: true)
+    }
+
+    func handlePanelDidMove() {
+        guard isShown, preview.isShown, let panel else { return }
+        preview.updatePosition(beside: panel.frame, screens: dependencies.screens.panelScreens)
+    }
+
+    func recordUserDraggedOrigin(_ origin: CGPoint) {
+        dependencies.preferences.setLastPanelOrigin(PanelOrigin(origin))
     }
 
     private func installEventMonitors() {
@@ -610,7 +739,7 @@ public final class FloatingPanelController {
 
     // MARK: - Effects
 
-    private func perform(_ effects: [PanelEffect]) {
+    func perform(_ effects: [PanelEffect]) {
         for effect in effects {
             switch effect {
             case .paste(let selection, let clipboardOnly):

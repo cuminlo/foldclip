@@ -36,15 +36,22 @@ public enum PanelPositioner {
         textCursor: CGRect?,
         mouseLocation: CGPoint?,
         screens: [PanelScreen],
+        lastOrigin: CGPoint? = nil,
         gap: CGFloat = defaultGap
     ) -> CGRect {
         let fallbackScreen = PanelScreen(frame: CGRect(origin: .zero, size: size), visibleFrame: CGRect(origin: .zero, size: size))
+        if mode == .rememberLastPosition, let saved = lastOrigin, saved.x.isFinite, saved.y.isFinite {
+            let proposed = CGRect(origin: saved, size: size)
+            let targetScreen = screen(forFrame: proposed, in: screens) ?? fallbackScreen
+            return clamp(proposed, to: targetScreen.visibleFrame)
+        }
+
         let screen = screen(for: textCursor, mouseLocation: mouseLocation, in: screens) ?? screens.first ?? fallbackScreen
         let mouse = mouseLocation ?? CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
 
         let proposed: CGRect
         switch mode {
-        case .screenCenter:
+        case .screenCenter, .rememberLastPosition:
             proposed = CGRect(
                 x: screen.visibleFrame.midX - size.width / 2,
                 y: screen.visibleFrame.midY - size.height / 2,
@@ -62,6 +69,33 @@ public enum PanelPositioner {
             proposed = frameNearPointer(size: size, textCursor: textCursor, mouse: mouse, visible: screen.visibleFrame, gap: gap)
         }
         return clamp(proposed, to: screen.visibleFrame)
+    }
+
+    /// Side preview placement: right of `anchor`, flipped left when space is insufficient,
+    /// top-aligned, and clamped to the display containing `anchor`.
+    public static func previewFrame(
+        size: CGSize,
+        beside anchor: CGRect,
+        screens: [PanelScreen],
+        gap: CGFloat = defaultGap
+    ) -> CGRect {
+        let targetScreen = screen(forFrame: anchor, in: screens) ?? screens.first
+        let visible = targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let y = anchor.maxY - size.height
+        let right = CGRect(x: anchor.maxX + gap, y: y, width: size.width, height: size.height)
+        let left = CGRect(x: anchor.minX - gap - size.width, y: y, width: size.width, height: size.height)
+
+        let proposed: CGRect
+        if right.maxX <= visible.maxX {
+            proposed = right
+        } else if left.minX >= visible.minX {
+            proposed = left
+        } else {
+            let rightRoom = visible.maxX - (anchor.maxX + gap)
+            let leftRoom = (anchor.minX - gap) - visible.minX
+            proposed = rightRoom >= leftRoom ? right : left
+        }
+        return clamp(proposed, to: visible)
     }
 
     /// Below the caret (or the pointer), flipped above it when the space underneath is
@@ -117,6 +151,38 @@ public enum PanelPositioner {
             return screen
         }
         return screens.first
+    }
+
+    /// Display overlapping `frame` the most, or the nearest display when `frame` is off every screen.
+    static func screen(forFrame frame: CGRect, in screens: [PanelScreen]) -> PanelScreen? {
+        guard !screens.isEmpty else { return nil }
+        var bestIntersecting: PanelScreen?
+        var bestArea: CGFloat = 0
+        for candidate in screens {
+            let intersection = candidate.frame.intersection(frame)
+            guard !intersection.isNull, intersection.width > 0, intersection.height > 0 else { continue }
+            let area = intersection.width * intersection.height
+            if area > bestArea {
+                bestArea = area
+                bestIntersecting = candidate
+            }
+        }
+        if let bestIntersecting {
+            return bestIntersecting
+        }
+
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        return screens.min { lhs, rhs in
+            squaredDistance(from: center, to: lhs.visibleFrame) < squaredDistance(from: center, to: rhs.visibleFrame)
+        }
+    }
+
+    private static func squaredDistance(from point: CGPoint, to rect: CGRect) -> CGFloat {
+        let clampedX = min(max(point.x, rect.minX), rect.maxX)
+        let clampedY = min(max(point.y, rect.minY), rect.maxY)
+        let dx = point.x - clampedX
+        let dy = point.y - clampedY
+        return dx * dx + dy * dy
     }
 }
 

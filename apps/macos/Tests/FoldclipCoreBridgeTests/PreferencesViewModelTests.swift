@@ -450,6 +450,26 @@ struct PreferencesViewModelTests {
         #expect(notice.contains("保持原样未动"))
     }
 
+    @Test("Panel position mode exposes localized titles and persists device-locally without touching Sync Folder")
+    func panelPositionModeSelection() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+
+        #expect(PanelPositionMode.allCases == [.followCursor, .screenCenter, .belowMenuBar, .rememberLastPosition])
+        #expect(PanelPositionMode.allCases.map(\.title) == ["跟随光标", "屏幕居中", "菜单栏下方", "记住上次位置"])
+        #expect(model.panelPositionMode == .followCursor)
+
+        let syncFilesBefore = try TestFixtures.relativeFiles(in: fixture.folderA)
+        model.setPanelPositionMode(.rememberLastPosition)
+
+        #expect(model.panelPositionMode == .rememberLastPosition)
+        #expect(fixture.preferences.preferences.panelPositionMode == .rememberLastPosition)
+        #expect(LocalPreferencesStore(defaults: fixture.defaults).preferences.panelPositionMode == .rememberLastPosition)
+        #expect(try TestFixtures.relativeFiles(in: fixture.folderA) == syncFilesBefore)
+    }
+
     // MARK: - Redesign metadata & on-demand privacy app resolution
 
     @Test("PreferencesTab exposes SF Symbols and SharedConfigField exposes compact unit labels")

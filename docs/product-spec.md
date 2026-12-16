@@ -90,7 +90,7 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 
 窗口标题统一为「Foldclip 设置」，采用现代 macOS 左侧边栏分栏布局（`NavigationSplitView`，左侧约 180–200pt 固定宽图标与中文导航 + 右侧 `.formStyle(.grouped)`），分以下 5 个分类，并遵守性能优先原则（统计数值使用等宽数字，仅单层系统材质）：
 
-1. **通用**：开机自启、**Sync Folder** 路径选择（默认 `~/.config/foldclip`，分两行展示：上行等宽截断路径与“在 Finder 中显示”，下行“选择目录…”“立即对账”与“恢复默认”；更改路径时仅切换指向到新目录，初始化并切换 **Local Cache** 后触发 **Reconcile**，保留旧目录原封不动并提示用户如需合并可手动复制）、面板默认位置（跟随光标/鼠标附近、屏幕居中、菜单栏下方）、自动粘贴开关与辅助功能权限状态检查、粘贴后是否将旧条目顶置。
+1. **通用**：开机自启、**Sync Folder** 路径选择（默认 `~/.config/foldclip`，分两行展示：上行等宽截断路径与“在 Finder 中显示”，下行“选择目录…”“立即对账”与“恢复默认”；更改路径时仅切换指向到新目录，初始化并切换 **Local Cache** 后触发 **Reconcile**，保留旧目录原封不动并提示用户如需合并可手动复制）、面板默认位置（跟随光标/鼠标附近、屏幕居中、菜单栏下方、记住上次位置）、自动粘贴开关与辅助功能权限状态检查、粘贴后是否将旧条目顶置。
 2. **历史与显示**：默认直出条数（10）、**Fold Group** 每组条数（10）、历史保留上限（条数/天数，读写 `config.toml`）、单张图片与文本体积上限（带右侧单位 `条` / `天` / `MB` 与等宽数字，底部操作栏稳定呈现“应用 / 还原”）、主题（跟随系统 / 浅色 / 深色）、搜索与底部提示开关。
 3. **快捷键**：简洁单列键值表单 + 原生键帽胶囊录制控件（`KeycapBadge`，录制态高亮强调色描边 + 右侧紧凑清除按钮）+ 一键恢复默认。
 4. **隐私与排除**：自动遵循系统敏感标记开关（默认开启）、应用黑名单（内置 1Password、Bitwarden、KeePassXC、钥匙串访问等，支持 `+` 选用本机 `.app`；打开隐私页时按需读取本机应用名称与 `18×18pt` 小图标，未找到时回退 Bundle ID，不做后台扫描或常驻大图缓存）、是否记录来源应用与设备名。
@@ -109,8 +109,8 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 
 1. **默认存储与开箱即用**：默认 **Sync Folder** 路径为 `~/.config/foldclip`（默认路径解析复用 `foldclip-core`）。首次启动直接自动初始化该目录并投入使用，不弹出阻塞式引导向导；随时可在设置中更改路径。**Local Cache** 与本机偏好设置仍保留在系统应用私有目录。
 2. **菜单栏常驻与无 Dock 图标**：配置 `LSUIElement = YES`，仅驻留顶部 `NSStatusItem`；图标区分正常态、暂停录制态（半透明+斜杠）、存在同步冲突态（微小角标）。
-3. **非抢焦点悬浮面板**：使用自定义 `NSPanel` 子类，设置 `.nonactivatingPanel` 与 `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]`，确保在全屏 App 上方也能瞬间弹出且不切出桌面 Space；弹出前记录前台应用，关闭时精准归还焦点。
-4. **弹窗定位算法**：默认模式先尝试通过 `AXUIElement` 读取聚焦输入框的光标屏幕坐标（`kAXSelectedTextRangeAttribute` → `kAXBoundsForRangeParameterizedAttribute`），不支持时回退 `NSEvent.mouseLocation`，并做多显示器可见区域钳制。
+3. **非抢焦点悬浮面板与自由拖动**：使用自定义 `NSPanel` 子类，设置 `.nonactivatingPanel` 与 `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]`，确保在全屏 App 上方也能瞬间弹出且不切出桌面 Space；弹出前记录前台应用，关闭时精准归还焦点。面板打开期间支持按住搜索框、滚动条与原生控件之外的任意区域（顶栏、分组标题、列表区、底栏）自由拖动移动窗口，达到拖动阈值前不触发窗口拖动，完整保留搜索框内的光标定位与划词选择以及列表项单击选中 / 双击粘贴行为；当 `Space` 侧边预览窗处于打开状态时，拖动主面板会实时跟随移动，并在靠边空间不足时自动左右翻转与屏内可视区钳制。
+4. **弹窗定位与位置持久化算法**：默认模式先尝试通过 `AXUIElement` 读取聚焦输入框的光标屏幕坐标（`kAXSelectedTextRangeAttribute` → `kAXBoundsForRangeParameterizedAttribute`），不支持时回退 `NSEvent.mouseLocation`，并做多显示器可见区域钳制；拖动坐标仅持久化至本机 `UserDefaults`（绝不写入 **Sync Folder**）。选为「记住上次位置」模式时，下次呼出优先恢复最近一次手动拖动坐标并钳制到当前可用显示器可视区（无历史坐标回退屏幕居中，外接屏断开时自动钳制回主屏可视区）；选为「跟随光标」「屏幕居中」「菜单栏下方」模式时，拖动仅对当次显示生效，关闭后下次呼出仍按所选模式定位。
 5. **剪贴板监听与敏感过滤**：以 `250ms` ~ `300ms` 间隔轮询 `NSPasteboard.general.changeCount`，变更后按顺序前置拦截（绝不传入 Rust 核心）：
    1. 检查录制是否处于暂停状态；
    2. 检查自身内部回写标记 `org.foldclip.internal` 或已登记的 `changeCount`；

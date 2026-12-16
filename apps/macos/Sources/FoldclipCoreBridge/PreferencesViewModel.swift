@@ -305,6 +305,14 @@ public final class PreferencesViewModel {
         theme.applyToApplication()
     }
 
+    public var panelPositionMode: PanelPositionMode {
+        preferences.preferences.panelPositionMode
+    }
+
+    public func setPanelPositionMode(_ mode: PanelPositionMode) {
+        preferences.setPanelPositionMode(mode)
+    }
+
     // MARK: - Shortcuts
 
     public func shortcut(for action: HotkeyAction) -> HotkeyShortcut? {

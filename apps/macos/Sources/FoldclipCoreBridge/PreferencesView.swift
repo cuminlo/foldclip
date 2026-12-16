@@ -120,10 +120,13 @@ private struct GeneralTab: View {
                 }
             }
             Section("悬浮面板") {
-                Picker("默认弹出位置", selection: model.preferences.preferenceBinding(\.panelPositionMode)) {
-                    Text("跟随光标").tag(PanelPositionMode.followCursor)
-                    Text("屏幕居中").tag(PanelPositionMode.screenCenter)
-                    Text("菜单栏下方").tag(PanelPositionMode.belowMenuBar)
+                Picker("默认弹出位置", selection: Binding(
+                    get: { model.panelPositionMode },
+                    set: { model.setPanelPositionMode($0) }
+                )) {
+                    ForEach(PanelPositionMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
                 }
             }
             Section("粘贴行为") {

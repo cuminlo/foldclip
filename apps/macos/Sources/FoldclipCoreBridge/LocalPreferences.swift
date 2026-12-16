@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -13,6 +14,40 @@ public enum PanelPositionMode: String, Codable, CaseIterable, Hashable, Sendable
     case followCursor
     case screenCenter
     case belowMenuBar
+    case rememberLastPosition
+
+    public var title: String {
+        switch self {
+        case .followCursor: "跟随光标"
+        case .screenCenter: "屏幕居中"
+        case .belowMenuBar: "菜单栏下方"
+        case .rememberLastPosition: "记住上次位置"
+        }
+    }
+}
+
+/// Persisted AppKit screen origin of the floating panel (device-local only).
+public struct PanelOrigin: Codable, Equatable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    public init(_ point: CGPoint) {
+        self.x = Double(point.x)
+        self.y = Double(point.y)
+    }
+
+    public var cgPoint: CGPoint {
+        CGPoint(x: x, y: y)
+    }
+
+    var isFinite: Bool {
+        x.isFinite && y.isFinite
+    }
 }
 
 /// Modifier keys of a global hotkey.
@@ -94,6 +129,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public var hotkeys: HotkeyBindings = HotkeyBindings()
     public var recordingPaused: Bool = false
     public var panelPositionMode: PanelPositionMode = .followCursor
+    public var lastPanelOrigin: PanelOrigin?
     public var autoPasteEnabled: Bool = true
     /// Move a History Clip back to the top after it is pasted.
     public var promoteOnPaste: Bool = true
@@ -116,7 +152,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, customSyncFolderPath, hotkeys, recordingPaused, panelPositionMode
+        case schemaVersion, customSyncFolderPath, hotkeys, recordingPaused, panelPositionMode, lastPanelOrigin
         case autoPasteEnabled, promoteOnPaste, includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
         case showShortcutHints, skipClearHistoryConfirmation
         case theme, respectSensitiveMarkers, blockedBundleIdentifiers, recordSourceApplication, recordDeviceName
@@ -141,6 +177,9 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         }
         if let mode: PanelPositionMode = value(.panelPositionMode) {
             panelPositionMode = mode
+        }
+        if let origin: PanelOrigin = value(.lastPanelOrigin), origin.isFinite {
+            lastPanelOrigin = origin
         }
         if let enabled: Bool = value(.autoPasteEnabled) {
             autoPasteEnabled = enabled
@@ -277,6 +316,17 @@ public final class LocalPreferencesStore {
 
     public func setTheme(_ theme: Theme) {
         update { $0.theme = theme }
+    }
+
+    public func setPanelPositionMode(_ mode: PanelPositionMode) {
+        update { $0.panelPositionMode = mode }
+    }
+
+    public func setLastPanelOrigin(_ origin: PanelOrigin?) {
+        if let origin, !origin.isFinite {
+            return
+        }
+        update { $0.lastPanelOrigin = origin }
     }
 
     public func setSnippetEditorUsesMonospace(_ enabled: Bool) {

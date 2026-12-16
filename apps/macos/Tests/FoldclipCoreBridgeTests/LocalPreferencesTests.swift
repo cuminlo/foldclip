@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 import FoldclipCoreBridge
@@ -17,6 +18,8 @@ struct LocalPreferencesTests {
         #expect(prefs.hotkeys.clearHistory == nil)
         #expect(prefs.recordingPaused == false)
         #expect(prefs.panelPositionMode == .followCursor)
+        #expect(prefs.lastPanelOrigin == nil)
+        #expect(PanelPositionMode.allCases.contains(.rememberLastPosition))
         #expect(prefs.autoPasteEnabled)
         #expect(prefs.promoteOnPaste)
         #expect(prefs.includeSnippetsInHistorySearch == false)
@@ -52,7 +55,8 @@ struct LocalPreferencesTests {
         prefs.hotkeys.openHistory = HotkeyShortcut(keyCode: 0x06, modifiers: [.command, .option])
         prefs.hotkeys.toggleRecording = HotkeyShortcut(keyCode: 0x11, modifiers: [.control, .option])
         prefs.recordingPaused = true
-        prefs.panelPositionMode = .screenCenter
+        prefs.panelPositionMode = .rememberLastPosition
+        prefs.lastPanelOrigin = PanelOrigin(x: 120.5, y: 340.25)
         prefs.autoPasteEnabled = false
         prefs.promoteOnPaste = false
         prefs.includeSnippetsInHistorySearch = true
@@ -81,6 +85,14 @@ struct LocalPreferencesTests {
         #expect(prefs.hotkeys == HotkeyBindings())
         #expect(prefs.autoPasteEnabled)
         #expect(prefs.blockedBundleIdentifiers == ["Com.Example.App"])
+        #expect(prefs.lastPanelOrigin == nil)
+
+        let badOriginJson = """
+        {"schemaVersion": 2, "panelPositionMode": "rememberLastPosition", "lastPanelOrigin": {"x": "bad", "y": 100}}
+        """
+        let badOriginPrefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(badOriginJson.utf8))
+        #expect(badOriginPrefs.panelPositionMode == .rememberLastPosition)
+        #expect(badOriginPrefs.lastPanelOrigin == nil)
     }
 
     @Test("Sync folder paths are normalized: trimmed, ~ expanded, trailing slash dropped, blank → nil")
@@ -110,14 +122,25 @@ struct LocalPreferencesTests {
             prefs.hotkeys.clearHistory = HotkeyShortcut(keyCode: 0x08, modifiers: [.command, .shift])
         }
         store.setCustomSyncFolderPath("~/Sync/foldclip")
+        store.setPanelPositionMode(.rememberLastPosition)
+        store.setLastPanelOrigin(PanelOrigin(CGPoint(x: 420, y: 260)))
 
         let reloaded = LocalPreferencesStore(defaults: defaults)
         #expect(reloaded.preferences == store.preferences)
         #expect(reloaded.preferences.customSyncFolderPath == "\(NSHomeDirectory())/Sync/foldclip")
         #expect(reloaded.preferences.theme == .dark)
+        #expect(reloaded.preferences.panelPositionMode == .rememberLastPosition)
+        #expect(reloaded.preferences.lastPanelOrigin == PanelOrigin(x: 420, y: 260))
+        #expect(reloaded.preferences.lastPanelOrigin?.cgPoint == CGPoint(x: 420, y: 260))
+
+        // Non-finite coordinates must be ignored.
+        reloaded.setLastPanelOrigin(PanelOrigin(x: .nan, y: 100))
+        #expect(reloaded.preferences.lastPanelOrigin == PanelOrigin(x: 420, y: 260))
 
         reloaded.reset()
         #expect(reloaded.preferences == LocalPreferences())
+        #expect(reloaded.preferences.panelPositionMode == .followCursor)
+        #expect(reloaded.preferences.lastPanelOrigin == nil)
         #expect(LocalPreferencesStore(defaults: suite.defaults).preferences == LocalPreferences())
     }
 
