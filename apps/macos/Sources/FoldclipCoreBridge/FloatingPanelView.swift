@@ -13,10 +13,17 @@ public final class PanelViewDraft {
     public init() {}
 }
 
-/// Content of the floating panel: mode capsule, search field, summary rows, hint bar.
+/// Content of the floating panel: search field + mode capsule, single-line summary rows, thin hint bar.
 /// Rows render `ClipSummary` text and the cached thumbnail only; full text and images are
 /// loaded by the preview / paste paths in `FloatingPanelController`.
 struct FloatingPanelView: View {
+    static let coreHints: [(key: String, label: String)] = [
+        ("↵", "粘贴"),
+        ("⌘P", "置顶"),
+        ("Space", "预览"),
+        ("Tab", "切换"),
+    ]
+
     private static let edgeInset: CGFloat = 6
     private static let controlRadius = FoldclipTheme.Radius.inner(
         outer: FoldclipTheme.Radius.panel,
@@ -52,7 +59,7 @@ struct FloatingPanelView: View {
             Divider()
             footer
         }
-        .frame(minWidth: 520, minHeight: 400)
+        .frame(minWidth: 400, minHeight: 440)
         .floatingPanelSurface()
         .onAppear {
             focusSearchField()
@@ -101,10 +108,10 @@ struct FloatingPanelView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: FoldclipTheme.Spacing.sm) {
-            modeCapsule
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
                     .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
                 TextField(
                     "",
@@ -113,29 +120,34 @@ struct FloatingPanelView: View {
                         .foregroundStyle(FoldclipTheme.Contrast.placeholderColor(for: colorScheme))
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .font(.system(size: 13))
                 .focused($searchFocused)
                 if !draft.searchText.isEmpty {
                     Button {
                         draft.searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
                             .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, FoldclipTheme.Spacing.sm)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity)
+            .frame(height: 26)
             .background(
                 RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
                     .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
             )
             .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
+
+            modeCapsule
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, Self.edgeInset)
-        .padding(.top, Self.edgeInset)
-        .padding(.bottom, FoldclipTheme.Spacing.sm)
+        .padding(.vertical, 6)
     }
 
     private var modeCapsule: some View {
@@ -158,9 +170,9 @@ struct FloatingPanelView: View {
             state.switchMode(mode)
         } label: {
             Text(title)
-                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
                 .background(innerShape.fill(isActive ? FoldclipTheme.Contrast.selectedSurfaceFillColor : Color.clear))
                 .foregroundStyle(
                     isActive
@@ -177,7 +189,7 @@ struct FloatingPanelView: View {
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 2) {
+                LazyVStack(spacing: 1) {
                     let rows = state.rows
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         rowView(row, index: index)
@@ -206,7 +218,15 @@ struct FloatingPanelView: View {
             isSelected: index == state.selectedIndex,
             isExpanded: isExpanded(row),
             query: state.isSearching ? state.trimmedSearch : "",
+            shortcutLabel: state.shortcutLabel(for: row),
+            plainNumberKeysEnabled: state.plainNumberKeySelectionEnabled,
             groupName: row.snippet.map(state.groupName(for:)),
+            snippetBodyPreview: row.snippet.flatMap {
+                PanelRowPresentation.snippetBodyPreview(
+                    body: store.snippetBody(forRelativePath: $0.relativePath),
+                    title: $0.title
+                )
+            },
             thumbnail: row.clip.flatMap(store.thumbnail(for:))
         )
         .onTapGesture {
@@ -250,8 +270,8 @@ struct FloatingPanelView: View {
             .font(.caption2.weight(.semibold))
             .foregroundStyle(FoldclipTheme.Contrast.sectionHeaderColor(for: colorScheme))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, FoldclipTheme.Spacing.md)
-            .padding(.top, FoldclipTheme.Spacing.sm)
+            .padding(.horizontal, 10)
+            .padding(.top, 5)
             .padding(.bottom, 2)
     }
 
@@ -281,8 +301,9 @@ struct FloatingPanelView: View {
     }
 
     private var saveForm: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Image(systemName: "square.and.pencil")
+                .font(.system(size: 12))
                 .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
             TextField("片段标题", text: $draft.saveTitle)
                 .textFieldStyle(.roundedBorder)
@@ -295,7 +316,7 @@ struct FloatingPanelView: View {
                 }
             }
             .labelsHidden()
-            .frame(width: 140)
+            .frame(width: 112)
             Button("保存") { controller.submitSnippetSave() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -303,8 +324,8 @@ struct FloatingPanelView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .onAppear {
             draft.saveTitle = state.snippetSaveTitle
             draft.saveGroupID = state.snippetSaveGroupID ?? ""
@@ -318,22 +339,16 @@ struct FloatingPanelView: View {
         }
     }
 
-    /// Every hint stays on one line at the minimum panel width: the texts take their ideal
-    /// width instead of wrapping ("Snippet" must never break into "Snipp e t").
+    /// Every core hint stays on a single ~24pt bar at the 420pt panel width.
     private var hintBar: some View {
-        HStack(spacing: 6) {
-            hint("↵", "粘贴")
-            hint("⌥↵", "复制")
-            hint("⌘P", "置顶")
-            hint("⌘S", "存片段")
-            hint("⌥⌫", "删除")
-            hint("Space", "预览")
-            hint("Tab", "切换")
-            hint("Esc", "关闭")
+        HStack(spacing: 10) {
+            ForEach(Self.coreHints, id: \.key) { item in
+                hint(item.key, item.label)
+            }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+        .frame(height: 24)
         .background(FoldclipTheme.Surface.footerFillColor(for: colorScheme))
     }
 
@@ -365,57 +380,66 @@ struct FloatingPanelView: View {
 
 private struct PanelRowView: View {
     private static let rowHorizontalInset: CGFloat = 6
+    private static let rowContentHorizontalPadding: CGFloat = 10
+    private static let groupChildIndent: CGFloat = 14
+    private static let groupGuideLeading: CGFloat = 18
     private static let rowCornerRadius = FoldclipTheme.Radius.inner(
         outer: FoldclipTheme.Radius.panel,
         padding: rowHorizontalInset
     )
-    // Compact 30x22 thumbnail uses a 4pt continuous corner radius for balanced proportions.
-    private static let thumbnailCornerRadius: CGFloat = 4
+    // Compact 24x18 thumbnail uses a 3pt continuous corner radius for single-line row proportions.
+    private static let thumbnailCornerRadius: CGFloat = 3
 
     let row: PanelRow
     let isSelected: Bool
     let isExpanded: Bool
     let query: String
+    let shortcutLabel: String?
+    let plainNumberKeysEnabled: Bool
     let groupName: String?
+    let snippetBodyPreview: String?
     let thumbnail: NSImage?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        HStack(spacing: FoldclipTheme.Spacing.sm) {
-            if let slot = row.slot {
-                Text(PanelRow.slotLabel(slot))
-                    .font(.system(size: 11, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(FoldclipTheme.Contrast.slotBadgeTextColor(isSelected: isSelected, for: colorScheme))
-                    .frame(width: 18, height: 18)
-                    .background(
-                        Circle().fill(
-                            FoldclipTheme.Contrast.slotBadgeFillColor(isSelected: isSelected, for: colorScheme)
-                        )
-                    )
-            }
+        HStack(spacing: 7) {
             icon
-            VStack(alignment: .leading, spacing: 2) {
-                title
-                if let secondary {
-                    Text(secondary)
-                        .font(.system(size: 11))
-                        .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            Spacer(minLength: FoldclipTheme.Spacing.sm)
-            if let trailing {
-                Text(trailing)
+            title
+            Spacer(minLength: 6)
+            if let trailingTag {
+                Text(trailingTag)
                     .font(.system(size: 11))
                     .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: 84, alignment: .trailing)
+            }
+            if case .pinned = row {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: isSelected, for: colorScheme))
+                    .frame(minWidth: 16, alignment: .trailing)
+            } else if let shortcutLabel {
+                Text(shortcutLabel)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(FoldclipTheme.Contrast.slotBadgeTextColor(isSelected: isSelected, for: colorScheme))
+                    .frame(minWidth: plainNumberKeysEnabled ? 14 : 24, alignment: .trailing)
             }
         }
-        .padding(.horizontal, FoldclipTheme.Spacing.md)
-        .padding(.vertical, 7)
+        .padding(.leading, row.isGroupChild ? Self.rowContentHorizontalPadding + Self.groupChildIndent : Self.rowContentHorizontalPadding)
+        .padding(.trailing, Self.rowContentHorizontalPadding)
+        .padding(.vertical, 3)
+        .frame(minHeight: 28)
+        .overlay(alignment: .leading) {
+            if row.isGroupChild {
+                Rectangle()
+                    .fill(FoldclipTheme.Contrast.guideLineColor(isSelected: isSelected, for: colorScheme))
+                    .frame(width: FoldclipTheme.Border.onePixel(for: displayScale))
+                    .padding(.leading, Self.groupGuideLeading)
+                    .padding(.vertical, 2)
+            }
+        }
         .background(
             RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
                 .fill(isSelected ? FoldclipTheme.Contrast.selectedSurfaceFillColor : Color.clear)
@@ -436,23 +460,26 @@ private struct PanelRowView: View {
                         Image(nsImage: thumbnail)
                             .resizable()
                             .scaledToFill()
-                            .frame(width: 30, height: 22)
+                            .frame(width: 24, height: 18)
                             .adaptiveImageOutline(cornerRadius: Self.thumbnailCornerRadius)
                     } else {
                         Image(systemName: "photo")
+                            .font(.system(size: 12))
                             .foregroundStyle(iconColor)
-                            .frame(width: 30, height: 22)
+                            .frame(width: 24, height: 18)
                     }
                 } else {
                     Image(systemName: "doc.text")
+                        .font(.system(size: 12))
                         .foregroundStyle(iconColor)
                 }
             case .snippet, .searchSnippet:
                 Image(systemName: "text.alignleft")
+                    .font(.system(size: 12))
                     .foregroundStyle(iconColor)
             }
         }
-        .frame(width: 30)
+        .frame(width: 24)
     }
 
     private var chevron: some View {
@@ -468,30 +495,41 @@ private struct PanelRowView: View {
         case .foldGroup(let group):
             HStack(spacing: 6) {
                 Text(foldLabel(group))
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(FoldclipTheme.Contrast.primaryTextColor(isSelected: isSelected))
                 Text("\(group.count) 条")
-                    .font(.caption)
+                    .font(.system(size: 11))
                     .monospacedDigit()
                     .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
             }
         case .snippetGroup(let group):
             HStack(spacing: 6) {
                 Text(group.displayName)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(FoldclipTheme.Contrast.primaryTextColor(isSelected: isSelected))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Text("\(group.snippetCount)")
-                    .font(.caption)
+                    .font(.system(size: 11))
                     .monospacedDigit()
                     .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
             }
         case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
-            rowTitleText(clip.previewText)
+            rowTitleText(PanelRowPresentation.clipPrimaryText(for: clip))
         case .snippet(let snippet), .searchSnippet(let snippet):
-            rowTitleText(snippet.title)
+            HStack(spacing: 6) {
+                rowTitleText(snippet.title)
+                    .layoutPriority(1)
+                if let snippetBodyPreview {
+                    Text(snippetBodyPreview)
+                        .font(.system(size: 12))
+                        .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: isSelected, for: colorScheme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
+                }
+            }
         }
     }
 
@@ -509,26 +547,8 @@ private struct PanelRowView: View {
         .truncationMode(.tail)
     }
 
-    private var secondary: String? {
-        switch row {
-        case .pinned(let clip), .recent(let clip, _), .foldedClip(let clip, _), .searchClip(let clip):
-            return clip.sourceAppName
-        default:
-            return nil
-        }
-    }
-
-    private var trailing: String? {
-        switch row {
-        case .pinned:
-            return nil
-        case .searchSnippet(let snippet), .snippet(let snippet):
-            return groupName ?? PanelNavigationState.displayName(forGroupID: snippet.groupId, rawName: snippet.groupName)
-        case .foldGroup, .snippetGroup:
-            return nil
-        default:
-            return nil
-        }
+    private var trailingTag: String? {
+        PanelRowPresentation.trailingTag(for: row, groupName: groupName)
     }
 
     private func foldLabel(_ group: FoldGroup) -> String {

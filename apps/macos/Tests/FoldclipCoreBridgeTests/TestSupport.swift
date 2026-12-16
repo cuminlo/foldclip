@@ -151,7 +151,10 @@ enum TestFixtures {
         _ rank: Int,
         zone: ClipZone = .history,
         kind: ClipKind = .text,
-        preview: String? = nil
+        preview: String? = nil,
+        sourceAppName: String? = "Editor",
+        imageWidth: UInt32? = nil,
+        imageHeight: UInt32? = nil
     ) -> ClipSummary {
         ClipSummary(
             id: "clip-\(rank)",
@@ -163,10 +166,10 @@ enum TestFixtures {
             byteSize: UInt64(rank + 1),
             relativePath: "2026/12/16/clip-\(rank).txt",
             sourceApp: "com.example.editor",
-            sourceAppName: "Editor",
+            sourceAppName: sourceAppName,
             device: "Mac",
-            imageWidth: nil,
-            imageHeight: nil,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight,
             thumbnailPath: nil
         )
     }

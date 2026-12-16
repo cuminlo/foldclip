@@ -48,6 +48,13 @@ public enum PanelRow: Hashable, Identifiable {
         }
     }
 
+    public var isGroupChild: Bool {
+        switch self {
+        case .foldedClip, .snippet: return true
+        default: return false
+        }
+    }
+
     public var isGroupHeader: Bool {
         switch self {
         case .foldGroup, .snippetGroup: return true
@@ -70,6 +77,13 @@ public enum PanelRow: Hashable, Identifiable {
     /// `1…9` for slots 1–9, `0` for slot 10.
     public static func slotLabel(_ slot: Int) -> String {
         slot == 10 ? "0" : String(slot)
+    }
+
+    /// Compact trailing keycap/monospace shortcut (`⌘1`–`⌘0`, or `1`–`0` when plain digits are enabled).
+    public static func shortcutLabel(for slot: Int, plainNumberKeysEnabled: Bool) -> String? {
+        guard (1...10).contains(slot) else { return nil }
+        let key = slotLabel(slot)
+        return plainNumberKeysEnabled ? key : "⌘\(key)"
     }
 }
 
@@ -202,6 +216,20 @@ public final class PanelNavigationState {
     public var digitTargetClips: [ClipSummary] {
         if expandedFoldGroupIndex != nil { return expandedFoldClips }
         return overview?.visibleHistory ?? []
+    }
+
+    /// Shortcut text shown on the trailing edge of `row` when it is an active digit target.
+    public func shortcutLabel(for row: PanelRow) -> String? {
+        guard !isSearching, mode == .history, let slot = row.slot else { return nil }
+        switch row {
+        case .recent:
+            guard expandedFoldGroupIndex == nil else { return nil }
+        case .foldedClip:
+            guard expandedFoldGroupIndex != nil else { return nil }
+        default:
+            return nil
+        }
+        return PanelRow.shortcutLabel(for: slot, plainNumberKeysEnabled: plainNumberKeySelectionEnabled)
     }
 
     // MARK: - Lifecycle
@@ -596,5 +624,56 @@ public final class PanelNavigationState {
 public extension SnippetGroup {
     var displayName: String {
         PanelNavigationState.displayName(forGroupID: id, rawName: name)
+    }
+}
+
+/// Pure formatting helpers for compact single-line rows in the floating panel.
+public enum PanelRowPresentation {
+    /// Single-line primary text for a clip row; supplies a readable placeholder for images.
+    public static func clipPrimaryText(for clip: ClipSummary) -> String {
+        let normalized = singleLine(clip.previewText)
+        if clip.kind == .image {
+            if !normalized.isEmpty { return normalized }
+            if let width = clip.imageWidth, let height = clip.imageHeight, width > 0, height > 0 {
+                return "图片 \(width)×\(height)"
+            }
+            return "图片"
+        }
+        return normalized.isEmpty ? clip.previewText : normalized
+    }
+
+    /// Single-line snippet body preview when distinct from the title and non-empty.
+    public static func snippetBodyPreview(body: String?, title: String, maxLength: Int = 80) -> String? {
+        guard let body, maxLength > 0 else { return nil }
+        let normalized = singleLine(body)
+        guard !normalized.isEmpty, normalized != singleLine(title) else { return nil }
+        if normalized.count <= maxLength { return normalized }
+        return String(normalized.prefix(maxLength))
+    }
+
+    /// Weak trailing metadata tag: source app for clips, owning group name for search snippets.
+    public static func trailingTag(for row: PanelRow, groupName: String?) -> String? {
+        if let clip = row.clip {
+            guard let appName = clip.sourceAppName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !appName.isEmpty
+            else {
+                return nil
+            }
+            return appName
+        }
+        if case .searchSnippet(let snippet) = row {
+            let resolved = (groupName ?? PanelNavigationState.displayName(
+                forGroupID: snippet.groupId,
+                rawName: snippet.groupName
+            )).trimmingCharacters(in: .whitespacesAndNewlines)
+            return resolved.isEmpty ? nil : resolved
+        }
+        return nil
+    }
+
+    private static func singleLine(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
     }
 }

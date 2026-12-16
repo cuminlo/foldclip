@@ -367,4 +367,28 @@ struct FloatingPanelControllerTests {
             #expect(!trimmed.contains("onTapGesture(count: 2)"))
         }
     }
+
+    @Test("FloatingPanel and side preview use slender compact 420x480 / 340x480 dimensions with aligned height")
+    func compactPanelAndPreviewDimensions() {
+        #expect(FloatingPanelController.panelSize == NSSize(width: 420, height: 480))
+        #expect(PreviewPopoverController.size == NSSize(width: 340, height: 480))
+        #expect(PreviewPopoverController.size.height == FloatingPanelController.panelSize.height)
+
+        let screen = PanelScreen(
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875)
+        )
+        let anchor = CGRect(x: 200, y: 300, width: 420, height: 480)
+        let previewFrame = PreviewPopoverController.frame(beside: anchor, screens: [screen])
+        #expect(previewFrame.size == PreviewPopoverController.size)
+        #expect(previewFrame.maxY == anchor.maxY)
+        #expect(previewFrame.minY == anchor.minY)
+    }
+
+    @Test("FloatingPanelView footer exposes the 4 core shortcut hints")
+    func footerCoreHints() {
+        #expect(FloatingPanelView.coreHints.count == 4)
+        #expect(FloatingPanelView.coreHints.map(\.key) == ["↵", "⌘P", "Space", "Tab"])
+        #expect(FloatingPanelView.coreHints.map(\.label) == ["粘贴", "置顶", "预览", "切换"])
+    }
 }

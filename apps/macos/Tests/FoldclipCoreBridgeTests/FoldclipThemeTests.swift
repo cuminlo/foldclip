@@ -86,4 +86,15 @@ struct FoldclipThemeTests {
             #expect(unselectedSlotAlpha > 0 && unselectedSlotAlpha < 0.20)
         }
     }
+
+    @Test("Guide line contrast tokens stay faint when unselected and legible when selected")
+    func guideLineTokens() {
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let unselected = FoldclipTheme.Contrast.guideLineAlpha(isSelected: false, for: scheme)
+            #expect((0.08...0.20).contains(unselected))
+
+            let selected = FoldclipTheme.Contrast.guideLineAlpha(isSelected: true, for: scheme)
+            #expect((0.20...0.40).contains(selected))
+        }
+    }
 }

@@ -140,6 +140,7 @@ public final class FoldclipStore {
     @ObservationIgnored private var inactivityTask: Task<Void, Never>?
     @ObservationIgnored private var isPanelVisible = false
     @ObservationIgnored private var isApplicationActive = false
+    @ObservationIgnored private var snippetBodyByPath: [String: String] = [:]
 
     public var isEngineOpen: Bool {
         engine != nil
@@ -202,6 +203,7 @@ public final class FoldclipStore {
         engine = nil
         imageCache.removeAll()
         thumbnailCache.removeAllObjects()
+        snippetBodyByPath.removeAll()
         cachedImageCount = 0
     }
 
@@ -490,7 +492,12 @@ public final class FoldclipStore {
             needsSnippetRefresh = false
             do {
                 snippetGroups = try engine.listSnippetGroups()
-                snippets = try engine.listSnippets()
+                let loadedSnippets = try engine.listSnippets()
+                snippets = loadedSnippets
+                snippetBodyByPath = Dictionary(
+                    loadedSnippets.map { ($0.summary.relativePath, $0.body) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
             } catch {
                 lastError = describe(error)
             }
@@ -564,6 +571,10 @@ public final class FoldclipStore {
     /// Absolute URL of a snippet file identified by its Sync-Folder-relative path.
     public func snippetFileURL(relativePath: String) -> URL? {
         syncFolderURL?.appendingPathComponent(relativePath)
+    }
+
+    public func snippetBody(forRelativePath relativePath: String) -> String? {
+        snippetBodyByPath[relativePath]
     }
 
     private func describe(_ error: Error) -> String {

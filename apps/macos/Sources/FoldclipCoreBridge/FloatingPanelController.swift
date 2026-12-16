@@ -202,7 +202,7 @@ public final class ToastController {
 @MainActor
 @Observable
 public final class PreviewPopoverController {
-    public static let size = NSSize(width: 360, height: 440)
+    public static let size = NSSize(width: 340, height: 480)
     private static let gap: CGFloat = 8
 
     public private(set) var text: String?
@@ -371,7 +371,7 @@ public final class FloatingPanelController {
         }
     }
 
-    public static let panelSize = NSSize(width: 560, height: 440)
+    public static let panelSize = NSSize(width: 420, height: 480)
     /// Hover delay before a group header expands.
     static let hoverExpandDelay = Duration.milliseconds(180)
     private static let animationDuration = 0.12

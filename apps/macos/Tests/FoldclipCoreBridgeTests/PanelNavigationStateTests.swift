@@ -578,4 +578,113 @@ struct PanelNavigationStateTests {
         #expect(state.groupName(for: workSnippet) == "工作")
         #expect(PanelNavigationState.displayName(forGroupID: "__uncategorized__", rawName: "任意") == "未分组")
     }
+
+    // MARK: - Compact row metadata & presentation
+
+    @MainActor
+    @Test("isGroupChild identifies only expanded group children")
+    func groupChildRows() {
+        let clip = TestFixtures.clip(1)
+        let group = TestFixtures.foldGroup(1, startRank: 10, size: 2)
+        let sGroup = TestFixtures.snippetGroup("work", name: "Work")
+        let snippet = TestFixtures.snippet("a", group: sGroup, title: "Deploy")
+
+        #expect(PanelRow.foldedClip(clip, slot: 1).isGroupChild)
+        #expect(PanelRow.snippet(snippet).isGroupChild)
+
+        #expect(!PanelRow.pinned(clip).isGroupChild)
+        #expect(!PanelRow.recent(clip, slot: 1).isGroupChild)
+        #expect(!PanelRow.foldGroup(group).isGroupChild)
+        #expect(!PanelRow.searchClip(clip).isGroupChild)
+        #expect(!PanelRow.searchSnippet(snippet).isGroupChild)
+        #expect(!PanelRow.snippetGroup(sGroup).isGroupChild)
+    }
+
+    @MainActor
+    @Test("Row shortcutLabel formats ⌘1–⌘0 and switches to 1–0 when plain number selection is enabled")
+    func shortcutLabels() {
+        #expect(PanelRow.shortcutLabel(for: 1, plainNumberKeysEnabled: false) == "⌘1")
+        #expect(PanelRow.shortcutLabel(for: 9, plainNumberKeysEnabled: false) == "⌘9")
+        #expect(PanelRow.shortcutLabel(for: 10, plainNumberKeysEnabled: false) == "⌘0")
+        #expect(PanelRow.shortcutLabel(for: 0, plainNumberKeysEnabled: false) == nil)
+        #expect(PanelRow.shortcutLabel(for: 11, plainNumberKeysEnabled: false) == nil)
+
+        #expect(PanelRow.shortcutLabel(for: 1, plainNumberKeysEnabled: true) == "1")
+        #expect(PanelRow.shortcutLabel(for: 9, plainNumberKeysEnabled: true) == "9")
+        #expect(PanelRow.shortcutLabel(for: 10, plainNumberKeysEnabled: true) == "0")
+        #expect(PanelRow.shortcutLabel(for: 0, plainNumberKeysEnabled: true) == nil)
+        #expect(PanelRow.shortcutLabel(for: 11, plainNumberKeysEnabled: true) == nil)
+    }
+
+    @MainActor
+    @Test("State shortcutLabel follows active digit targets across recent, expanded Fold Group, plain digits, and search")
+    func stateShortcutLabelRouting() {
+        let group = TestFixtures.foldGroup(1, startRank: 12, size: 2)
+        let (state, source) = makeState(
+            pinned: [TestFixtures.clip(100, zone: .pinned)],
+            visible: (1...11).map { TestFixtures.clip($0) },
+            groups: [group]
+        )
+        source.groupClips[1] = [TestFixtures.clip(13), TestFixtures.clip(14)]
+        source.clipsByQuery["clip"] = [TestFixtures.clip(1)]
+
+        // Collapsed history: recent 1..10 get ⌘1..⌘0; pinned, slot 11, and foldGroup get nil.
+        #expect(state.shortcutLabel(for: state.rows[0]) == nil)
+        #expect(state.shortcutLabel(for: state.rows[1]) == "⌘1")
+        #expect(state.shortcutLabel(for: state.rows[10]) == "⌘0")
+        #expect(state.shortcutLabel(for: state.rows[11]) == nil)
+        #expect(state.shortcutLabel(for: state.rows[12]) == nil)
+
+        state.plainNumberKeySelectionEnabled = true
+        #expect(state.shortcutLabel(for: state.rows[1]) == "1")
+        #expect(state.shortcutLabel(for: state.rows[10]) == "0")
+
+        // Expanded Fold Group: foldedClip gets 1..0; recent rows lose digit labels.
+        state.expandFoldGroup(1)
+        let firstFolded = try! #require(state.rows.first { if case .foldedClip = $0 { return true }; return false })
+        #expect(state.shortcutLabel(for: state.rows[1]) == nil)
+        #expect(state.shortcutLabel(for: firstFolded) == "1")
+
+        // Search and snippets modes have no digit shortcuts.
+        state.setSearchText("clip")
+        #expect(state.shortcutLabel(for: state.rows[0]) == nil)
+        state.setSearchText("")
+        state.switchMode(.snippets)
+        state.expandSnippetGroup("work")
+        for row in state.rows {
+            #expect(state.shortcutLabel(for: row) == nil)
+        }
+    }
+
+    @MainActor
+    @Test("PanelRowPresentation normalizes text, supplies readable image labels, previews snippet bodies, and scopes trailing tags")
+    func rowPresentationHelpers() {
+        let multilineText = TestFixtures.clip(1, preview: "  first line\n\tsecond   line  ")
+        #expect(PanelRowPresentation.clipPrimaryText(for: multilineText) == "first line second line")
+
+        let sizedImage = TestFixtures.clip(2, kind: .image, preview: "", imageWidth: 1920, imageHeight: 1080)
+        #expect(PanelRowPresentation.clipPrimaryText(for: sizedImage) == "图片 1920×1080")
+
+        let unsizedImage = TestFixtures.clip(3, kind: .image, preview: "   ", imageWidth: nil, imageHeight: nil)
+        #expect(PanelRowPresentation.clipPrimaryText(for: unsizedImage) == "图片")
+
+        #expect(PanelRowPresentation.snippetBodyPreview(body: "  line 1\n  line 2  ", title: "Deploy") == "line 1 line 2")
+        #expect(PanelRowPresentation.snippetBodyPreview(body: "   \n ", title: "Deploy") == nil)
+        #expect(PanelRowPresentation.snippetBodyPreview(body: "Deploy", title: "Deploy") == nil)
+        let longBody = String(repeating: "a", count: 100)
+        let truncated = PanelRowPresentation.snippetBodyPreview(body: longBody, title: "Title", maxLength: 20)
+        #expect(truncated?.count == 20)
+
+        let clipWithApp = TestFixtures.clip(4, sourceAppName: "  Xcode  ")
+        let clipBlankApp = TestFixtures.clip(5, sourceAppName: "   ")
+        let sGroup = TestFixtures.snippetGroup("work", name: "Work")
+        let snippet = TestFixtures.snippet("a", group: sGroup, title: "Deploy")
+
+        #expect(PanelRowPresentation.trailingTag(for: .recent(clipWithApp, slot: 1), groupName: nil) == "Xcode")
+        #expect(PanelRowPresentation.trailingTag(for: .recent(clipBlankApp, slot: 1), groupName: nil) == nil)
+        #expect(PanelRowPresentation.trailingTag(for: .searchSnippet(snippet), groupName: "Work") == "Work")
+        #expect(PanelRowPresentation.trailingTag(for: .snippet(snippet), groupName: "Work") == nil)
+        #expect(PanelRowPresentation.trailingTag(for: .foldGroup(TestFixtures.foldGroup(0, startRank: 10)), groupName: nil) == nil)
+        #expect(PanelRowPresentation.trailingTag(for: .snippetGroup(sGroup), groupName: nil) == nil)
+    }
 }

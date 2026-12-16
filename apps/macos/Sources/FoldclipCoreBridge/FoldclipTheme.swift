@@ -155,6 +155,17 @@ public enum FoldclipTheme {
                 slotBadgeFillAlpha(isSelected: isSelected, for: colorScheme)
             )
         }
+
+        public static func guideLineAlpha(isSelected: Bool, for colorScheme: ColorScheme) -> CGFloat {
+            if isSelected { return 0.28 }
+            return colorScheme == .dark ? 0.14 : 0.12
+        }
+
+        public static func guideLineColor(isSelected: Bool, for colorScheme: ColorScheme) -> Color {
+            primaryTextColor(isSelected: isSelected).opacity(
+                guideLineAlpha(isSelected: isSelected, for: colorScheme)
+            )
+        }
     }
 }
 
