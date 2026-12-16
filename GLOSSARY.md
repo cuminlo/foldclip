@@ -9,7 +9,7 @@ Foldclip 是一个把剪贴板历史、置顶内容与常用文本片段直接�
 _Avoid_: `sync_dir`, 数据目录, 同步根目录
 
 **Clip**（剪贴条目）:
-用户复制并被 Foldclip 保存的单条文本或图片内容，分为 **History Clip** 与 **Pinned Clip**。
+用户复制并被 Foldclip 保存的单条文本、图片或本机文件引用内容，分为 **History Clip** 与 **Pinned Clip**。
 _Avoid_: 历史项, 剪贴板记录, HistoryItem
 
 **History Clip**（历史条目）:
@@ -19,6 +19,10 @@ _Avoid_: 普通历史, 滚动记录
 **Pinned Clip**（置顶条目）:
 保存在置顶区的 **Clip**，豁免自动清理并在列表顶部优先展示。
 _Avoid_: 收藏项, 固定记录
+
+**File Clip**（文件条目）:
+仅保存在当前设备本地、记录一次复制操作中一个或多个本地文件引用的 **History Clip**，不进入 **Sync Folder**，也不支持置顶。
+_Avoid_: 文件引用, FileReference, 本地文件记录
 
 **Fold Group**（折叠组）:
 历史列表中按固定条数分段折叠的区间（如 `11–20`），用于在未搜索时保持列表紧凑。
@@ -33,7 +37,7 @@ _Avoid_: 代码片段, 模板
 _Avoid_: Folder, Snippet Folder, 片段目录
 
 **Local Cache**（本机缓存）:
-仅存放在当前设备本地、绝不进入 **Sync Folder** 的衍生数据（搜索索引与缩略图），可随时销毁并重建。
+仅存放在当前设备本地、绝不进入 **Sync Folder** 的本地数据（搜索索引、缩略图以及本机 **File Clip**），可随时销毁并重建（重建时同步型内容从 **Sync Folder** 恢复，本机 **File Clip** 一并清空）。
 _Avoid_: database, sync cache
 
 **Sidecar**（伴生元数据）:

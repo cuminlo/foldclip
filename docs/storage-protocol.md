@@ -42,7 +42,7 @@ Foldclip 开箱即用并提供双端默认 **Sync Folder** 路径，同时支持
 
 以下数据必须存放在各操作系统的本机应用目录，严禁写入 **Sync Folder**：
 
-- **Local Cache**（`index.db`、`index.db-wal`、`index.db-shm`、`thumbnails/<hash>.webp`；缩略图按最长边 ≤ 512 px 降采样为 WebP，由后台队列生成，也可通过 `generate_thumbnail` 同步生成）：
+- **Local Cache**（`index.db`、`index.db-wal`、`index.db-shm`、`thumbnails/<hash>.webp`；缩略图按最长边 ≤ 512 px 降采样为 WebP，由后台队列生成，也可通过 `generate_thumbnail` 同步生成；`index.db` 同时承载仅存本机的 **File Clip** 滚动历史，绝不写入 **Sync Folder**，在主动重建本机缓存或切换 **Sync Folder** 时一并清空）：
   - macOS：`~/Library/Caches/com.foldclip.app/`
   - Android：`context.cacheDir/foldclip/`
 - **本机偏好设置**（同步文件夹路径、本机全局快捷键、自动粘贴开关、弹窗位置、本机应用黑名单、Shizuku 开关）：
@@ -196,13 +196,14 @@ fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
   - 每次写入新内容前先计算全内容 BLAKE3 哈希 `H`。
   - **若 `pinned/` 中已存在哈希为 `H` 的 Pinned Clip**：**直接跳过写入 `history/`，且不修改 `pinned/` 原文件**（置顶条目已固定位于列表顶部，零冗余副本、零无谓跨端同步）。
   - **若 `history/` 中已存在哈希为 `H` 的 History Clip（且为标准命名文件）**：先原子写入新时间戳文件并校验成功，再删除旧文件及旧 **Sidecar**，最后更新 **Local Cache**（永远先写新后删旧）。
+  - **File Clip** 按规范化后的有序路径列表计算 BLAKE3 哈希，在 **Local Cache** 内完成去重并刷新时间戳顶置，不产生重复条目。
 - **自动清理**：
   - 启动完成首次 **Reconcile** 延迟 15 秒后，以及每累计新增 20 条 **History Clip** 时节流触发。
-  - 严格限定在 `history/` 内，按时间倒序保留前 `max_items` 条并剔除早于 `now - max_age_days` 的条目；删除对应原始文件、**Sidecar**、索引行及缓存缩略图，并清理变空的 `YYYY-MM-DD/` 目录。
+  - 严格限定在 `history/` 内（同步型 **History Clip**）及 **Local Cache** 内的本机 **File Clip**，共同受 `config.toml` 的 `max_items` 与 `max_age_days` 滚动清理管控；「清空历史记录」时一并清除。同步型条目清理时删除对应原始文件、**Sidecar**、索引行及缓存缩略图，并清理变空的 `YYYY-MM-DD/` 目录。
 
 ### 6.4 **Reconcile**（全量对账）
 
 在 App 冷启动（同步首轮对账）、文件监听防抖、系统休眠唤醒（macOS `NSWorkspace.didWakeNotification`）、Android 切回前台、5 分钟空闲兜底或用户低频排障触发时执行：
-1. **锁外快照与增量比对**：先短暂加锁读取 **Local Cache** 的 `tracked_files` 快照与当前内存态 `mutation_generation` 后立即释放锁；在锁外遍历 **Sync Folder**（仅 `stat` 路径、大小与 `mtime`）并与之比对；
+1. **锁外快照与增量比对**：先短暂加锁读取 **Local Cache** 的 `tracked_files` 快照与当前内存态 `mutation_generation` 后立即释放锁；在锁外遍历 **Sync Folder**（仅 `stat` 路径、大小与 `mtime`）并与之比对；增量比对与删旧清理仅针对来自 **Sync Folder** 的追踪文件，保留 **Local Cache** 中标记为本机专属的 **File Clip** 不被误删；
 2. **分批事务提交与并发写保护**：新增或变更文件在锁外流式读取并计算 BLAKE3、解析元数据与正文（`> 2 MiB` 文本仅截取前 `64 KiB` 索引），再按批次（默认每批最多 `100` 条且受字节上限约束）短暂加锁提交 SQLite 事务、更新索引与缩略图队列并在批次间释放锁；每次提交前校验 `mutation_generation`，若扫描期间发生过本地写入或删除则放弃过期批次并由单飞队列补跑一次；已删文件移除索引与缩略图缓存；
 3. **单飞合并与性能目标**：同一时间最多运行一个后台 **Reconcile** 任务，并发触发与空闲周期检查合并为至多一次后续补跑（过去 5 分钟内已完成过任意一次对账则跳过周期兜底）；1000 个文件的无变更快速 **Reconcile** 目标耗时 `< 50 ms`。
