@@ -71,29 +71,27 @@ public struct MaccyImportResult: Equatable, Sendable {
     }
 }
 
-/// Read-only adapter that snapshots Maccy's SQLite store and converts supported entries into
-/// `ExternalImportClip` values. All writing, dedupe, naming, Sidecar and GC happen in the core
-/// via `FoldclipStore.importExternalBatch`.
-@MainActor
+/// Read-only adapter that snapshots Maccy's SQLite store, loads only the highest-priority BLOB
+/// per entry on demand, and streams converted `ExternalImportClip` chunks into a core
+/// `ExternalImportSession`. All writing, dedupe, naming, Sidecar and GC happen in `foldclip-core`.
 enum MaccyImporter {
-    struct DetectedDatabase: Equatable {
+    struct DetectedDatabase: Equatable, Sendable {
         let url: URL
         let needsAuthorization: Bool
     }
 
-    struct SourceSummary: Equatable {
+    struct SourceSummary: Equatable, Sendable {
         let sourceURL: URL
         let totalEntries: Int
         let pinnedEntries: Int
         let historyEntries: Int
     }
 
-    struct Extraction {
-        let clips: [ExternalImportClip]
+    struct StreamSummary: Equatable, Sendable {
         let skippedUnsupported: Int
     }
 
-    struct ItemRecord {
+    struct ItemRecord: Sendable {
         let primaryKey: Int64
         let application: String?
         let firstCopiedAt: Double?
@@ -101,13 +99,8 @@ enum MaccyImporter {
         let pin: String?
     }
 
-    struct ContentRecord {
-        let type: String
-        let value: Data
-    }
-
     /// Standard Maccy database locations: sandboxed release first, non-sandboxed build fallback.
-    nonisolated static var defaultDatabaseURLs: [URL] {
+    static var defaultDatabaseURLs: [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return [
             home.appendingPathComponent(
@@ -122,7 +115,7 @@ enum MaccyImporter {
     }
 
     /// Returns the first existing regular database file, noting when it cannot be read directly.
-    nonisolated static func detectDatabase(in candidates: [URL]) -> DetectedDatabase? {
+    static func detectDatabase(in candidates: [URL]) -> DetectedDatabase? {
         let fileManager = FileManager.default
         guard let existing = candidates.first(where: { candidate in
             var isDirectory: ObjCBool = false
@@ -171,41 +164,78 @@ enum MaccyImporter {
         }
     }
 
-    // MARK: - Extraction
+    // MARK: - Streaming extraction
 
-    static func extract(from sourceURL: URL) throws -> Extraction {
-        try withSnapshot(of: sourceURL) { snapshotURL in
+    static func stream(
+        from sourceURL: URL,
+        maxClipsPerChunk: Int = ExternalImportChunkBuffer.defaultMaxClipsPerChunk,
+        maxChunkPayloadBytes: Int = ExternalImportChunkBuffer.defaultMaxChunkPayloadBytes,
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil,
+        onClipChunk: ([ExternalImportClip]) throws -> Void
+    ) async throws -> StreamSummary {
+        try await withSnapshotAsync(of: sourceURL) { snapshotURL in
             let database = try openReadOnly(snapshotURL)
             defer { sqlite3_close(database) }
 
             let items = try readItems(from: database)
-            let contentsByItem = try readContents(from: database)
+            var candidatesByItem = try readContentMetadata(from: database)
+            let blobStatement = try prepareContentBlobStatement(in: database)
+            defer { sqlite3_finalize(blobStatement) }
 
-            var clips: [ExternalImportClip] = []
+            var chunkBuffer = ExternalImportChunkBuffer(
+                maxClipsPerChunk: maxClipsPerChunk,
+                maxChunkPayloadBytes: maxChunkPayloadBytes
+            )
             var skippedUnsupported = 0
             var applicationNameCache: [String: String] = [:]
-            for item in items {
-                let contents = contentsByItem[item.primaryKey] ?? []
-                guard let payload = payload(from: contents) else {
-                    skippedUnsupported += 1
-                    continue
+            let total = items.count
+
+            for (index, item) in items.enumerated() {
+                let candidates = candidatesByItem.removeValue(forKey: item.primaryKey) ?? []
+                let payload = try await payload(from: candidates) { contentPK in
+                    try readContentBlob(
+                        primaryKey: contentPK,
+                        statement: blobStatement,
+                        database: database
+                    )
                 }
-                let zone: ClipZone = isNonEmptyPin(item.pin) ? .pinned : .history
-                let createdAtMs = coreDataTimestampToUnixMillis(item.lastCopiedAt)
-                    ?? coreDataTimestampToUnixMillis(item.firstCopiedAt)
-                clips.append(
-                    ExternalImportClip(
-                        zone: zone,
-                        payload: payload,
-                        createdAtMs: createdAtMs,
-                        sidecar: sidecarOption(
+                if let payload {
+                    let clip = autoreleasepool {
+                        let zone: ClipZone = isNonEmptyPin(item.pin) ? .pinned : .history
+                        let createdAtMs = coreDataTimestampToUnixMillis(item.lastCopiedAt)
+                            ?? coreDataTimestampToUnixMillis(item.firstCopiedAt)
+                        let sidecar = sidecarOption(
                             for: item.application,
                             applicationNameCache: &applicationNameCache
                         )
-                    )
-                )
+                        return ExternalImportClip(
+                            zone: zone,
+                            payload: payload,
+                            createdAtMs: createdAtMs,
+                            sidecar: sidecar
+                        )
+                    }
+                    try chunkBuffer.append(clip) { chunk in
+                        try autoreleasepool {
+                            try onClipChunk(chunk)
+                        }
+                    }
+                } else {
+                    skippedUnsupported += 1
+                }
+
+                let processed = index + 1
+                if processed == total || processed.isMultiple(of: 20) {
+                    onProgress?(processed, total)
+                }
             }
-            return Extraction(clips: clips, skippedUnsupported: skippedUnsupported)
+
+            try chunkBuffer.flushRemaining { chunk in
+                try autoreleasepool {
+                    try onClipChunk(chunk)
+                }
+            }
+            return StreamSummary(skippedUnsupported: skippedUnsupported)
         }
     }
 

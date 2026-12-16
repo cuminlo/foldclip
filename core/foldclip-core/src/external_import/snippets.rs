@@ -16,26 +16,21 @@ struct ExistingSnippet {
     body: String,
 }
 
-struct GroupImportState {
+pub(super) struct GroupImportState {
     id: String,
     next_order_base: i32,
     snippets: Vec<ExistingSnippet>,
 }
 
-pub(super) fn import_snippet_group_batches(
+pub(super) fn import_snippet_group_batches_with_index(
     folder: &SyncFolder,
     batches: &[&[ExternalImportSnippetGroup]],
+    groups_by_name: &mut HashMap<String, GroupImportState>,
     execution: &mut ExternalImportExecution,
 ) -> Result<(), FoldclipError> {
-    if batches.iter().all(|groups| groups.is_empty()) {
-        return Ok(());
-    }
-
-    let mut groups_by_name = build_group_index(folder)?;
-
     for groups in batches {
         for input_group in *groups {
-            import_group(folder, &mut groups_by_name, input_group, execution)?;
+            import_group(folder, groups_by_name, input_group, execution)?;
         }
     }
 
@@ -92,7 +87,7 @@ fn import_group(
     Ok(())
 }
 
-fn build_group_index(
+pub(super) fn build_group_index(
     folder: &SyncFolder,
 ) -> Result<HashMap<String, GroupImportState>, FoldclipError> {
     let catalog = scan_snippets(folder)?;

@@ -15,54 +15,84 @@ enum ExternalImportStorageError: Error {
 }
 
 enum ExternalImportStorage {
+    private static let transientDestructor = unsafeBitCast(
+        -1, to: sqlite3_destructor_type.self)
+
     static func withSnapshot<T>(
         of sourceURL: URL,
         temporaryDirectoryPrefix: String,
         mapError: (ExternalImportStorageError) -> any Error,
         body: (URL) throws -> T
     ) throws -> T {
-        do {
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory),
-                !isDirectory.boolValue
-            else {
-                throw mapError(.databaseNotFound)
-            }
-            guard FileManager.default.isReadableFile(atPath: sourceURL.path) else {
-                throw mapError(.authorizationRequired)
-            }
+        let prepared = try prepareSnapshot(
+            of: sourceURL,
+            temporaryDirectoryPrefix: temporaryDirectoryPrefix,
+            mapError: mapError
+        )
+        defer { try? FileManager.default.removeItem(at: prepared.directory) }
+        return try body(prepared.snapshot)
+    }
 
-            let snapshotDirectory = FileManager.default.temporaryDirectory
-                .appendingPathComponent(
-                    "\(temporaryDirectoryPrefix)-\(UUID().uuidString)", isDirectory: true)
-            do {
-                try FileManager.default.createDirectory(
-                    at: snapshotDirectory, withIntermediateDirectories: true)
-            } catch {
-                throw mapSnapshotError(error, map: mapError)
-            }
-            defer { try? FileManager.default.removeItem(at: snapshotDirectory) }
+    static func withSnapshotAsync<T>(
+        of sourceURL: URL,
+        temporaryDirectoryPrefix: String,
+        mapError: (ExternalImportStorageError) -> any Error,
+        body: (URL) async throws -> T
+    ) async throws -> T {
+        let prepared = try prepareSnapshot(
+            of: sourceURL,
+            temporaryDirectoryPrefix: temporaryDirectoryPrefix,
+            mapError: mapError
+        )
+        defer { try? FileManager.default.removeItem(at: prepared.directory) }
+        return try await body(prepared.snapshot)
+    }
 
-            let snapshotURL = snapshotDirectory.appendingPathComponent(
-                sourceURL.lastPathComponent,
-                isDirectory: false
-            )
-            do {
-                try FileManager.default.copyItem(at: sourceURL, to: snapshotURL)
-                for suffix in ["-wal", "-shm"] {
-                    let companion = URL(
-                        fileURLWithPath: sourceURL.path + suffix, isDirectory: false)
-                    if FileManager.default.fileExists(atPath: companion.path) {
-                        let destination = URL(
-                            fileURLWithPath: snapshotURL.path + suffix, isDirectory: false)
-                        try FileManager.default.copyItem(at: companion, to: destination)
-                    }
-                }
-            } catch {
-                throw mapSnapshotError(error, map: mapError)
-            }
-            return try body(snapshotURL)
+    private static func prepareSnapshot(
+        of sourceURL: URL,
+        temporaryDirectoryPrefix: String,
+        mapError: (ExternalImportStorageError) -> any Error
+    ) throws -> (directory: URL, snapshot: URL) {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory),
+            !isDirectory.boolValue
+        else {
+            throw mapError(.databaseNotFound)
         }
+        guard FileManager.default.isReadableFile(atPath: sourceURL.path) else {
+            throw mapError(.authorizationRequired)
+        }
+
+        let snapshotDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "\(temporaryDirectoryPrefix)-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: snapshotDirectory, withIntermediateDirectories: true)
+        } catch {
+            throw mapSnapshotError(error, map: mapError)
+        }
+
+        let snapshotURL = snapshotDirectory.appendingPathComponent(
+            sourceURL.lastPathComponent,
+            isDirectory: false
+        )
+        do {
+            try FileManager.default.copyItem(at: sourceURL, to: snapshotURL)
+            for suffix in ["-wal", "-shm"] {
+                let companion = URL(
+                    fileURLWithPath: sourceURL.path + suffix, isDirectory: false)
+                if FileManager.default.fileExists(atPath: companion.path) {
+                    let destination = URL(
+                        fileURLWithPath: snapshotURL.path + suffix, isDirectory: false)
+                    try FileManager.default.copyItem(at: companion, to: destination)
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: snapshotDirectory)
+            throw mapSnapshotError(error, map: mapError)
+        }
+        return (snapshotDirectory, snapshotURL)
     }
 
     static func openReadOnly(
@@ -80,6 +110,9 @@ enum ExternalImportStorage {
             }
             throw mapError(.unreadableDatabase(message))
         }
+        // Cap the read-only snapshot connection's page cache (~2 MiB) so streaming large BLOB
+        // tables does not retain tens of megabytes of SQLite pages.
+        _ = sqlite3_exec(database, "PRAGMA cache_size = -2000;", nil, nil, nil)
         return database
     }
 
@@ -144,6 +177,39 @@ enum ExternalImportStorage {
             return nil
         }
         return sqlite3_column_int64(statement, index)
+    }
+
+    static func querySingleBlob(
+        statement: OpaquePointer,
+        database: OpaquePointer,
+        bind: (OpaquePointer) -> Void,
+        mapError: (ExternalImportStorageError) -> any Error
+    ) throws -> Data? {
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+        bind(statement)
+        let rc = sqlite3_step(statement)
+        if rc == SQLITE_DONE {
+            sqlite3_reset(statement)
+            return nil
+        }
+        guard rc == SQLITE_ROW else {
+            sqlite3_reset(statement)
+            throw mapError(.queryFailed(errorMessage(database)))
+        }
+        let data = blobColumn(statement, 0)
+        sqlite3_reset(statement)
+        return data
+    }
+
+    static func bindInt64(_ value: Int64, at index: Int32, statement: OpaquePointer) {
+        sqlite3_bind_int64(statement, index, value)
+    }
+
+    static func bindText(_ value: String, at index: Int32, statement: OpaquePointer) {
+        value.withCString { pointer in
+            _ = sqlite3_bind_text(statement, index, pointer, -1, transientDestructor)
+        }
     }
 
     private static func mapSnapshotError(

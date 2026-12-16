@@ -1,8 +1,6 @@
 import AppKit
 import Foundation
 
-extension ClipyImporter.ContentRecord: ExternalImportContentRecord {}
-
 extension ClipyImporter {
     // MARK: - Field conversion
 
@@ -28,7 +26,14 @@ extension ClipyImporter {
 
     // MARK: - Payload conversion
 
-    static func payload(from contents: [ContentRecord]) -> ExternalImportClipPayload? {
-        ExternalImportConversion.payload(from: contents, types: .clipy)
+    static func payload(
+        from candidates: [ExternalImportContentCandidate<String>],
+        loadData: (String) throws -> Data?
+    ) async throws -> ExternalImportClipPayload? {
+        try await ExternalImportConversion.payload(
+            from: candidates,
+            types: .clipy,
+            loadData: loadData
+        )
     }
 }

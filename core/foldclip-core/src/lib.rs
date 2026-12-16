@@ -36,8 +36,8 @@ pub use error::FoldclipError;
 pub use event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
 pub use external_import::{
     import_external_batch, parse_clipy_snippets_xml, ExternalImportClip, ExternalImportClipPayload,
-    ExternalImportExecution, ExternalImportReport, ExternalImportRequest, ExternalImportSnippet,
-    ExternalImportSnippetGroup,
+    ExternalImportExecution, ExternalImportReport, ExternalImportRequest, ExternalImportSession,
+    ExternalImportSnippet, ExternalImportSnippetGroup,
 };
 pub use image_meta::{inspect_image, inspect_image_file, ImageFormat, ImageMetadata};
 pub use local_cache::{

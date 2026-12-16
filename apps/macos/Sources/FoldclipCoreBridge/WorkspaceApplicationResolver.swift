@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 
 /// Resolves local application metadata for UI display without caching large objects.
-@MainActor
 enum WorkspaceApplicationResolver {
     static func applicationURL(forBundleIdentifier bundleIdentifier: String) -> URL? {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)

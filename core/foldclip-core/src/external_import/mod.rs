@@ -6,10 +6,12 @@
 
 mod clips;
 mod clipy_xml;
+mod session;
 mod snippets;
 mod types;
 
 pub use clipy_xml::parse_clipy_snippets_xml;
+pub use session::ExternalImportSession;
 pub use types::{
     ExternalImportClip, ExternalImportClipPayload, ExternalImportExecution, ExternalImportReport,
     ExternalImportRequest, ExternalImportSnippet, ExternalImportSnippetGroup,
@@ -35,18 +37,7 @@ pub fn import_external_batch(
     config: &SyncConfig,
     request: &ExternalImportRequest,
 ) -> Result<ExternalImportExecution, FoldclipError> {
-    let xml_groups = match request.clipy_snippets_xml.as_deref() {
-        Some(xml) => parse_clipy_snippets_xml(xml)?,
-        None => Vec::new(),
-    };
-
-    let mut execution = ExternalImportExecution::new();
-    clips::import_clips(folder, config, &request.clips, &mut execution)?;
-    snippets::import_snippet_group_batches(
-        folder,
-        &[&request.snippet_groups, &xml_groups],
-        &mut execution,
-    )?;
-
-    Ok(execution)
+    let mut session = ExternalImportSession::new(folder.clone(), config.clone());
+    session.import_chunk(request)?;
+    Ok(session.into_execution())
 }

@@ -71,49 +71,43 @@ public struct ClipyImportResult: Equatable, Sendable {
     }
 }
 
-/// Read-only adapter that snapshots Clipy's SQLite store and converts supported entries into
-/// `ExternalImportClip` and `ExternalImportSnippetGroup` values. All writing, dedupe, naming,
-/// Sidecar and GC happen in the core via `FoldclipStore.importExternalBatch`.
-@MainActor
+/// Read-only adapter that snapshots Clipy's SQLite store, loads only the highest-priority BLOB
+/// per history entry on demand, and streams converted `ExternalImportClip` and
+/// `ExternalImportSnippetGroup` chunks into a core `ExternalImportSession`.
 enum ClipyImporter {
-    struct DetectedDatabase: Equatable {
+    private static let maxSnippetGroupsPerChunk = 20
+
+    struct DetectedDatabase: Equatable, Sendable {
         let url: URL
         let needsAuthorization: Bool
     }
 
-    struct SourceSummary: Equatable {
+    struct SourceSummary: Equatable, Sendable {
         let sourceURL: URL
         let historyEntries: Int
         let snippetGroupCount: Int
         let snippetCount: Int
     }
 
-    struct Extraction {
-        let clips: [ExternalImportClip]
-        let snippetGroups: [ExternalImportSnippetGroup]
+    struct StreamSummary: Equatable, Sendable {
         let skippedUnsupported: Int
     }
 
-    struct HistoryRecord {
+    struct HistoryRecord: Sendable {
         let id: String
         let createdAt: Int64?
         let updateAt: Int64?
         let deviceID: String?
     }
 
-    struct ContentRecord {
-        let type: String
-        let value: Data
-    }
-
-    struct SnippetFolderRecord {
+    struct SnippetFolderRecord: Sendable {
         let id: String
         let title: String
         let isEnabled: Bool
         let snippets: [SnippetRecord]
     }
 
-    struct SnippetRecord {
+    struct SnippetRecord: Sendable {
         let folderID: String
         let title: String
         let content: String
@@ -121,7 +115,7 @@ enum ClipyImporter {
     }
 
     /// Standard Clipy 1.4+ database location (`Application Support/<bundle id>/sqlite.db`).
-    nonisolated static var defaultDatabaseURLs: [URL] {
+    static var defaultDatabaseURLs: [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return [
             home.appendingPathComponent(
@@ -133,7 +127,7 @@ enum ClipyImporter {
 
     /// Legacy Clipy 1.2.x Realm stores. Older builds used the app name `Clipy`, while some
     /// installations kept Realm data beside the newer `com.clipy-app.Clipy` SQLite database.
-    nonisolated static var defaultLegacyRealmURLs: [URL] {
+    static var defaultLegacyRealmURLs: [URL] {
         guard let applicationSupport = defaultDatabaseURLs.first?
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -150,7 +144,7 @@ enum ClipyImporter {
     }
 
     /// Returns the first existing regular database file, noting when it cannot be read directly.
-    nonisolated static func detectDatabase(in candidates: [URL]) -> DetectedDatabase? {
+    static func detectDatabase(in candidates: [URL]) -> DetectedDatabase? {
         let fileManager = FileManager.default
         guard
             let existing = candidates.first(where: { candidate in
@@ -168,7 +162,7 @@ enum ClipyImporter {
     }
 
     /// Returns the legacy Realm file when Clipy 1.2.x data exists.
-    nonisolated static func detectLegacyRealm(in candidates: [URL]) -> URL? {
+    static func detectLegacyRealm(in candidates: [URL]) -> URL? {
         detectDatabase(in: candidates)?.url
     }
 
@@ -207,43 +201,87 @@ enum ClipyImporter {
         }
     }
 
-    // MARK: - Extraction
+    // MARK: - Streaming extraction
 
-    static func extract(from sourceURL: URL) throws -> Extraction {
-        try withSnapshot(of: sourceURL) { snapshotURL in
+    static func stream(
+        from sourceURL: URL,
+        maxClipsPerChunk: Int = ExternalImportChunkBuffer.defaultMaxClipsPerChunk,
+        maxChunkPayloadBytes: Int = ExternalImportChunkBuffer.defaultMaxChunkPayloadBytes,
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil,
+        onClipChunk: ([ExternalImportClip]) throws -> Void,
+        onSnippetGroupChunk: ([ExternalImportSnippetGroup]) throws -> Void
+    ) async throws -> StreamSummary {
+        try await withSnapshotAsync(of: sourceURL) { snapshotURL in
             let database = try openReadOnly(snapshotURL)
             defer { sqlite3_close(database) }
 
             let histories = try readHistories(from: database)
-            let contentsByHistory = try readContents(from: database)
+            var candidatesByHistory = try readContentMetadata(from: database)
+            let blobStatement = try prepareContentBlobStatement(in: database)
+            defer { sqlite3_finalize(blobStatement) }
 
-            var clips: [ExternalImportClip] = []
+            var chunkBuffer = ExternalImportChunkBuffer(
+                maxClipsPerChunk: maxClipsPerChunk,
+                maxChunkPayloadBytes: maxChunkPayloadBytes
+            )
             var skippedUnsupported = 0
-            for history in histories {
-                let contents = contentsByHistory[history.id] ?? []
-                guard let payload = payload(from: contents) else {
-                    skippedUnsupported += 1
-                    continue
-                }
-                let createdAtMs =
-                    unixSecondsToUnixMillis(history.createdAt)
-                    ?? unixSecondsToUnixMillis(history.updateAt)
-                clips.append(
-                    ExternalImportClip(
-                        zone: .history,
-                        payload: payload,
-                        createdAtMs: createdAtMs,
-                        sidecar: sidecarOption(deviceID: history.deviceID)
+            let total = histories.count
+
+            for (index, history) in histories.enumerated() {
+                let candidates = candidatesByHistory.removeValue(forKey: history.id) ?? []
+                let payload = try await payload(from: candidates) { assetID in
+                    try readContentBlob(
+                        assetID: assetID,
+                        statement: blobStatement,
+                        database: database
                     )
-                )
+                }
+                if let payload {
+                    let clip = autoreleasepool {
+                        let createdAtMs =
+                            unixSecondsToUnixMillis(history.createdAt)
+                            ?? unixSecondsToUnixMillis(history.updateAt)
+                        return ExternalImportClip(
+                            zone: .history,
+                            payload: payload,
+                            createdAtMs: createdAtMs,
+                            sidecar: sidecarOption(deviceID: history.deviceID)
+                        )
+                    }
+                    try chunkBuffer.append(clip) { chunk in
+                        try autoreleasepool {
+                            try onClipChunk(chunk)
+                        }
+                    }
+                } else {
+                    skippedUnsupported += 1
+                }
+
+                let processed = index + 1
+                if processed == total || processed.isMultiple(of: 20) {
+                    onProgress?(processed, total)
+                }
+            }
+
+            try chunkBuffer.flushRemaining { chunk in
+                try autoreleasepool {
+                    try onClipChunk(chunk)
+                }
             }
 
             let folders = try readSnippetFolders(from: database)
-            return Extraction(
-                clips: clips,
-                snippetGroups: snippetGroups(from: folders),
-                skippedUnsupported: skippedUnsupported
-            )
+            let groups = snippetGroups(from: folders)
+            var start = 0
+            while start < groups.count {
+                let end = min(start + maxSnippetGroupsPerChunk, groups.count)
+                let slice = Array(groups[start..<end])
+                try autoreleasepool {
+                    try onSnippetGroupChunk(slice)
+                }
+                start = end
+            }
+
+            return StreamSummary(skippedUnsupported: skippedUnsupported)
         }
     }
 

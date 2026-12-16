@@ -409,7 +409,7 @@ struct ArchitectureGuardTests {
         // The Swift side must not build Sync Folder paths or know the clip metadata format.
         let forbiddenLiterals = ["\"history/", "\"pinned/", "\"snippets/", ".meta.toml", "created_at_ms", "schema = 1"]
         // File system access is only allowed where the Local Cache is wiped, measured or its location
-        // resolved, or where the Maccy adapter probes/snapshots the user's external Maccy database.
+        // resolved, or where the external importers probe/snapshot the user's external database.
         let allowedDeclarations: Set<String> = [
             "wipeLocalCache",
             "defaultCacheDirectory",
@@ -417,6 +417,8 @@ struct ArchitectureGuardTests {
             "defaultDatabaseURLs",
             "detectDatabase",
             "withSnapshot",
+            "withSnapshotAsync",
+            "prepareSnapshot",
         ]
 
         for file in sourceFiles {

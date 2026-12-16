@@ -6,7 +6,7 @@ use foldclip_core::{
     create_snippet, create_snippet_group, import_external_batch, load_clip_image, load_clip_text,
     parse_clipy_snippets_xml, read_sidecar, scan_clips, scan_snippets, write_text_history_clip,
     ClipOrigin, ClipZone, CreateSnippetGroupRequest, CreateSnippetRequest, ExternalImportClip,
-    ExternalImportClipPayload, ExternalImportRequest, ExternalImportSnippet,
+    ExternalImportClipPayload, ExternalImportRequest, ExternalImportSession, ExternalImportSnippet,
     ExternalImportSnippetGroup, FoldclipError, SidecarOption, SyncConfig, SyncFolder,
     WriteClipOptions,
 };
@@ -450,4 +450,178 @@ fn invalid_clipy_xml_aborts_before_writing_any_clips() {
         .into_iter()
         .flatten()
         .any(|_| true));
+}
+
+#[test]
+fn external_import_session_deduplicates_clips_and_merges_snippets_across_chunks() {
+    let temp = TempDir::new().expect("temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    write_text_history_clip(
+        &folder,
+        &config,
+        "preexisting history",
+        &WriteClipOptions {
+            created_at_ms: Some(BASE_MS - 5_000),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("seed existing clip");
+
+    let mut session = ExternalImportSession::new(folder.clone(), config.clone());
+
+    // Chunk 1: one preexisting duplicate, one new history, one new pinned, and one snippet group.
+    session
+        .import_chunk(&ExternalImportRequest {
+            clips: vec![
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("preexisting history".to_owned()),
+                    created_at_ms: Some(BASE_MS),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("chunk one history".to_owned()),
+                    created_at_ms: Some(BASE_MS + 1_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::Pinned,
+                    payload: ExternalImportClipPayload::Text("chunk one pinned".to_owned()),
+                    created_at_ms: Some(BASE_MS + 2_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            ],
+            snippet_groups: vec![ExternalImportSnippetGroup {
+                name: "Shared".to_owned(),
+                order: Some(1),
+                enabled: true,
+                snippets: vec![ExternalImportSnippet {
+                    title: "Greeting".to_owned(),
+                    body: "Hello v1".to_owned(),
+                    order: Some(1),
+                    enabled: true,
+                }],
+            }],
+            clipy_snippets_xml: None,
+        })
+        .expect("chunk 1 succeeds");
+
+    // Chunk 2: duplicates chunk 1 history, duplicates chunk 1 pinned as history (cross-zone),
+    // adds one new image clip, and merges into "Shared" snippet group with duplicate + colliding title.
+    session
+        .import_chunk(&ExternalImportRequest {
+            clips: vec![
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("chunk one history".to_owned()),
+                    created_at_ms: Some(BASE_MS + 3_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("chunk one pinned".to_owned()),
+                    created_at_ms: Some(BASE_MS + 4_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Image(SAMPLE_PNG.to_vec()),
+                    created_at_ms: Some(BASE_MS + 5_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            ],
+            snippet_groups: vec![ExternalImportSnippetGroup {
+                name: "Shared".to_owned(),
+                order: Some(2),
+                enabled: true,
+                snippets: vec![
+                    ExternalImportSnippet {
+                        title: "Greeting".to_owned(),
+                        body: "Hello v1".to_owned(),
+                        order: Some(1),
+                        enabled: true,
+                    },
+                    ExternalImportSnippet {
+                        title: "Greeting".to_owned(),
+                        body: "Hello v2".to_owned(),
+                        order: Some(2),
+                        enabled: true,
+                    },
+                ],
+            }],
+            clipy_snippets_xml: None,
+        })
+        .expect("chunk 2 succeeds");
+
+    let execution = session.into_execution();
+    assert_eq!(execution.report.history_clips_imported, 2);
+    assert_eq!(execution.report.pinned_clips_imported, 1);
+    assert_eq!(execution.report.clips_deduplicated, 3);
+    assert_eq!(execution.report.clips_skipped, 0);
+    assert_eq!(execution.report.snippet_groups_created, 1);
+    assert_eq!(execution.report.snippet_groups_merged, 1);
+    assert_eq!(execution.report.snippets_imported, 2);
+    assert_eq!(execution.report.snippets_deduplicated, 1);
+
+    let scanned = scan_clips(&folder, &config).expect("scan clips");
+    assert_eq!(scanned.clips.len(), 4);
+    let catalog = scan_snippets(&folder).expect("scan snippets");
+    assert_eq!(catalog.groups.len(), 1);
+    assert_eq!(catalog.snippets.len(), 2);
+    let titles: Vec<&str> = catalog
+        .snippets
+        .iter()
+        .map(|s| s.summary.title.as_str())
+        .collect();
+    assert!(titles.contains(&"Greeting"));
+    assert!(titles.contains(&"Greeting (2)"));
+}
+
+#[test]
+fn external_import_session_preserves_prior_chunks_when_later_chunk_fails() {
+    let temp = TempDir::new().expect("temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    let mut session = ExternalImportSession::new(folder.clone(), config.clone());
+    session
+        .import_chunk(&ExternalImportRequest {
+            clips: vec![ExternalImportClip {
+                zone: ClipZone::History,
+                payload: ExternalImportClipPayload::Text("persisted before error".to_owned()),
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Disabled,
+            }],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        })
+        .expect("chunk 1 succeeds");
+
+    let err = session
+        .import_chunk(&ExternalImportRequest {
+            clips: vec![ExternalImportClip {
+                zone: ClipZone::History,
+                payload: ExternalImportClipPayload::Text(
+                    "should not write in failing chunk".to_owned(),
+                ),
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            }],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: Some("<folders><unclosed>".to_owned()),
+        })
+        .expect_err("chunk 2 malformed XML fails");
+    assert!(matches!(err, FoldclipError::InvalidInput(_)));
+
+    assert_eq!(session.report().history_clips_imported, 1);
+    assert_eq!(session.written_relative_paths().len(), 1);
+    let scanned = scan_clips(&folder, &config).expect("scan clips");
+    assert_eq!(scanned.clips.len(), 1);
+    assert_eq!(
+        load_clip_text(&folder, &config, &scanned.clips[0].relative_path).expect("load text"),
+        "persisted before error"
+    );
 }

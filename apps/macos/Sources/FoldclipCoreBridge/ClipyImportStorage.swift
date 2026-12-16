@@ -57,18 +57,22 @@ extension ClipyImporter {
         return histories
     }
 
-    static func readContents(from database: OpaquePointer) throws -> [String: [ContentRecord]] {
-        // INNER JOIN drops dangling assets whose history row no longer exists.
+    static func readContentMetadata(
+        from database: OpaquePointer
+    ) throws -> [String: [ExternalImportContentCandidate<String>]] {
+        // INNER JOIN drops dangling assets whose history row no longer exists;
+        // omit `data` BLOBs here so only the winning format BLOB is read per item.
         let sql = """
-            SELECT a."pasteboardHistoryID", a."pasteboardType", a."data"
+            SELECT a."pasteboardHistoryID", a."id", a."pasteboardType"
             FROM "pasteboardHistoryAssets" a
             INNER JOIN "pasteboardHistories" h ON a."pasteboardHistoryID" = h."id"
+            WHERE a."data" IS NOT NULL
             ORDER BY a."pasteboardHistoryID", a."index", a."id"
             """
         let statement = try prepare(sql, in: database)
         defer { sqlite3_finalize(statement) }
 
-        var contentsByHistory: [String: [ContentRecord]] = [:]
+        var candidatesByHistory: [String: [ExternalImportContentCandidate<String>]] = [:]
         while true {
             let rc = sqlite3_step(statement)
             if rc == SQLITE_DONE {
@@ -78,16 +82,33 @@ extension ClipyImporter {
                 throw ClipyImportError.queryFailed(errorMessage(database))
             }
             guard let historyID = stringColumn(statement, 0),
-                let type = stringColumn(statement, 1),
-                let value = blobColumn(statement, 2)
+                let assetID = stringColumn(statement, 1),
+                let type = stringColumn(statement, 2)
             else {
                 continue
             }
-            contentsByHistory[historyID, default: []].append(
-                ContentRecord(type: type, value: value)
+            candidatesByHistory[historyID, default: []].append(
+                ExternalImportContentCandidate(id: assetID, type: type)
             )
         }
-        return contentsByHistory
+        return candidatesByHistory
+    }
+
+    static func prepareContentBlobStatement(in database: OpaquePointer) throws -> OpaquePointer {
+        try prepare("SELECT \"data\" FROM \"pasteboardHistoryAssets\" WHERE \"id\" = ?", in: database)
+    }
+
+    static func readContentBlob(
+        assetID: String,
+        statement: OpaquePointer,
+        database: OpaquePointer
+    ) throws -> Data? {
+        try ExternalImportStorage.querySingleBlob(
+            statement: statement,
+            database: database,
+            bind: { ExternalImportStorage.bindText(assetID, at: 1, statement: $0) },
+            mapError: { ClipyImportError($0) }
+        )
     }
 
     static func readSnippetFolders(from database: OpaquePointer) throws -> [SnippetFolderRecord] {
@@ -199,6 +220,18 @@ extension ClipyImporter {
         )
     }
 
+    static func withSnapshotAsync<T>(
+        of sourceURL: URL,
+        body: (URL) async throws -> T
+    ) async throws -> T {
+        try await ExternalImportStorage.withSnapshotAsync(
+            of: sourceURL,
+            temporaryDirectoryPrefix: "foldclip-clipy",
+            mapError: { ClipyImportError($0) },
+            body: body
+        )
+    }
+
     static func openReadOnly(_ snapshotURL: URL) throws -> OpaquePointer {
         try ExternalImportStorage.openReadOnly(snapshotURL, mapError: { ClipyImportError($0) })
     }
@@ -213,10 +246,6 @@ extension ClipyImporter {
 
     private static func stringColumn(_ statement: OpaquePointer, _ index: Int32) -> String? {
         ExternalImportStorage.stringColumn(statement, index)
-    }
-
-    private static func blobColumn(_ statement: OpaquePointer, _ index: Int32) -> Data? {
-        ExternalImportStorage.blobColumn(statement, index)
     }
 
     private static func integerColumn(_ statement: OpaquePointer, _ index: Int32) -> Int64? {

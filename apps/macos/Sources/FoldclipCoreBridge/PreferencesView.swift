@@ -102,8 +102,10 @@ private struct GeneralTab: View {
                     }
                     HStack(spacing: FoldclipTheme.Spacing.sm) {
                         Button("选择目录…") { chooseSyncFolder() }
+                            .disabled(model.isImporting)
                         if model.preferences.preferences.customSyncFolderPath != nil {
                             Button("恢复默认") { model.useDefaultSyncFolder() }
+                                .disabled(model.isImporting)
                         }
                     }
                 }
@@ -429,6 +431,7 @@ private struct SyncStorageTab: View {
                 }
                 statRow("占用空间", value: ByteCountFormatter.string(fromByteCount: model.localCacheBytes, countStyle: .file))
                 Button("重建本机缓存") { perform(model) { try model.rebuildLocalCache() } }
+                    .disabled(model.isImporting)
                     .help("根据同步文件夹重新建立搜索索引，缩略图会在后台重新生成。")
             }
             Section("数据导入") {
@@ -446,6 +449,15 @@ private struct SyncStorageTab: View {
                     }
                     Button("导入 Clipy snippets.xml…") { chooseClipySnippetsFile() }
                         .disabled(model.isImporting)
+                }
+                if model.isImporting {
+                    HStack(spacing: FoldclipTheme.Spacing.sm) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(model.importProgressMessage ?? "正在导入数据…")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if model.maccyImportNeedsAuthorization {
                     Text("无法直接读取 Maccy 数据，点击「从 Maccy 导入」后将打开文件选择器，请选择 Storage.sqlite 以授权访问。")
@@ -497,7 +509,7 @@ private struct SyncStorageTab: View {
             cancel: model.cancelMaccyImport,
             confirm: {
                 model.isMaccyImportPresented = false
-                _ = try? model.confirmMaccyImport()
+                model.startMaccyImport()
             }
         )
         .externalImportAlert(
@@ -507,7 +519,7 @@ private struct SyncStorageTab: View {
             cancel: model.cancelClipyImport,
             confirm: {
                 model.isClipyImportPresented = false
-                _ = try? model.confirmClipyImport()
+                model.startClipyImport()
             }
         )
     }

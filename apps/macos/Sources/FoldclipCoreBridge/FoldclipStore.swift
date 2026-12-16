@@ -442,6 +442,10 @@ public final class FoldclipStore {
 
     // MARK: - External Import
 
+    public func beginExternalImportSession() throws -> ExternalImportSession {
+        try requireEngine().beginExternalImport()
+    }
+
     @discardableResult
     public func importExternalBatch(_ request: ExternalImportRequest) throws -> ExternalImportReport {
         let report = try requireEngine().importExternalBatch(request: request)
