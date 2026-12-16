@@ -72,6 +72,11 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
 
     private static let legacyV1OpenHistoryDefault = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
     private static let legacyV1OpenSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.control, .shift])
+    private static let migrationFlagKey = CodingUserInfoKey(rawValue: "LocalPreferences.migrationFlag")!
+
+    private final class MigrationFlag {
+        var didMigrate = false
+    }
 
     /// Password managers and keychain tools whose clipboard writes are never recorded.
     public static let builtInBlockedBundleIdentifiers: [String] = [
@@ -182,6 +187,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
                 hotkeys.openSnippets = .openSnippetsDefault
             }
             schemaVersion = Self.currentSchemaVersion
+            (decoder.userInfo[Self.migrationFlagKey] as? MigrationFlag)?.didMigrate = true
         }
     }
 
@@ -208,10 +214,20 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> LocalPreferences {
+        loadWithMigrationStatus(from: defaults).preferences
+    }
+
+    static func loadWithMigrationStatus(from defaults: UserDefaults = .standard) -> (preferences: LocalPreferences, didMigrate: Bool) {
         guard let data = defaults.data(forKey: defaultsKey) else {
-            return LocalPreferences()
+            return (LocalPreferences(), false)
         }
-        return (try? JSONDecoder().decode(LocalPreferences.self, from: data)) ?? LocalPreferences()
+        let decoder = JSONDecoder()
+        let flag = MigrationFlag()
+        decoder.userInfo[migrationFlagKey] = flag
+        guard let decoded = try? decoder.decode(LocalPreferences.self, from: data) else {
+            return (LocalPreferences(), false)
+        }
+        return (decoded, flag.didMigrate)
     }
 }
 
@@ -225,16 +241,11 @@ public final class LocalPreferencesStore {
     private let defaults: UserDefaults
     public private(set) var preferences: LocalPreferences
 
-    private struct SchemaVersionProbe: Decodable {
-        let schemaVersion: Int?
-    }
-
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.preferences = LocalPreferences.load(from: defaults)
-        if let data = defaults.data(forKey: LocalPreferences.defaultsKey),
-           let persistedVersion = (try? JSONDecoder().decode(SchemaVersionProbe.self, from: data))?.schemaVersion,
-           persistedVersion < LocalPreferences.currentSchemaVersion {
+        let (loaded, didMigrate) = LocalPreferences.loadWithMigrationStatus(from: defaults)
+        self.preferences = loaded
+        if didMigrate {
             persist()
         }
     }
