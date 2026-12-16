@@ -619,6 +619,7 @@ struct PreferencesViewModelTests {
         let summary1 = try #require(model.importSummaryMessage)
         #expect(summary1.contains("新建分组 1 个"))
         #expect(summary1.contains("新增片段 2 条"))
+        #expect(model.statusMessage == nil)
         #expect(model.stats?.snippetGroupCount == 1)
         #expect(model.stats?.snippetCount == 2)
         #expect(store.snippets.contains { $0.summary.title == "签名" && $0.body == "  第一行\n\t第二行\n  " })
@@ -651,6 +652,12 @@ struct PreferencesViewModelTests {
         #expect(model.stats?.snippetGroupCount == 1)
         #expect(model.stats?.snippetCount == 3)
         #expect(store.snippets.contains { $0.summary.title == "签名 (2)" && $0.body == "新版本签名" })
+
+        // Switching Sync Folder clears import feedback from the previous folder.
+        model.switchSyncFolder(to: fixture.folderB)
+        #expect(model.importSummaryMessage == nil)
+        #expect(model.importErrorMessage == nil)
+        #expect(model.lastImportReport == nil)
     }
 
     @Test("Importing malformed or missing Clipy snippets.xml surfaces error feedback and leaves state intact")

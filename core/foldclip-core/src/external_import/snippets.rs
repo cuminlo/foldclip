@@ -1,86 +1,94 @@
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
 
-use super::{ExternalImportReport, ExternalImportSnippet, ExternalImportSnippetGroup};
+use super::{ExternalImportExecution, ExternalImportSnippet, ExternalImportSnippetGroup};
 use crate::error::FoldclipError;
-use crate::model::SnippetGroup;
 use crate::snippet::{
-    build_group_metadata_override, create_snippet, create_snippet_group,
-    default_group_order_and_name, format_prefixed_name, sanitize_fs_segment, scan_snippets,
-    write_folder_metadata, CreateSnippetGroupRequest, CreateSnippetRequest,
-    DEFAULT_GROUP_FALLBACK_DIR, DEFAULT_SORT_ORDER, UNCATEGORIZED_GROUP_ID,
+    create_snippet, create_unique_snippet_group, scan_snippets, CreateSnippetGroupRequest,
+    CreateSnippetRequest, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID,
 };
-use crate::sync_folder::{should_ignore_path, SyncFolder, SNIPPETS_DIR_NAME};
+use crate::sync_folder::SyncFolder;
 
 const FALLBACK_SNIPPET_TITLE: &str = "未命名片段";
+
+struct ExistingSnippet {
+    title: String,
+    body: String,
+}
 
 struct GroupImportState {
     id: String,
     next_order_base: i32,
-    snippets: Vec<(String, String)>,
+    snippets: Vec<ExistingSnippet>,
 }
 
-pub(super) fn import_snippet_groups(
+pub(super) fn import_snippet_group_batches(
     folder: &SyncFolder,
-    groups: &[ExternalImportSnippetGroup],
-    report: &mut ExternalImportReport,
-    written_relative_paths: &mut Vec<String>,
+    batches: &[&[ExternalImportSnippetGroup]],
+    execution: &mut ExternalImportExecution,
 ) -> Result<(), FoldclipError> {
-    if groups.is_empty() {
+    if batches.iter().all(|groups| groups.is_empty()) {
         return Ok(());
     }
 
     let mut groups_by_name = build_group_index(folder)?;
 
-    for input_group in groups {
-        let trimmed_name = input_group.name.trim();
-        if trimmed_name.is_empty() {
-            report.snippets_skipped += input_group.snippets.len();
-            continue;
+    for groups in batches {
+        for input_group in *groups {
+            import_group(folder, &mut groups_by_name, input_group, execution)?;
         }
-
-        let is_merged = groups_by_name.contains_key(trimmed_name);
-        let state = if let Some(existing) = groups_by_name.get_mut(trimmed_name) {
-            report.snippet_groups_merged += 1;
-            existing
-        } else {
-            let created = create_unique_snippet_group(
-                folder,
-                trimmed_name,
-                input_group.order,
-                input_group.enabled,
-            )?;
-            report.snippet_groups_created += 1;
-            groups_by_name.insert(
-                trimmed_name.to_owned(),
-                GroupImportState {
-                    id: created.id,
-                    next_order_base: 0,
-                    snippets: Vec::new(),
-                },
-            );
-            groups_by_name
-                .get_mut(trimmed_name)
-                .expect("just inserted snippet group state")
-        };
-
-        let order_base = if is_merged { state.next_order_base } else { 0 };
-        for input_snippet in &input_group.snippets {
-            import_single_snippet(
-                folder,
-                state,
-                input_snippet,
-                order_base,
-                report,
-                written_relative_paths,
-            )?;
-        }
-
-        state.next_order_base =
-            max_explicit_order(state.next_order_base, &input_group.snippets, order_base);
     }
 
+    Ok(())
+}
+
+fn import_group(
+    folder: &SyncFolder,
+    groups_by_name: &mut HashMap<String, GroupImportState>,
+    input_group: &ExternalImportSnippetGroup,
+    execution: &mut ExternalImportExecution,
+) -> Result<(), FoldclipError> {
+    let trimmed_name = input_group.name.trim();
+    if trimmed_name.is_empty() {
+        execution.report.snippets_skipped += input_group.snippets.len();
+        return Ok(());
+    }
+
+    let (state, is_merged) = match groups_by_name.entry(trimmed_name.to_owned()) {
+        Entry::Occupied(entry) => {
+            execution.report.snippet_groups_merged += 1;
+            (entry.into_mut(), true)
+        }
+        Entry::Vacant(entry) => {
+            let created = create_unique_snippet_group(
+                folder,
+                &CreateSnippetGroupRequest {
+                    name: trimmed_name.to_owned(),
+                    order: input_group.order,
+                    enabled: input_group.enabled,
+                },
+            )?;
+            let meta_rel = format!("{}/{FOLDER_META_FILE_NAME}", created.id);
+            if folder.root().join(&meta_rel).is_file() {
+                execution.written_relative_paths.push(meta_rel);
+            }
+            execution.report.snippet_groups_created += 1;
+            let state = entry.insert(GroupImportState {
+                id: created.id,
+                next_order_base: 0,
+                snippets: Vec::new(),
+            });
+            (state, false)
+        }
+    };
+
+    let order_base = if is_merged { state.next_order_base } else { 0 };
+    for input_snippet in &input_group.snippets {
+        import_single_snippet(folder, state, input_snippet, order_base, execution)?;
+    }
+
+    state.next_order_base =
+        max_explicit_order(state.next_order_base, &input_group.snippets, order_base);
     Ok(())
 }
 
@@ -89,7 +97,7 @@ fn build_group_index(
 ) -> Result<HashMap<String, GroupImportState>, FoldclipError> {
     let catalog = scan_snippets(folder)?;
     let mut max_order_by_group: HashMap<String, i32> = HashMap::new();
-    let mut snippets_by_group: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut snippets_by_group: HashMap<String, Vec<ExistingSnippet>> = HashMap::new();
 
     for snippet in catalog.snippets {
         let group_id = snippet.summary.group_id;
@@ -104,7 +112,10 @@ fn build_group_index(
         snippets_by_group
             .entry(group_id)
             .or_default()
-            .push((snippet.summary.title, snippet.body));
+            .push(ExistingSnippet {
+                title: snippet.summary.title,
+                body: snippet.body,
+            });
     }
 
     let mut by_name: HashMap<String, GroupImportState> = HashMap::new();
@@ -138,78 +149,16 @@ fn build_group_index(
     Ok(by_name)
 }
 
-fn create_unique_snippet_group(
-    folder: &SyncFolder,
-    name: &str,
-    order: Option<i32>,
-    enabled: bool,
-) -> Result<SnippetGroup, FoldclipError> {
-    let request = CreateSnippetGroupRequest {
-        name: name.to_owned(),
-        order,
-        enabled,
-    };
-    match create_snippet_group(folder, &request) {
-        Ok(group) => Ok(group),
-        Err(FoldclipError::AlreadyExists(_)) => {
-            create_suffixed_snippet_group(folder, name, order, enabled)
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn create_suffixed_snippet_group(
-    folder: &SyncFolder,
-    name: &str,
-    order: Option<i32>,
-    enabled: bool,
-) -> Result<SnippetGroup, FoldclipError> {
-    let safe_stem = sanitize_fs_segment(name, DEFAULT_GROUP_FALLBACK_DIR);
-    let base_dir = format_prefixed_name(order, &safe_stem);
-    let snippets_root = folder.snippets_dir();
-    fs::create_dir_all(&snippets_root)?;
-
-    let mut suffix = 2u32;
-    let dir_segment = loop {
-        let candidate = format!("{base_dir}-{suffix}");
-        let rel = format!("{SNIPPETS_DIR_NAME}/{candidate}");
-        if !snippets_root.join(&candidate).exists() && !should_ignore_path(Path::new(&rel)) {
-            break candidate;
-        }
-        suffix += 1;
-    };
-
-    let dir_path = snippets_root.join(&dir_segment);
-    fs::create_dir_all(&dir_path)?;
-
-    let (default_order, default_name) = default_group_order_and_name(&dir_segment);
-    if let Some(meta) =
-        build_group_metadata_override(name, &default_name, order, default_order, enabled)
-    {
-        write_folder_metadata(&dir_path, &meta)?;
-    }
-
-    Ok(SnippetGroup {
-        id: format!("{SNIPPETS_DIR_NAME}/{dir_segment}"),
-        name: name.to_owned(),
-        dir_name: dir_segment,
-        order: order.or(default_order).unwrap_or(DEFAULT_SORT_ORDER),
-        enabled,
-        snippet_count: 0,
-    })
-}
-
 fn import_single_snippet(
     folder: &SyncFolder,
     state: &mut GroupImportState,
     input: &ExternalImportSnippet,
     order_base: i32,
-    report: &mut ExternalImportReport,
-    written_relative_paths: &mut Vec<String>,
+    execution: &mut ExternalImportExecution,
 ) -> Result<(), FoldclipError> {
     let trimmed_title = input.title.trim();
     if trimmed_title.is_empty() && input.body.is_empty() {
-        report.snippets_skipped += 1;
+        execution.report.snippets_skipped += 1;
         return Ok(());
     }
     let base_title = if trimmed_title.is_empty() {
@@ -220,18 +169,11 @@ fn import_single_snippet(
 
     let Some(resolved_title) = resolve_snippet_title(&state.snippets, base_title, &input.body)
     else {
-        report.snippets_deduplicated += 1;
+        execution.report.snippets_deduplicated += 1;
         return Ok(());
     };
 
-    let resolved_order = input.order.map(|ord| {
-        if order_base > 0 && ord >= 0 {
-            order_base.saturating_add(ord)
-        } else {
-            ord
-        }
-    });
-
+    let resolved_order = resolve_snippet_order(input.order, order_base);
     let created = create_snippet(
         folder,
         &CreateSnippetRequest {
@@ -243,9 +185,14 @@ fn import_single_snippet(
         },
     )?;
 
-    written_relative_paths.push(created.summary.relative_path);
-    state.snippets.push((resolved_title, input.body.clone()));
-    report.snippets_imported += 1;
+    execution
+        .written_relative_paths
+        .push(created.summary.relative_path);
+    state.snippets.push(ExistingSnippet {
+        title: resolved_title,
+        body: input.body.clone(),
+    });
+    execution.report.snippets_imported += 1;
     Ok(())
 }
 
@@ -253,18 +200,18 @@ fn import_single_snippet(
 /// suffixed) and identical body; otherwise returns the unique title (`base_title` or
 /// `base_title (2)`, ...).
 fn resolve_snippet_title(
-    existing: &[(String, String)],
+    existing: &[ExistingSnippet],
     base_title: &str,
     body: &str,
 ) -> Option<String> {
     if existing
         .iter()
-        .any(|(title, existing_body)| title == base_title && existing_body == body)
+        .any(|item| item.title == base_title && item.body == body)
     {
         return None;
     }
 
-    if !existing.iter().any(|(title, _)| title == base_title) {
+    if !existing.iter().any(|item| item.title == base_title) {
         return Some(base_title.to_owned());
     }
 
@@ -273,15 +220,25 @@ fn resolve_snippet_title(
         let candidate = format!("{base_title} ({suffix})");
         if existing
             .iter()
-            .any(|(title, existing_body)| title == &candidate && existing_body == body)
+            .any(|item| item.title == candidate && item.body == body)
         {
             return None;
         }
-        if !existing.iter().any(|(title, _)| title == &candidate) {
+        if !existing.iter().any(|item| item.title == candidate) {
             return Some(candidate);
         }
         suffix += 1;
     }
+}
+
+fn resolve_snippet_order(order: Option<i32>, order_base: i32) -> Option<i32> {
+    order.map(|ord| {
+        if order_base > 0 && ord >= 0 {
+            order_base.saturating_add(ord)
+        } else {
+            ord
+        }
+    })
 }
 
 fn max_explicit_order(
@@ -291,13 +248,8 @@ fn max_explicit_order(
 ) -> i32 {
     let mut max_val = current_max;
     for snippet in imported_snippets {
-        if let Some(ord) = snippet.order {
-            if ord >= 0 {
-                let effective = if order_base > 0 {
-                    order_base.saturating_add(ord)
-                } else {
-                    ord
-                };
+        if let Some(effective) = resolve_snippet_order(snippet.order, order_base) {
+            if effective >= 0 {
                 max_val = max_val.max(effective);
             }
         }

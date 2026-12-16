@@ -90,14 +90,7 @@ fn parse_folder_element(
 
         let (tag_name, self_closing) = reader.read_open_tag()?;
         match tag_name.as_str() {
-            "title" => {
-                let text = if self_closing {
-                    String::new()
-                } else {
-                    reader.read_text_element("title")?
-                };
-                title = Some(text);
-            }
+            "title" => title = Some(reader.read_tag_text("title", self_closing)?),
             "snippets" => {
                 if !self_closing {
                     parse_snippets_element(reader, &mut snippets)?;
@@ -175,22 +168,8 @@ fn parse_snippet_element(
 
         let (tag_name, self_closing) = reader.read_open_tag()?;
         match tag_name.as_str() {
-            "title" => {
-                let text = if self_closing {
-                    String::new()
-                } else {
-                    reader.read_text_element("title")?
-                };
-                title = Some(text);
-            }
-            "content" => {
-                let text = if self_closing {
-                    String::new()
-                } else {
-                    reader.read_text_element("content")?
-                };
-                body = Some(text);
-            }
+            "title" => title = Some(reader.read_tag_text("title", self_closing)?),
+            "content" => body = Some(reader.read_tag_text("content", self_closing)?),
             _ => {
                 if !self_closing {
                     reader.skip_element(&tag_name)?;
@@ -370,7 +349,7 @@ impl<'a> XmlReader<'a> {
                     prev_was_slash = true;
                 }
                 c if c.is_ascii_whitespace() => {
-                    // Preserve `prev_was_slash`? In XML `/>` cannot have whitespace between `/` and `>`.
+                    // In XML, `/>` cannot contain whitespace between `/` and `>`.
                     prev_was_slash = false;
                 }
                 _ => {
@@ -422,6 +401,18 @@ impl<'a> XmlReader<'a> {
             ));
         }
         Ok(name.to_owned())
+    }
+
+    fn read_tag_text(
+        &mut self,
+        tag_name: &str,
+        self_closing: bool,
+    ) -> Result<String, FoldclipError> {
+        if self_closing {
+            Ok(String::new())
+        } else {
+            self.read_text_element(tag_name)
+        }
     }
 
     fn read_text_element(&mut self, tag_name: &str) -> Result<String, FoldclipError> {

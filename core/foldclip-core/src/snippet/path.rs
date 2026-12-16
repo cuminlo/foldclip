@@ -13,7 +13,7 @@ use crate::sync_folder::{should_ignore_path, SNIPPETS_DIR_NAME};
 
 /// Maximum UTF-8 `Snippet` file size read into memory (10 MiB, matching the text clip cap).
 pub(super) const SNIPPET_READ_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
-pub(crate) const DEFAULT_GROUP_FALLBACK_DIR: &str = "group";
+pub(super) const DEFAULT_GROUP_FALLBACK_DIR: &str = "group";
 const DEFAULT_SNIPPET_FALLBACK_STEM: &str = "snippet";
 
 pub(super) fn read_bounded_utf8_file(
@@ -55,7 +55,7 @@ pub(super) fn read_bounded_utf8_file(
     Ok(content)
 }
 
-pub(crate) fn build_group_metadata_override(
+pub(super) fn build_group_metadata_override(
     name: &str,
     default_name: &str,
     order: Option<i32>,
@@ -91,7 +91,7 @@ pub(super) fn require_non_blank<'a>(raw: &'a str, label: &str) -> Result<&'a str
     Ok(trimmed)
 }
 
-pub(crate) fn format_prefixed_name(order: Option<i32>, stem: &str) -> String {
+pub(super) fn format_prefixed_name(order: Option<i32>, stem: &str) -> String {
     match order {
         Some(n) if n >= 0 => format!("{n:02}_{stem}"),
         _ => stem.to_owned(),
@@ -107,7 +107,7 @@ pub(super) fn parse_snippet_filename(filename: &str) -> (Option<i32>, String) {
     (order, title.to_owned())
 }
 
-pub(crate) fn default_group_order_and_name(dir_rel_posix: &str) -> (Option<i32>, String) {
+pub(super) fn default_group_order_and_name(dir_rel_posix: &str) -> (Option<i32>, String) {
     let mut parts = Vec::new();
     let mut effective_order = None;
     for segment in dir_rel_posix.split('/') {
@@ -208,7 +208,7 @@ fn validate_relative_segments(raw_path: &str) -> Result<Vec<&str>, FoldclipError
     Ok(segments)
 }
 
-pub(crate) fn sanitize_fs_segment(raw: &str, fallback: &str) -> String {
+pub(super) fn sanitize_fs_segment(raw: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.trim().chars() {
         if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() {

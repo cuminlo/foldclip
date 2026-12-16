@@ -1,48 +1,73 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use super::{ExternalImportClip, ExternalImportClipPayload, ExternalImportReport};
+use super::{ExternalImportClip, ExternalImportClipPayload, ExternalImportExecution};
 use crate::clip::{
-    blake3_file_hex, blake3_hex, current_utc_millis, history_relative_path, non_empty_trimmed,
-    pinned_relative_path, remove_file_if_exists, to_posix_relative_path, SidecarOption,
-    BYTES_PER_MIB,
+    blake3_hex, check_payload_size, current_utc_millis, history_relative_path,
+    pinned_relative_path, to_posix_relative_path, write_verified_clip_bytes,
 };
 use crate::clip_scan::scan_clips;
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
 use crate::image_meta::inspect_image;
-use crate::model::{ClipZone, SidecarMetadata};
-use crate::sidecar::{sidecar_path_for, write_sidecar};
-use crate::sync_folder::{atomic_write, SyncFolder};
+use crate::model::{ClipKind, ClipZone};
+use crate::sync_folder::SyncFolder;
+
+struct ZoneHashIndex {
+    history: HashSet<String>,
+    pinned: HashSet<String>,
+}
+
+impl ZoneHashIndex {
+    fn from_folder(folder: &SyncFolder, config: &SyncConfig) -> Result<Self, FoldclipError> {
+        let mut history = HashSet::new();
+        let mut pinned = HashSet::new();
+        for clip in scan_clips(folder, config)?.clips {
+            match clip.zone {
+                ClipZone::History => {
+                    history.insert(clip.hash);
+                }
+                ClipZone::Pinned => {
+                    pinned.insert(clip.hash);
+                }
+            }
+        }
+        Ok(Self { history, pinned })
+    }
+
+    fn contains_for_zone(&self, zone: ClipZone, hash: &str) -> bool {
+        match zone {
+            ClipZone::History => self.pinned.contains(hash) || self.history.contains(hash),
+            ClipZone::Pinned => self.pinned.contains(hash),
+        }
+    }
+
+    fn record(&mut self, zone: ClipZone, hash: String) {
+        match zone {
+            ClipZone::History => {
+                self.history.insert(hash);
+            }
+            ClipZone::Pinned => {
+                self.pinned.insert(hash);
+            }
+        }
+    }
+}
 
 pub(super) fn import_clips(
     folder: &SyncFolder,
     config: &SyncConfig,
     clips: &[ExternalImportClip],
-    report: &mut ExternalImportReport,
-    written_relative_paths: &mut Vec<String>,
+    execution: &mut ExternalImportExecution,
 ) -> Result<(), FoldclipError> {
     if clips.is_empty() {
         return Ok(());
     }
 
-    let mut existing_hashes: HashSet<String> = scan_clips(folder, config)?
-        .clips
-        .into_iter()
-        .map(|clip| clip.hash)
-        .collect();
-
+    let mut existing = ZoneHashIndex::from_folder(folder, config)?;
     for clip in clips {
-        import_single_clip(
-            folder,
-            config,
-            clip,
-            &mut existing_hashes,
-            report,
-            written_relative_paths,
-        )?;
+        import_single_clip(folder, config, clip, &mut existing, execution)?;
     }
-
     Ok(())
 }
 
@@ -50,18 +75,17 @@ fn import_single_clip(
     folder: &SyncFolder,
     config: &SyncConfig,
     clip: &ExternalImportClip,
-    existing_hashes: &mut HashSet<String>,
-    report: &mut ExternalImportReport,
-    written_relative_paths: &mut Vec<String>,
+    existing: &mut ZoneHashIndex,
+    execution: &mut ExternalImportExecution,
 ) -> Result<(), FoldclipError> {
     let Some((bytes, ext)) = validate_clip_payload(config, &clip.payload) else {
-        report.clips_skipped += 1;
+        execution.report.clips_skipped += 1;
         return Ok(());
     };
 
     let full_hash = blake3_hex(bytes);
-    if existing_hashes.contains(&full_hash) {
-        report.clips_deduplicated += 1;
+    if existing.contains_for_zone(clip.zone, &full_hash) {
+        execution.report.clips_deduplicated += 1;
         return Ok(());
     }
 
@@ -72,48 +96,32 @@ fn import_single_clip(
     let rel_path = match build_zone_relative_path(clip.zone, created_at_ms, &full_hash, ext) {
         Ok(path) => path,
         Err(FoldclipError::InvalidTimestamp(_)) => {
-            report.clips_skipped += 1;
+            execution.report.clips_skipped += 1;
             return Ok(());
         }
         Err(err) => return Err(err),
     };
 
-    let rel_posix = to_posix_relative_path(&rel_path);
-    let abs_path = folder.root().join(&rel_path);
-    let existed_before = abs_path.exists();
+    let sidecar_rel = write_verified_clip_bytes(
+        folder,
+        &rel_path,
+        bytes,
+        &full_hash,
+        created_at_ms,
+        &clip.sidecar,
+    )?;
 
-    atomic_write(&abs_path, bytes)?;
-    let actual_hash = blake3_file_hex(&abs_path)?;
-    if actual_hash != full_hash {
-        if !existed_before {
-            let _ = remove_file_if_exists(&abs_path);
-        }
-        return Err(FoldclipError::WriteVerificationFailed {
-            path: PathBuf::from(&rel_posix),
-            expected_hash: full_hash,
-            actual_hash,
-        });
-    }
-
-    let sidecar_rel = match persist_clip_sidecar(folder, &abs_path, created_at_ms, &clip.sidecar) {
-        Ok(rel) => rel,
-        Err(err) => {
-            if !existed_before {
-                let _ = remove_file_if_exists(&abs_path);
-            }
-            return Err(err);
-        }
-    };
-
-    written_relative_paths.push(rel_posix);
+    execution
+        .written_relative_paths
+        .push(to_posix_relative_path(&rel_path));
     if let Some(sidecar) = sidecar_rel {
-        written_relative_paths.push(sidecar);
+        execution.written_relative_paths.push(sidecar);
     }
 
-    existing_hashes.insert(full_hash);
+    existing.record(clip.zone, full_hash);
     match clip.zone {
-        ClipZone::History => report.history_clips_imported += 1,
-        ClipZone::Pinned => report.pinned_clips_imported += 1,
+        ClipZone::History => execution.report.history_clips_imported += 1,
+        ClipZone::Pinned => execution.report.pinned_clips_imported += 1,
     }
     Ok(())
 }
@@ -125,21 +133,11 @@ fn validate_clip_payload<'a>(
     match payload {
         ExternalImportClipPayload::Text(text) => {
             let bytes = text.as_bytes();
-            let max_bytes =
-                u64::from(config.history.max_text_size_mb).saturating_mul(BYTES_PER_MIB);
-            let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-            if byte_size > max_bytes {
-                return None;
-            }
+            check_payload_size(ClipKind::Text, bytes, config.history.max_text_size_mb).ok()?;
             Some((bytes, "txt"))
         }
         ExternalImportClipPayload::Image(bytes) => {
-            let max_bytes =
-                u64::from(config.history.max_image_size_mb).saturating_mul(BYTES_PER_MIB);
-            let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-            if byte_size > max_bytes {
-                return None;
-            }
+            check_payload_size(ClipKind::Image, bytes, config.history.max_image_size_mb).ok()?;
             let image_meta = inspect_image(bytes).ok()?;
             Some((bytes, image_meta.format.extension()))
         }
@@ -155,38 +153,5 @@ fn build_zone_relative_path(
     match zone {
         ClipZone::History => history_relative_path(created_at_ms, full_hash, ext),
         ClipZone::Pinned => pinned_relative_path(created_at_ms, full_hash, ext),
-    }
-}
-
-fn persist_clip_sidecar(
-    folder: &SyncFolder,
-    clip_abs: &Path,
-    created_at_ms: i64,
-    sidecar: &SidecarOption,
-) -> Result<Option<String>, FoldclipError> {
-    match sidecar {
-        SidecarOption::Enabled(origin) if !origin.is_empty() => {
-            let meta = SidecarMetadata {
-                schema: SidecarMetadata::CURRENT_SCHEMA,
-                created_at_ms,
-                source_app: non_empty_trimmed(origin.source_app.as_deref()),
-                source_app_name: non_empty_trimmed(origin.source_app_name.as_deref()),
-                device: non_empty_trimmed(origin.device.as_deref()),
-            };
-            let sidecar_abs = write_sidecar(clip_abs, &meta)?;
-            let sidecar_rel = sidecar_abs.strip_prefix(folder.root()).map_err(|_| {
-                FoldclipError::InvalidPath(format!(
-                    "sidecar path escaped sync folder: {}",
-                    sidecar_abs.display()
-                ))
-            })?;
-            Ok(Some(to_posix_relative_path(sidecar_rel)))
-        }
-        SidecarOption::Disabled | SidecarOption::Enabled(_) => {
-            if let Ok(stale_sidecar) = sidecar_path_for(clip_abs) {
-                remove_file_if_exists(&stale_sidecar)?;
-            }
-            Ok(None)
-        }
     }
 }

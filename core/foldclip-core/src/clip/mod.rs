@@ -11,7 +11,7 @@ mod write;
 pub use delete::delete_clip;
 pub(crate) use naming::{
     blake3_file_hex, current_utc_millis, is_ignorable_sync_entry, is_supported_clip_extension,
-    remove_file_if_exists, to_posix_relative_path,
+    to_posix_relative_path,
 };
 pub use naming::{
     blake3_hex, format_utc_date_and_time, hash_prefix8, history_relative_path,
@@ -21,6 +21,7 @@ pub use naming::{
 pub use payload::{load_clip_image, load_clip_text};
 pub use pin::{pin_clip, unpin_clip};
 pub use promote::{promote_history_clip, promote_history_clip_at};
+pub(crate) use write::{check_payload_size, write_verified_clip_bytes};
 pub use write::{write_image_history_clip, write_text_history_clip};
 
 use crate::model::{ClipKind, ClipZone};

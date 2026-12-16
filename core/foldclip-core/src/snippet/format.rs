@@ -136,7 +136,8 @@ pub fn parse_snippet_content(raw: &str) -> ParsedSnippetContent {
 pub fn render_snippet_content(input: &SnippetRenderInput<'_>) -> String {
     let (filename_order, filename_title) = parse_snippet_filename(input.filename);
 
-    let needs_title = input.title != filename_title;
+    let needs_frontmatter_guard = parse_snippet_content(input.body).frontmatter.is_some();
+    let needs_title = input.title != filename_title || needs_frontmatter_guard;
     let explicit_order_to_write = match (input.order, filename_order) {
         (Some(order), Some(file_order)) if order == file_order => None,
         (Some(order), _) => Some(order),

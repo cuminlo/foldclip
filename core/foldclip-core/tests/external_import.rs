@@ -311,6 +311,119 @@ fn import_external_batch_merges_groups_deduplicates_and_suffixes_colliding_snipp
 }
 
 #[test]
+fn pinned_clip_is_not_dropped_when_identical_payload_exists_in_history() {
+    let temp = TempDir::new().expect("temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    write_text_history_clip(
+        &folder,
+        &config,
+        "shared payload",
+        &WriteClipOptions {
+            created_at_ms: Some(BASE_MS),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("seed history clip");
+
+    let execution = import_external_batch(
+        &folder,
+        &config,
+        &ExternalImportRequest {
+            clips: vec![ExternalImportClip {
+                zone: ClipZone::Pinned,
+                payload: ExternalImportClipPayload::Text("shared payload".to_owned()),
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            }],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        },
+    )
+    .expect("import pinned clip");
+
+    assert_eq!(execution.report.pinned_clips_imported, 1);
+    assert_eq!(execution.report.clips_deduplicated, 0);
+
+    // Importing the same pinned payload again deduplicates it.
+    let second = import_external_batch(
+        &folder,
+        &config,
+        &ExternalImportRequest {
+            clips: vec![ExternalImportClip {
+                zone: ClipZone::Pinned,
+                payload: ExternalImportClipPayload::Text("shared payload".to_owned()),
+                created_at_ms: Some(BASE_MS + 2_000),
+                sidecar: SidecarOption::Disabled,
+            }],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        },
+    )
+    .expect("re-import pinned clip");
+    assert_eq!(second.report.pinned_clips_imported, 0);
+    assert_eq!(second.report.clips_deduplicated, 1);
+}
+
+#[test]
+fn snippet_body_resembling_whitelisted_frontmatter_roundtrips_idempotently() {
+    let temp = TempDir::new().expect("temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    let xml = r#"<folders>
+  <folder>
+    <title>YAML</title>
+    <snippets>
+      <snippet>
+        <title>Template</title>
+        <content>---
+title: Inner
+order: 99
+---
+actual body
+</content>
+      </snippet>
+    </snippets>
+  </folder>
+</folders>"#;
+
+    let first = import_external_batch(
+        &folder,
+        &config,
+        &ExternalImportRequest {
+            clips: Vec::new(),
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: Some(xml.to_owned()),
+        },
+    )
+    .expect("first import");
+    assert_eq!(first.report.snippets_imported, 1);
+
+    let catalog = scan_snippets(&folder).expect("scan snippets");
+    assert_eq!(catalog.snippets.len(), 1);
+    assert_eq!(catalog.snippets[0].summary.title, "Template");
+    assert_eq!(
+        catalog.snippets[0].body,
+        "---\ntitle: Inner\norder: 99\n---\nactual body\n"
+    );
+
+    let second = import_external_batch(
+        &folder,
+        &config,
+        &ExternalImportRequest {
+            clips: Vec::new(),
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: Some(xml.to_owned()),
+        },
+    )
+    .expect("second import");
+    assert_eq!(second.report.snippets_imported, 0);
+    assert_eq!(second.report.snippets_deduplicated, 1);
+}
+
+#[test]
 fn invalid_clipy_xml_aborts_before_writing_any_clips() {
     let temp = TempDir::new().expect("temp dir");
     let folder = SyncFolder::init(temp.path()).expect("init sync folder");

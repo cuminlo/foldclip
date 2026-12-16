@@ -1040,6 +1040,14 @@ pub struct ExternalImportRequest {
     pub clipy_snippets_xml: Option<String>,
 }
 
+impl ExternalImportRequest {
+    /// Creates an empty [`ExternalImportRequest`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 impl From<ExternalImportRequest> for fc::ExternalImportRequest {
     fn from(request: ExternalImportRequest) -> Self {
         Self {
@@ -1071,8 +1079,16 @@ pub struct ExternalImportReport {
     pub snippets_deduplicated: u32,
     /// Snippets skipped due to blank group names or empty title+body.
     pub snippets_skipped: u32,
-    /// `History Clip` entries pruned by post-import retention GC.
+    /// Total `History Clip` entries pruned by post-import retention GC.
     pub history_clips_pruned_by_gc: u32,
+}
+
+impl ExternalImportReport {
+    /// Creates an all-zero [`ExternalImportReport`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
 }
 
 impl From<fc::ExternalImportReport> for ExternalImportReport {

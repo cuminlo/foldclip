@@ -37,26 +37,58 @@ pub fn create_snippet_group(
     folder: &SyncFolder,
     request: &CreateSnippetGroupRequest,
 ) -> Result<SnippetGroup, FoldclipError> {
+    create_snippet_group_inner(folder, request, false)
+}
+
+pub(crate) fn create_unique_snippet_group(
+    folder: &SyncFolder,
+    request: &CreateSnippetGroupRequest,
+) -> Result<SnippetGroup, FoldclipError> {
+    create_snippet_group_inner(folder, request, true)
+}
+
+fn create_snippet_group_inner(
+    folder: &SyncFolder,
+    request: &CreateSnippetGroupRequest,
+    allocate_suffix_on_collision: bool,
+) -> Result<SnippetGroup, FoldclipError> {
     let trimmed_name = require_non_blank(&request.name, "snippet group name")?;
     let safe_stem = sanitize_fs_segment(trimmed_name, DEFAULT_GROUP_FALLBACK_DIR);
-    let dir_segment = format_prefixed_name(request.order, &safe_stem);
-
-    let rel_to_sync_folder = format!("{SNIPPETS_DIR_NAME}/{dir_segment}");
-    if should_ignore_path(Path::new(&rel_to_sync_folder)) {
-        return Err(FoldclipError::InvalidPath(format!(
-            "generated snippet group directory would be ignored: {rel_to_sync_folder}"
-        )));
-    }
+    let base_segment = format_prefixed_name(request.order, &safe_stem);
 
     let snippets_root = folder.snippets_dir();
     fs::create_dir_all(&snippets_root)?;
 
-    let dir_path = snippets_root.join(&dir_segment);
-    if dir_path.exists() {
-        return Err(FoldclipError::AlreadyExists(format!(
-            "snippet group directory already exists: {dir_segment}"
-        )));
-    }
+    let mut suffix = 1_u32;
+    let (dir_segment, rel_to_sync_folder, dir_path) = loop {
+        let candidate = if suffix == 1 {
+            base_segment.clone()
+        } else {
+            format!("{base_segment}-{suffix}")
+        };
+        let rel = format!("{SNIPPETS_DIR_NAME}/{candidate}");
+        if should_ignore_path(Path::new(&rel)) {
+            if suffix == 1 && !allocate_suffix_on_collision {
+                return Err(FoldclipError::InvalidPath(format!(
+                    "generated snippet group directory would be ignored: {rel}"
+                )));
+            }
+            suffix += 1;
+            continue;
+        }
+        let path = snippets_root.join(&candidate);
+        if path.exists() {
+            if !allocate_suffix_on_collision {
+                return Err(FoldclipError::AlreadyExists(format!(
+                    "snippet group directory already exists: {candidate}"
+                )));
+            }
+            suffix += 1;
+            continue;
+        }
+        break (candidate, rel, path);
+    };
+
     fs::create_dir_all(&dir_path)?;
 
     let (default_order, default_name) = default_group_order_and_name(&dir_segment);

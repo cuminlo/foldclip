@@ -507,11 +507,12 @@ impl CoreEngine {
         };
 
         execution.report.history_clips_pruned_by_gc = gc_report.clips_removed;
+        let guard = self.watcher.self_write_guard();
         for relative_path in &execution.written_relative_paths {
             if self.folder.root().join(relative_path).is_file() {
-                self.watcher.record_self_write(relative_path)?;
+                guard.record_file(&self.folder, relative_path)?;
             } else {
-                self.watcher.record_self_deletion(relative_path);
+                guard.record_deletion(relative_path);
             }
         }
 

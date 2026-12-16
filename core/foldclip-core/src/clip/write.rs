@@ -76,7 +76,11 @@ pub fn write_image_history_clip(
     write_history_clip_inner(folder, payload, options)
 }
 
-fn check_payload_size(kind: ClipKind, bytes: &[u8], max_mb: u32) -> Result<(), FoldclipError> {
+pub(crate) fn check_payload_size(
+    kind: ClipKind,
+    bytes: &[u8],
+    max_mb: u32,
+) -> Result<(), FoldclipError> {
     let max_bytes = u64::from(max_mb).saturating_mul(BYTES_PER_MIB);
     let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if byte_size > max_bytes {
@@ -87,6 +91,69 @@ fn check_payload_size(kind: ClipKind, bytes: &[u8], max_mb: u32) -> Result<(), F
         });
     }
     Ok(())
+}
+
+pub(crate) fn write_verified_clip_bytes(
+    folder: &SyncFolder,
+    rel_path: &Path,
+    bytes: &[u8],
+    full_hash: &str,
+    created_at_ms: i64,
+    sidecar: &SidecarOption,
+) -> Result<Option<String>, FoldclipError> {
+    let abs_path = folder.root().join(rel_path);
+    let existed_before = abs_path.exists();
+    atomic_write(&abs_path, bytes)?;
+
+    let actual_hash = blake3_file_hex(&abs_path)?;
+    if actual_hash != full_hash {
+        if !existed_before {
+            let _ = remove_file_if_exists(&abs_path);
+        }
+        return Err(FoldclipError::WriteVerificationFailed {
+            path: PathBuf::from(to_posix_relative_path(rel_path)),
+            expected_hash: full_hash.to_owned(),
+            actual_hash,
+        });
+    }
+
+    let sidecar_relative_path = match sidecar {
+        SidecarOption::Disabled => None,
+        SidecarOption::Enabled(origin) if origin.is_empty() => None,
+        SidecarOption::Enabled(origin) => {
+            let sidecar_meta = SidecarMetadata {
+                schema: SidecarMetadata::CURRENT_SCHEMA,
+                created_at_ms,
+                source_app: non_empty_trimmed(origin.source_app.as_deref()),
+                source_app_name: non_empty_trimmed(origin.source_app_name.as_deref()),
+                device: non_empty_trimmed(origin.device.as_deref()),
+            };
+            let sidecar_abs = match write_sidecar(&abs_path, &sidecar_meta) {
+                Ok(path) => path,
+                Err(err) => {
+                    if !existed_before {
+                        let _ = remove_file_if_exists(&abs_path);
+                    }
+                    return Err(err);
+                }
+            };
+            let sidecar_rel = sidecar_abs.strip_prefix(folder.root()).map_err(|_| {
+                FoldclipError::InvalidPath(format!(
+                    "sidecar path escaped sync folder: {}",
+                    sidecar_abs.display()
+                ))
+            })?;
+            Some(to_posix_relative_path(sidecar_rel))
+        }
+    };
+
+    if sidecar_relative_path.is_none() {
+        if let Ok(stale_sidecar) = sidecar_path_for(&abs_path) {
+            remove_file_if_exists(&stale_sidecar)?;
+        }
+    }
+
+    Ok(sidecar_relative_path)
 }
 
 fn write_history_clip_inner(
@@ -112,57 +179,16 @@ fn write_history_clip_inner(
     let duplicate_olds =
         find_matching_history_clips(folder, payload.bytes.len(), hash8, &full_hash)?;
 
+    let sidecar_relative_path = write_verified_clip_bytes(
+        folder,
+        &new_rel_path,
+        payload.bytes,
+        &full_hash,
+        created_at_ms,
+        &options.sidecar,
+    )?;
+
     let new_abs_path = folder.root().join(&new_rel_path);
-    let existed_before = new_abs_path.exists();
-    atomic_write(&new_abs_path, payload.bytes)?;
-
-    let actual_hash = blake3_file_hex(&new_abs_path)?;
-    if actual_hash != full_hash {
-        if !existed_before {
-            let _ = remove_file_if_exists(&new_abs_path);
-        }
-        return Err(FoldclipError::WriteVerificationFailed {
-            path: PathBuf::from(&new_rel_path),
-            expected_hash: full_hash,
-            actual_hash,
-        });
-    }
-
-    let sidecar_relative_path = match &options.sidecar {
-        SidecarOption::Disabled => None,
-        SidecarOption::Enabled(origin) if origin.is_empty() => None,
-        SidecarOption::Enabled(origin) => {
-            let sidecar_meta = SidecarMetadata {
-                schema: SidecarMetadata::CURRENT_SCHEMA,
-                created_at_ms,
-                source_app: non_empty_trimmed(origin.source_app.as_deref()),
-                source_app_name: non_empty_trimmed(origin.source_app_name.as_deref()),
-                device: non_empty_trimmed(origin.device.as_deref()),
-            };
-            let sidecar_abs = match write_sidecar(&new_abs_path, &sidecar_meta) {
-                Ok(path) => path,
-                Err(err) => {
-                    if !existed_before {
-                        let _ = remove_file_if_exists(&new_abs_path);
-                    }
-                    return Err(err);
-                }
-            };
-            let sidecar_rel = sidecar_abs.strip_prefix(folder.root()).map_err(|_| {
-                FoldclipError::InvalidPath(format!(
-                    "sidecar path escaped sync folder: {}",
-                    sidecar_abs.display()
-                ))
-            })?;
-            Some(to_posix_relative_path(sidecar_rel))
-        }
-    };
-
-    if sidecar_relative_path.is_none() {
-        if let Ok(stale_sidecar) = sidecar_path_for(&new_abs_path) {
-            remove_file_if_exists(&stale_sidecar)?;
-        }
-    }
 
     let new_parent = new_abs_path.parent();
     let mut replaced_paths = Vec::new();

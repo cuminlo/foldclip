@@ -239,6 +239,7 @@ public final class PreferencesViewModel {
                 previous: previous
             )
             statusMessage = nil
+            clearImportFeedback()
             loadConfig()
             refreshStorage()
         } catch {
@@ -263,6 +264,7 @@ public final class PreferencesViewModel {
                 to: store.syncFolderPath ?? "",
                 previous: previous
             )
+            clearImportFeedback()
             loadConfig()
             refreshStorage()
         } catch {
@@ -507,6 +509,25 @@ public final class PreferencesViewModel {
 
     // MARK: - External Import
 
+    private static let maxImportXMLFileBytes = 32 * 1024 * 1024
+
+    private enum ImportFileError: LocalizedError {
+        case fileTooLarge(Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .fileTooLarge(let limitBytes):
+                return "所选 snippets.xml 文件超过大小上限（\(ByteCountFormatter.string(fromByteCount: Int64(limitBytes), countStyle: .file))）。"
+            }
+        }
+    }
+
+    private func clearImportFeedback() {
+        lastImportReport = nil
+        importSummaryMessage = nil
+        importErrorMessage = nil
+    }
+
     @discardableResult
     public func importClipySnippetsXML(from url: URL) throws -> ExternalImportReport {
         isImporting = true
@@ -515,14 +536,16 @@ public final class PreferencesViewModel {
         lastError = nil
 
         do {
+            if let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+               fileSize > Self.maxImportXMLFileBytes {
+                throw ImportFileError.fileTooLarge(Self.maxImportXMLFileBytes)
+            }
             let xml = try String(contentsOf: url, encoding: .utf8)
             let report = try store.importExternalBatch(
                 ExternalImportRequest(clips: [], snippetGroups: [], clipySnippetsXml: xml)
             )
             lastImportReport = report
-            let summary = Self.formatImportSummary(report)
-            importSummaryMessage = summary
-            statusMessage = summary
+            importSummaryMessage = Self.formatImportSummary(report)
             refreshStorage()
             return report
         } catch {
