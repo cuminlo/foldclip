@@ -82,7 +82,28 @@ private final class StubTextCursorLocator: TextCursorLocating {
 }
 
 @MainActor
-@Suite("FloatingPanelController")
+private final class SuspendedPreviewLoader {
+    struct Request {
+        let selection: PanelSelection
+        let kind: ClipKind?
+        let complete: @MainActor (PreviewLoadOutcome) -> Void
+    }
+
+    private(set) var requests: [Request] = []
+    private(set) var cancelCount = 0
+
+    var loader: PreviewContentLoader {
+        PreviewContentLoader { selection, kind, _, completion in
+            self.requests.append(Request(selection: selection, kind: kind, complete: completion))
+            return {
+                self.cancelCount += 1
+            }
+        }
+    }
+}
+
+@MainActor
+@Suite("FloatingPanelController", .serialized)
 struct FloatingPanelControllerTests {
     @MainActor
     private struct Harness {
@@ -119,7 +140,8 @@ struct FloatingPanelControllerTests {
             ),
         ],
         mouseLocation: CGPoint = CGPoint(x: 720, y: 500),
-        textCursorRect: CGRect? = nil
+        textCursorRect: CGRect? = nil,
+        previewContentLoader: PreviewContentLoader = .immediate
     ) throws -> (harness: Harness, groups: [SnippetGroup]) {
         let root = try TestFixtures.makeTemporaryDirectory()
         let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
@@ -176,7 +198,11 @@ struct FloatingPanelControllerTests {
         dependencies.textCursor = cursorLocator
         dependencies.scheduleDelay = { delay, action in scheduler.schedule(delay, action: action) }
 
-        let controller = FloatingPanelController(state: state, dependencies: dependencies)
+        let controller = FloatingPanelController(
+            state: state,
+            dependencies: dependencies,
+            preview: PreviewPopoverController(contentLoader: previewContentLoader)
+        )
         controller.syncStore()
         state.prepareForDisplay(mode: .history)
 
@@ -1270,5 +1296,297 @@ struct FloatingPanelControllerTests {
         controller.hover(index: 0, isHovering: false)
         harness.scheduler.advance(by: .milliseconds(250))
         #expect(!controller.isPreviewShown)
+    }
+
+    @Test("Preview truncates >64KB text on UTF-8 character boundaries while preserving full paste payload")
+    func previewTruncationBoundariesAndFullPasteIntegrity() throws {
+        // 1. Exact 64 KB multi-byte Chinese + ASCII text stays untruncated.
+        let exactLimitPrefix = String(repeating: "中", count: 21_845) // 21,845 * 3 = 65,535 bytes
+        let exact64KB = exactLimitPrefix + "a" // 65,536 bytes exact
+        #expect(exact64KB.utf8.count == PreviewPopoverController.maxPreviewTextBytes)
+        let exactResult = PreviewPopoverController.truncatePreviewText(exact64KB)
+        #expect(!exactResult.isTruncated)
+        #expect(exactResult.text == exact64KB)
+
+        // 2. >64 KB text where a 3-byte Chinese scalar and a 4-byte emoji straddle the 64 KB boundary.
+        let chineseBoundaryInput = String(repeating: "a", count: PreviewPopoverController.maxPreviewTextBytes - 1) + "中文尾"
+        let chineseResult = PreviewPopoverController.truncatePreviewText(chineseBoundaryInput)
+        #expect(chineseResult.isTruncated)
+        #expect(chineseResult.text.utf8.count == PreviewPopoverController.maxPreviewTextBytes - 1)
+        #expect(chineseResult.text == String(repeating: "a", count: PreviewPopoverController.maxPreviewTextBytes - 1))
+        #expect(String(decoding: Data(chineseResult.text.utf8), as: UTF8.self) == chineseResult.text)
+
+        let emojiBoundaryInput = String(repeating: "b", count: PreviewPopoverController.maxPreviewTextBytes - 2) + "😀尾巴"
+        let emojiResult = PreviewPopoverController.truncatePreviewText(emojiBoundaryInput)
+        #expect(emojiResult.isTruncated)
+        #expect(emojiResult.text.utf8.count == PreviewPopoverController.maxPreviewTextBytes - 2)
+        #expect(emojiResult.text == String(repeating: "b", count: PreviewPopoverController.maxPreviewTextBytes - 2))
+
+        // 3. Multi-line >64 KB text truncates safely.
+        let multilineInput = (0..<3_000).map { "line-\($0): 中文测试内容" }.joined(separator: "\n")
+        #expect(multilineInput.utf8.count > PreviewPopoverController.maxPreviewTextBytes)
+        let multilineResult = PreviewPopoverController.truncatePreviewText(multilineInput)
+        #expect(multilineResult.isTruncated)
+        #expect(multilineResult.text.utf8.count <= PreviewPopoverController.maxPreviewTextBytes)
+        #expect(multilineResult.text.utf8.count >= PreviewPopoverController.maxPreviewTextBytes - 4)
+        #expect(String(decoding: Data(multilineResult.text.utf8), as: UTF8.self) == multilineResult.text)
+
+        // 4. End-to-end controller preview vs full paste integrity on a >64 KB single-line clip.
+        let oversizedSingleLine = String(repeating: "X", count: PreviewPopoverController.maxPreviewTextBytes - 1) + "🎉" + String(repeating: "Y", count: 8_192)
+        let (harness, _) = try makeHarness(texts: [oversizedSingleLine])
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        controller.show(mode: .history)
+        controller.handleKey(.space)
+        #expect(controller.isPreviewShown)
+        #expect(controller.previewIsTruncated)
+        #expect((controller.previewText?.utf8.count ?? 0) <= PreviewPopoverController.maxPreviewTextBytes)
+        #expect(controller.previewText == String(repeating: "X", count: PreviewPopoverController.maxPreviewTextBytes - 1))
+
+        // Clicking / pasting still sends the complete >64 KB original text.
+        controller.click(index: 0)
+        #expect(harness.autoPaste.autoPasteRequests.count == 1)
+        #expect(harness.autoPaste.autoPasteRequests[0].text == oversizedSingleLine)
+    }
+
+    @Test("Async preview cancels stale loads on target switch, dismiss, and hide without overwriting state")
+    func previewAsyncRaceCancellationAndDismissDiscard() throws {
+        let suspended = SuspendedPreviewLoader()
+        let (harness, _) = try makeHarness(
+            texts: ["item-A", "item-B"],
+            previewContentLoader: suspended.loader
+        )
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        controller.show(mode: .history)
+
+        // Open explicit preview on row 0 (pending).
+        controller.handleKey(.space)
+        #expect(controller.isPreviewShown)
+        #expect(controller.previewIsLoading)
+        #expect(controller.previewText == nil)
+        #expect(suspended.requests.count == 1)
+
+        // Switch to row 1 while row 0 is still pending -> cancels request 0 and starts request 1.
+        controller.handleKey(.down)
+        #expect(suspended.cancelCount == 1)
+        #expect(suspended.requests.count == 2)
+        #expect(controller.previewIsLoading)
+
+        // Stale request 0 finishes late -> discarded, does not overwrite row 1.
+        suspended.requests[0].complete(.text("stale-A", isTruncated: true))
+        #expect(controller.previewText == nil)
+        #expect(!controller.previewIsTruncated)
+        #expect(controller.previewIsLoading)
+
+        // Request 1 finishes -> populates row 1.
+        suspended.requests[1].complete(.text("fresh-B", isTruncated: false))
+        #expect(controller.previewText == "fresh-B")
+        #expect(!controller.previewIsLoading)
+
+        // Move back to row 0 (starts request 2), then dismiss -> cancels request 2 and ignores late completion.
+        controller.handleKey(.up)
+        #expect(suspended.requests.count == 3)
+        #expect(controller.previewIsLoading)
+        controller.previewController.dismiss()
+        #expect(suspended.cancelCount == 2)
+        #expect(!controller.isPreviewShown)
+        #expect(!controller.previewIsLoading)
+
+        suspended.requests[2].complete(.text("zombie-A", isTruncated: false))
+        #expect(controller.previewText == nil)
+        #expect(controller.previewImage == nil)
+        #expect(controller.previewFailureText == nil)
+
+        // Repeat with hide() while a request is pending.
+        controller.handleKey(.space)
+        #expect(suspended.requests.count == 4)
+        #expect(controller.previewIsLoading)
+        controller.hide(restoreFocus: false)
+        #expect(suspended.cancelCount == 3)
+        #expect(!controller.isPreviewShown)
+        suspended.requests[3].complete(.image(NSImage(size: NSSize(width: 10, height: 10))))
+        #expect(controller.previewImage == nil)
+        #expect(controller.previewText == nil)
+    }
+
+    @Test("Preview handles async failure, valid PNG decoding, corrupted image decoding, and live background loading")
+    func previewErrorAndImagePaths() async throws {
+        // 1. Suspended failure outcome sets failureText cleanly.
+        let suspended = SuspendedPreviewLoader()
+        let (failHarness, _) = try makeHarness(
+            texts: ["clip-1"],
+            previewContentLoader: suspended.loader
+        )
+        defer { failHarness.cleanUp() }
+
+        failHarness.controller.show(mode: .history)
+        failHarness.controller.handleKey(.space)
+        #expect(suspended.requests.count == 1)
+        suspended.requests[0].complete(.failure("模拟读取失败"))
+        #expect(failHarness.controller.previewFailureText == "模拟读取失败")
+        #expect(failHarness.controller.previewText == nil)
+        #expect(failHarness.controller.previewImage == nil)
+        #expect(!failHarness.controller.previewIsLoading)
+
+        // 2. Corrupted image outcome via loader failure path.
+        failHarness.controller.handleKey(.space)
+        failHarness.controller.handleKey(.space)
+        #expect(suspended.requests.count == 2)
+        suspended.requests[1].complete(.failure("无法解码该图片。"))
+        #expect(failHarness.controller.previewFailureText == "无法解码该图片。")
+        #expect(failHarness.controller.previewImage == nil)
+
+        // 3. Valid PNG image clip via immediate loader decodes into NSImage.
+        let (imageHarness, _) = try makeHarness(texts: [])
+        defer { imageHarness.cleanUp() }
+        _ = try imageHarness.store.writeImage(pngData: TestFixtures.pngData(), sidecar: .disabled)
+        imageHarness.store.refresh()
+        imageHarness.controller.syncStore()
+        imageHarness.state.prepareForDisplay(mode: .history)
+
+        imageHarness.controller.show(mode: .history)
+        imageHarness.controller.handleKey(.space)
+        #expect(imageHarness.controller.isPreviewShown)
+        #expect(imageHarness.controller.previewImage != nil)
+        #expect(imageHarness.controller.previewFailureText == nil)
+        #expect(imageHarness.controller.previewText == nil)
+        #expect(!imageHarness.controller.previewIsTruncated)
+
+        // 4. Live async PreviewContentLoader.live reads text and image clips off the main thread.
+        let (liveHarness, _) = try makeHarness(
+            texts: ["live async text"],
+            previewContentLoader: .live
+        )
+        defer { liveHarness.cleanUp() }
+        _ = try liveHarness.store.writeImage(pngData: TestFixtures.pngData(), sidecar: .disabled)
+        liveHarness.store.refresh()
+        liveHarness.controller.syncStore()
+        liveHarness.state.prepareForDisplay(mode: .history)
+
+        liveHarness.controller.show(mode: .history)
+        liveHarness.controller.handleKey(.space)
+        let deadline1 = Date().addingTimeInterval(2.0)
+        while liveHarness.controller.previewIsLoading && Date() < deadline1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!liveHarness.controller.previewIsLoading)
+        #expect(liveHarness.controller.previewImage != nil)
+
+        liveHarness.controller.handleKey(.down)
+        let deadline2 = Date().addingTimeInterval(2.0)
+        while liveHarness.controller.previewIsLoading && Date() < deadline2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!liveHarness.controller.previewIsLoading)
+        #expect(liveHarness.controller.previewText == "live async text")
+
+        // 5. Corrupted PNG file on disk surfaces decoding failure via live loader.
+        if let imagePath = liveHarness.state.rows[0].clip?.relativePath,
+           let syncPath = liveHarness.store.syncFolderPath
+        {
+            let fileURL = URL(fileURLWithPath: syncPath).appendingPathComponent(imagePath)
+            try Data("corrupted-png-bytes".utf8).write(to: fileURL)
+            liveHarness.store.trimMemory()
+            liveHarness.controller.handleKey(.up)
+            let deadline3 = Date().addingTimeInterval(2.0)
+            while liveHarness.controller.previewIsLoading && Date() < deadline3 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(!liveHarness.controller.previewIsLoading)
+            #expect(liveHarness.controller.previewImage == nil)
+            #expect(liveHarness.controller.previewFailureText != nil)
+        }
+    }
+
+    @Test("Preview uses TextKit 2 NSTextView, locks hosting sizingOptions, tracks hover via NSTrackingArea, and releases storage on dismiss")
+    func previewMemoryReleaseAndAppKitViewContracts() throws {
+        let sampleText = "AppKit TextKit 2 预览文本\n第二行内容"
+        let (harness, _) = try makeHarness(texts: [sampleText])
+        defer { harness.cleanUp() }
+
+        let controller = harness.controller
+        let preview = controller.previewController
+        controller.show(mode: .history)
+        harness.mouse.mouseLocation = CGPoint(x: 725, y: 505)
+
+        // Trigger hover preview so NSTrackingArea grace period can also be exercised.
+        controller.hover(index: 0, isHovering: true)
+        harness.scheduler.advance(by: .milliseconds(200))
+        #expect(controller.isPreviewShown)
+        #expect(controller.previewText == sampleText)
+
+        // Force SwiftUI layout so PreviewTextView creates NSScrollView + NSTextView.
+        let hosting = try #require(preview.hostingView)
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+        // Hosting sizingOptions is locked and window maintains 340x480.
+        #expect(hosting.sizingOptions.isEmpty)
+        #expect(controller.previewFrame?.size == PreviewPopoverController.size)
+
+        // NSTrackingArea is installed with expected options and drives the 240 ms grace period.
+        let hasExpectedTrackingArea = hosting.trackingAreas.contains { area in
+            area.options.contains(.mouseEnteredAndExited)
+                && area.options.contains(.activeAlways)
+                && area.options.contains(.inVisibleRect)
+        }
+        #expect(hasExpectedTrackingArea)
+
+        // Verify NSTextView configuration (TextKit 2, read-only selectable, scanners disabled).
+        let textView = try #require(preview.textView)
+        #expect(textView.textLayoutManager != nil)
+        #expect(!textView.isEditable)
+        #expect(textView.isSelectable)
+        #expect(!textView.isContinuousSpellCheckingEnabled)
+        #expect(!textView.isGrammarCheckingEnabled)
+        #expect(!textView.isAutomaticSpellingCorrectionEnabled)
+        #expect(!textView.isAutomaticLinkDetectionEnabled)
+        #expect(!textView.isAutomaticDataDetectionEnabled)
+        #expect(!textView.isAutomaticTextReplacementEnabled)
+        #expect(textView.string == sampleText)
+
+        // Leave row and enter preview via hostingView.mouseEntered -> stays open past 240ms.
+        controller.hover(index: 0, isHovering: false)
+        let enterEvent = try #require(NSEvent.enterExitEvent(
+            with: .mouseEntered,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: hosting.window?.windowNumber ?? 0,
+            context: nil,
+            eventNumber: 0,
+            trackingNumber: 0,
+            userData: nil
+        ))
+        hosting.mouseEntered(with: enterEvent)
+        harness.scheduler.advance(by: .milliseconds(350))
+        #expect(controller.isPreviewShown)
+
+        // Leave preview via hostingView.mouseExited -> closes after 240ms and clears NSTextView storage.
+        let exitEvent = try #require(NSEvent.enterExitEvent(
+            with: .mouseExited,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: hosting.window?.windowNumber ?? 0,
+            context: nil,
+            eventNumber: 0,
+            trackingNumber: 0,
+            userData: nil
+        ))
+        hosting.mouseExited(with: exitEvent)
+        harness.scheduler.advance(by: .milliseconds(220))
+        #expect(controller.isPreviewShown)
+        harness.scheduler.advance(by: .milliseconds(25))
+        #expect(!controller.isPreviewShown)
+        #expect(controller.previewText == nil)
+        #expect(controller.previewImage == nil)
+        #expect(!controller.previewIsTruncated)
+        #expect(controller.previewFailureText == nil)
+        #expect(!controller.previewIsLoading)
+        #expect(textView.string.isEmpty)
     }
 }

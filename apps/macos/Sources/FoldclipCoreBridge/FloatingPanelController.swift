@@ -276,166 +276,6 @@ public final class ToastController {
     }
 }
 
-// MARK: - Preview
-
-/// Side preview for one clip / snippet. The only place that loads full text or the original
-/// image (`load_clip_text` / `load_clip_image`); everything is released on close.
-@MainActor
-@Observable
-public final class PreviewPopoverController {
-    public static let size = NSSize(width: 340, height: 480)
-    private static let gap: CGFloat = 8
-
-    public private(set) var text: String?
-    public private(set) var image: NSImage?
-    public private(set) var failureText: String?
-    public private(set) var isShown = false
-    var onHoverChange: ((Bool) -> Void)?
-
-    private var panel: NonKeyPanel?
-    private var shownKey: String?
-
-    var panelFrame: CGRect? {
-        panel?.frame
-    }
-
-    /// Shows (or re-targets) the preview next to `anchor`.
-    public func show(
-        _ selection: PanelSelection,
-        kind: ClipKind?,
-        store: FoldclipStore,
-        beside anchor: NSWindow,
-        flyout: FlyoutPlacement? = nil,
-        screens: [PanelScreen]
-    ) {
-        let key = String(describing: selection)
-        if shownKey != key {
-            load(selection, kind: kind, store: store)
-            shownKey = key
-        }
-        let panel = ensurePanel()
-        panel.setFrame(Self.frame(beside: anchor.frame, flyout: flyout, screens: screens), display: false)
-        if !isShown {
-            panel.alphaValue = 0
-            panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.12
-                panel.animator().alphaValue = 1
-            }
-        }
-        isShown = true
-    }
-
-    /// Repositions an already-visible preview beside `anchorFrame`.
-    public func updatePosition(beside anchorFrame: CGRect, flyout: FlyoutPlacement? = nil, screens: [PanelScreen]) {
-        guard isShown, let panel else { return }
-        let target = Self.frame(beside: anchorFrame, flyout: flyout, screens: screens)
-        if panel.frame != target {
-            panel.setFrame(target, display: true)
-        }
-    }
-
-    /// Closes the preview and drops the loaded content.
-    public func dismiss() {
-        guard isShown else { return }
-        panel?.orderOut(nil)
-        isShown = false
-        text = nil
-        image = nil
-        failureText = nil
-        shownKey = nil
-    }
-
-    private func load(_ selection: PanelSelection, kind: ClipKind?, store: FoldclipStore) {
-        text = nil
-        image = nil
-        failureText = nil
-        switch selection {
-        case .clip(let relativePath):
-            if kind == .image {
-                do {
-                    let data = try store.clipImage(relativePath: relativePath)
-                    if let decoded = NSImage(data: data) {
-                        image = decoded
-                    } else {
-                        failureText = "无法解码该图片。"
-                    }
-                } catch {
-                    failureText = FoldclipStore.userFacingErrorMessage(for: error)
-                }
-            } else {
-                do {
-                    text = try store.clipText(relativePath: relativePath)
-                } catch {
-                    failureText = FoldclipStore.userFacingErrorMessage(for: error)
-                }
-            }
-        case .snippet(let relativePath):
-            if let body = store.snippets.first(where: { $0.summary.relativePath == relativePath })?.body {
-                text = body
-            } else {
-                text = (try? store.clipText(relativePath: relativePath)) ?? ""
-            }
-        }
-    }
-
-    /// Right of the anchor, or left when there is no room; top-aligned, clamped to the display.
-    static func frame(beside anchor: CGRect, flyout: FlyoutPlacement? = nil, screens: [PanelScreen]) -> CGRect {
-        if let flyout {
-            return PanelPositioner.previewFrame(size: size, beside: anchor, flyout: flyout, screens: screens, gap: gap)
-        }
-        return PanelPositioner.previewFrame(size: size, beside: anchor, screens: screens, gap: gap)
-    }
-
-    private func ensurePanel() -> NonKeyPanel {
-        if let panel { return panel }
-        let panel = NonKeyPanel(contentRect: NSRect(origin: .zero, size: Self.size))
-        let hosting = NSHostingView(rootView: PreviewPopoverView(controller: self))
-        hosting.frame = NSRect(origin: .zero, size: Self.size)
-        configureRoundedPanelLayer(hosting)
-        panel.contentView = hosting
-        self.panel = panel
-        return panel
-    }
-}
-
-struct PreviewPopoverView: View {
-    private static let imageCornerRadius = FoldclipTheme.Radius.inner(
-        outer: FoldclipTheme.Radius.panel,
-        padding: FoldclipTheme.Spacing.sm
-    )
-
-    let controller: PreviewPopoverController
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        ScrollView {
-            if let image = controller.image {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .adaptiveImageOutline(cornerRadius: Self.imageCornerRadius)
-                    .padding(FoldclipTheme.Spacing.sm)
-            } else if let text = controller.text {
-                Text(text)
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(FoldclipTheme.Spacing.md)
-            } else {
-                Text(controller.failureText ?? "暂无可预览内容")
-                    .foregroundStyle(FoldclipTheme.Contrast.secondaryTextColor(isSelected: false, for: colorScheme))
-                    .padding(FoldclipTheme.Spacing.md)
-            }
-        }
-        .floatingPanelSurface()
-        .onHover { hovering in
-            controller.onHoverChange?(hovering)
-        }
-    }
-}
-
 // MARK: - Panel controller
 
 @MainActor
@@ -599,6 +439,22 @@ public final class FloatingPanelController {
 
     var previewImage: NSImage? {
         preview.image
+    }
+
+    var previewIsTruncated: Bool {
+        preview.isTruncated
+    }
+
+    var previewFailureText: String? {
+        preview.failureText
+    }
+
+    var previewIsLoading: Bool {
+        preview.isLoading
+    }
+
+    var previewController: PreviewPopoverController {
+        preview
     }
 
     var isFlyoutShown: Bool {
