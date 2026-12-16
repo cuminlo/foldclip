@@ -366,6 +366,20 @@ public final class FoldclipStore {
         return data
     }
 
+    func engineForBackgroundRead() throws -> CoreEngine {
+        try requireEngine()
+    }
+
+    func cachedClipImageData(relativePath: String) -> Data? {
+        imageCache.data(for: relativePath)
+    }
+
+    func storeCachedClipImageData(_ data: Data, for relativePath: String, ifMatching engine: CoreEngine) {
+        guard self.engine === engine else { return }
+        imageCache.store(data, for: relativePath)
+        cachedImageCount = imageCache.count
+    }
+
     public func thumbnailPath(hash: String) throws -> String? {
         try requireEngine().thumbnailPath(hash: hash)
     }
