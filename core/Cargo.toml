@@ -15,14 +15,14 @@ license = "MIT"
 blake3 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 notify = "9"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"
-toml = "0.8"
+toml = "1.2"
 uniffi = "0.33"
 uuid = { version = "1", features = ["v4"] }
-yaml-rust2 = "0.10"
+yaml-rust2 = "0.13"
 
 [workspace.lints.rust]
 missing_docs = "warn"
