@@ -9,6 +9,15 @@ final class PerfAutoPaste: AutoPasteControlling {
     func fillClipboardOnly(_ request: AutoPasteRequest) -> AutoPasteOutcome {
         AutoPasteOutcome(delivery: .clipboardOnly, notice: nil, promotedRelativePath: nil, changeCount: 0)
     }
+
+    func sequentialPaste(
+        _ request: AutoPasteRequest,
+        destination: SequentialPasteDestination,
+        completion: @escaping @MainActor (AutoPasteOutcome) -> Void
+    ) {
+        let delivery: AutoPasteDelivery = destination == .clipboardOnly ? .clipboardOnly : .clipboardAndPaste
+        completion(AutoPasteOutcome(delivery: delivery, notice: nil, promotedRelativePath: nil, changeCount: 0))
+    }
 }
 
 final class PerfApplicationProvider: FrontmostApplicationProviding {
