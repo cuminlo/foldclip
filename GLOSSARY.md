@@ -31,7 +31,7 @@ _Avoid_: 文件引用, FileReference, 本地文件记录
 _Avoid_: 连续粘贴, 批量粘贴, 轮询粘贴
 
 **Sequential Paste Session**（依次粘贴会话）:
-一次 **Sequential Paste** 从首次触发起，到走完候选、出现新的剪贴板内容或因空闲超时而结束为止的遍历过程；候选顺序在会话开始时冻结。
+一次 **Sequential Paste** 从首次触发起，到走完候选、出现新的剪贴板内容或因空闲超时而结束为止的遍历过程；候选顺序在会话开始时冻结。未能送入前台应用的条目（未开启 **Auto-Paste**、辅助功能未授权或没有前台应用）不推进会话，下一次触发重试同一条。
 _Avoid_: 粘贴队列, 依次粘贴队列, 粘贴轮次
 
 **Fold Group**（折叠组）:
@@ -59,7 +59,7 @@ _Avoid_: 片段管理窗口, 片段编辑器, 片段目录管理
 _Avoid_: 弹窗, 浮窗, 历史窗口, Clipboard Window
 
 **Auto-Paste**（自动粘贴）:
-在 **Panel** 中确认 **Clip** 或 **Snippet** 后，将其送入此前使用的前台应用的行为；未开启 **Auto-Paste** 时仅将其复制到系统剪贴板。它不指 macOS 系统级的“自动填充（AutoFill）”。
+在 **Panel** 中确认 **Clip** 或 **Snippet** 后，将其送入此前使用的前台应用的行为；未开启 **Auto-Paste**、辅助功能未授权或没有前台应用时，仅将其复制到系统剪贴板。它不指 macOS 系统级的“自动填充（AutoFill）”。
 _Avoid_: 自动填充, AutoFill, 自动粘贴开关
 
 **Local Cache**（本机缓存）:
