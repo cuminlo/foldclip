@@ -2,10 +2,11 @@
 # Fetch the prebuilt macOS arm64 `FoldclipFFI.xcframework` and `foldclip_ffi.swift` bindings for
 # local SwiftPM builds (`swift build` / `swift test`) without compiling Rust.
 #
-# By default the bindings come from the latest successful GitHub Actions `ci.yml` run (requires gh
-# authentication). Pass `--release <tag>` to download the `FoldclipFFI.xcframework.zip` asset and
-# verify its published SHA-256 checksum from the public GitHub Release (no authentication required,
-# assets do not expire).
+# By default the bindings come from the latest successful GitHub Actions `ci.yml` run for the
+# current branch (requires gh authentication). On `main`, CI does not re-run after merge, so the
+# script resolves the run for the merged PR's head commit instead. Pass `--release <tag>` to
+# download the `FoldclipFFI.xcframework.zip` asset and verify its published SHA-256 checksum from
+# the public GitHub Release (no authentication required, assets do not expire).
 #
 # Usage:
 #   scripts/fetch-macos-ffi.sh --release <tag>
@@ -16,7 +17,8 @@
 #                      cuminlo/foldclip GitHub Release <tag> (e.g. v0.1.0)
 #   --run-id <id>      Download `macos-ffi-arm64` from a specific `ci.yml` GitHub Actions run ID
 #   --branch <branch>  Download from the latest successful `ci.yml` run on <branch>
-#                      (defaults to the current git branch, falling back to `main` if none found)
+#                      (defaults to the current git branch, falling back to `main`; on `main`,
+#                      resolves the CI run for the merged PR's head commit)
 #   -h, --help         Show this help message
 #
 # Examples:
@@ -146,6 +148,20 @@ else
 
   find_latest_success_run() {
     local target_branch="$1"
+    if [ "$target_branch" = "main" ]; then
+      # main 合并不再触发 CI；合并提交的第二父提交是被 pull_request CI 验证过的 PR HEAD。
+      local merged_head=""
+      merged_head=$(git rev-parse --verify --quiet "refs/remotes/origin/main^2" 2>/dev/null || true)
+      if [ -z "$merged_head" ]; then
+        merged_head=$(git rev-parse --verify --quiet "refs/heads/main^2" 2>/dev/null || true)
+      fi
+      if [ -z "$merged_head" ]; then
+        return 0
+      fi
+      gh run list --workflow ci.yml --commit "$merged_head" --status success --limit 1 \
+        --json databaseId --jq '.[0].databaseId // empty'
+      return
+    fi
     gh run list --workflow ci.yml --branch "$target_branch" --status success --limit 1 \
       --json databaseId --jq '.[0].databaseId // empty'
   }
@@ -166,7 +182,7 @@ else
     fi
 
     if [ -z "$run_id" ]; then
-      echo "error: no successful ci.yml run found for branch '$branch'. Pass --run-id <id>." >&2
+      echo "error: no successful ci.yml run found for branch '$branch'. Pass --run-id <id> or --release <tag>." >&2
       exit 1
     fi
   fi
