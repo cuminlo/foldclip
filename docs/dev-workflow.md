@@ -20,7 +20,7 @@ gh workflow run ci.yml --ref <branch>
 
 性能基准（无变更 Reconcile 耗时与查询 RSS 护栏）位于 `core/foldclip-core/tests/benchmarks.rs`，随 GitHub Actions `rust-test` job 运行并以 `--nocapture` 打印实测数据。
 
-**macOS 性能基线**：`apps/macos/Tests/FoldclipPerformanceTests` 在 release 配置下经公开 `FoldclipStore` / `PanelNavigationState` / `FloatingPanelController` seam 使用 `XCTClockMetric` 与 `XCTMemoryMetric` 测量面板打开、搜索、复制写入延迟以及冷启动/10 分钟空闲 RSS；测量默认跳过，设置 `FOLDCLIP_PERF_RUN_XCTEST=1` 启用（CI 以默认 600 秒空闲窗口运行并在日志输出测量值）。`FoldclipCoreBridge` 中的 `PerfSignposts` 提供 `PanelOpen`、`Search`、`Capture` 三个 `os_signpost` 区间（subsystem `com.foldclip.app`，category `Performance`）。`FoldclipPerformanceSupport` 暴露同一组 fixture 的命令行入口 `FoldclipPerf`，供本机生成基线与回归检查；`macos-build` job 运行 XCTest 性能测量并打印实测指标，不设门槛。
+**macOS 性能基线**：`apps/macos/Tests/FoldclipPerformanceTests` 在 release 配置下经公开 `FoldclipStore` / `PanelNavigationState` / `FloatingPanelController` seam 使用 `XCTClockMetric` 与 `XCTMemoryMetric` 测量面板打开、搜索、复制写入延迟以及冷启动/10 分钟空闲 RSS；测量默认跳过，设置 `FOLDCLIP_PERF_RUN_XCTEST=1` 启用。CI 仅在手动触发并勾选 `run_performance` 时以默认 600 秒空闲窗口运行该步骤并在日志输出测量值；普通 PR 不运行。`FoldclipCoreBridge` 中的 `PerfSignposts` 提供 `PanelOpen`、`Search`、`Capture` 三个 `os_signpost` 区间（subsystem `com.foldclip.app`，category `Performance`）。`FoldclipPerformanceSupport` 暴露同一组 fixture 的命令行入口 `FoldclipPerf`，供本机生成基线与回归检查；`macos-build` job 手动触发时打印实测指标，不设门槛。
 
 - `scripts/perf-check.sh`：以 release 配置按场景启动独立 `FoldclipPerf` 进程（`ui` 5 次取最小值，`coldStart`、`idle` 各 1 次）并对标 `perf/baseline.json`，任一指标超过基线 ×1.2 时以非零退出码失败。默认空闲窗口取基线中的 `idleWindowSeconds`（600 秒）。
 - `scripts/perf-check.sh --measure-only --idle-seconds 5`：只打印测量报告（较短的空闲窗口用于快速检查）。
