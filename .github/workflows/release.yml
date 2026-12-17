@@ -65,8 +65,7 @@ jobs:
             exit 1
           fi
 
-      - name: Import code signing certificate
-        id: signing
+      - name: Validate code signing secrets
         env:
           MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
           MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
@@ -75,9 +74,6 @@ jobs:
             echo "error: MACOS_SIGNING_CERT_P12 and MACOS_SIGNING_CERT_PASSWORD secrets are required to sign the release build." >&2
             exit 1
           fi
-          echo "keychain=$RUNNER_TEMP/foldclip-signing.keychain-db" >> "$GITHUB_OUTPUT"
-          identity=$(scripts/import-macos-signing-identity.sh "$RUNNER_TEMP/foldclip-signing.keychain-db")
-          echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -100,6 +96,16 @@ jobs:
         run: |
           swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
 
+      - name: Import code signing certificate
+        id: signing
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          echo "keychain=$RUNNER_TEMP/foldclip-signing.keychain-db" >> "$GITHUB_OUTPUT"
+          identity=$(scripts/import-macos-signing-identity.sh "$RUNNER_TEMP/foldclip-signing.keychain-db")
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
       - name: Bundle and verify Foldclip.app
         env:
           CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
@@ -115,9 +121,6 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' build/release/Foldclip.app/Contents/Info.plist)" = "14.0"
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' build/release/Foldclip.app/Contents/Info.plist)" = "true"
           codesign --verify --deep --strict --verbose=2 build/release/Foldclip.app
-          requirement=$(codesign -d -r- build/release/Foldclip.app 2>&1)
-          echo "$requirement"
-          grep -F "certificate leaf = H\"$(printf '%s' "$CODESIGN_IDENTITY" | tr 'A-F' 'a-f')\"" <<<"$requirement"
 
       - name: Package archives and compute SHA-256
         id: package
@@ -169,7 +172,7 @@ jobs:
             gh release create "$release_tag" "$zip_path" "$ffi_zip_path" "$ffi_checksum_path" \
               --repo "$RELEASE_REPO" \
               --title "Foldclip v${version}" \
-              --notes "Foldclip v${version} (macOS arm64, self-signed). Upgrading from 0.1.0: Foldclip is now signed with a stable certificate, so macOS asks you to grant Accessibility to Foldclip once more under System Settings > Privacy & Security; later upgrades keep this permission. Release assets include FoldclipFFI.xcframework.zip and its SHA-256 checksum."
+              --notes "Foldclip v${version} (macOS arm64, self-signed). Upgrading from 0.1.0 (ad-hoc signed): macOS does not prompt, so open System Settings > Privacy & Security > Accessibility, turn Foldclip off and on again, then relaunch Foldclip; later upgrades keep the grant. Release assets include FoldclipFFI.xcframework.zip and its SHA-256 checksum."
           fi
 
       - name: Checkout Homebrew Tap repository

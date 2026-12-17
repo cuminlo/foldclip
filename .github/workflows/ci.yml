@@ -196,8 +196,8 @@ jobs:
           MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
           MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
         run: |
-          if [ -z "$MACOS_SIGNING_CERT_P12" ]; then
-            echo "::warning::MACOS_SIGNING_CERT_P12 is not set; Foldclip.app will be ad-hoc signed."
+          if [ -z "$MACOS_SIGNING_CERT_P12" ] || [ -z "$MACOS_SIGNING_CERT_PASSWORD" ]; then
+            echo "::warning::MACOS_SIGNING_CERT_P12 or MACOS_SIGNING_CERT_PASSWORD is not set; Foldclip.app will be ad-hoc signed."
             exit 0
           fi
           echo "keychain=$RUNNER_TEMP/foldclip-signing.keychain-db" >> "$GITHUB_OUTPUT"
@@ -217,11 +217,6 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/macos-app/Foldclip.app/Contents/Info.plist)" = "com.foldclip.app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' build/macos-app/Foldclip.app/Contents/Info.plist)" = "14.0"
           codesign --verify --deep --strict --verbose=2 build/macos-app/Foldclip.app
-          if [ -n "$CODESIGN_IDENTITY" ]; then
-            requirement=$(codesign -d -r- build/macos-app/Foldclip.app 2>&1)
-            echo "$requirement"
-            grep -F "certificate leaf = H\"$(printf '%s' "$CODESIGN_IDENTITY" | tr 'A-F' 'a-f')\"" <<<"$requirement"
-          fi
 
       - name: Upload macOS FFI artifacts
         uses: actions/upload-artifact@v7

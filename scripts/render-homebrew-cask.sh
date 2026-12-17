@@ -131,8 +131,8 @@ cask "foldclip" do
   caveats <<~EOS
     Foldclip is self-signed and this cask clears com.apple.quarantine during installation.
     The signing certificate stays the same across releases, so the Accessibility grant survives upgrades.
-    Upgrading from 0.1.0 (ad-hoc signed): macOS asks you to grant Accessibility to Foldclip once more under:
-      System Settings -> Privacy & Security -> Accessibility
+    Upgrading from 0.1.0 (ad-hoc signed) needs the grant once more; macOS does not prompt, so turn Foldclip
+    off and on again under System Settings -> Privacy & Security -> Accessibility, then relaunch Foldclip.
     Uninstalling or running --zap only removes the Local Cache and local preferences; your Sync Folder is never touched.
   EOS
 end

@@ -89,7 +89,7 @@ Foldclip asks for Accessibility permission only to:
 
 Without the permission, Foldclip still works as a clipboard manager: selecting a clip copies it to the clipboard and shows a notice instead of pasting automatically. Auto-paste can also be turned off in Settings.
 
-The grant is tied to the app's signing identity. Release builds are signed with a stable certificate, so the grant survives upgrades; when upgrading from 0.1.0 (ad-hoc signed), grant it once more.
+The grant is tied to the app's signing identity. Release builds are signed with a stable certificate, so the grant survives upgrades. When upgrading from 0.1.0 (ad-hoc signed), macOS does not prompt: turn Foldclip off and on again under **System Settings › Privacy & Security → Accessibility**, then relaunch Foldclip.
 
 ### Sensitive clipboard filtering
 

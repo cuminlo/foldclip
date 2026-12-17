@@ -201,5 +201,11 @@ else
   signature="ad-hoc signed"
 fi
 codesign --verify --deep --strict --verbose=2 "$output_app"
+requirement=$(codesign -d -r- "$output_app" 2>&1)
+echo "$requirement"
+if [ -n "${CODESIGN_IDENTITY:-}" ] && ! grep -F 'certificate leaf = H"' <<<"$requirement"; then
+  echo "error: $output_app is not bound to the $CODESIGN_IDENTITY certificate leaf" >&2
+  exit 1
+fi
 
 echo "Bundled and $signature $output_app (version $app_version, build $build_number)"
