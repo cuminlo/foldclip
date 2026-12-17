@@ -12,7 +12,9 @@ By participating in this project, you agree to follow the [Code of Conduct](CODE
 
 ## Development Setup
 
-The macOS app is built with SwiftPM and links against the Rust `FoldclipFFI` XCFramework. You need macOS 14 or later on Apple Silicon, Git, and Xcode Command Line Tools (`swift` and `xcodebuild`). Building the Rust core or the XCFramework locally also requires a stable Rust toolchain installed via [rustup](https://rustup.rs/).
+The macOS app is built with SwiftPM and links against the Rust `FoldclipFFI` XCFramework. Both build paths below require macOS 14 or later on Apple Silicon, Git, and Xcode Command Line Tools (`swift`).
+
+Option 1 additionally requires a stable Rust toolchain installed via [rustup](https://rustup.rs/) and a full Xcode installation, because `scripts/build-macos-xcframework.sh` calls `xcodebuild -create-xcframework`, which is not available with Command Line Tools alone. Option 2 needs no Rust toolchain and works with Command Line Tools only.
 
 Fork the repository, clone your fork, and create a branch for your change:
 
@@ -26,7 +28,7 @@ There are two supported ways to get the FFI artifacts needed by `swift test` and
 
 ### Option 1: Build the XCFramework locally with the script
 
-This path builds `FoldclipFFI.xcframework` and the Swift UniFFI bindings from the Rust source in `core/`:
+This path builds `FoldclipFFI.xcframework` and the Swift UniFFI bindings from the Rust source in `core/` (requires full Xcode and Rust):
 
 ```bash
 scripts/build-macos-xcframework.sh --install
