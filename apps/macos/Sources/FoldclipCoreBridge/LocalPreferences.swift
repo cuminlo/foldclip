@@ -74,20 +74,17 @@ public struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
     public static let openSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.command, .shift])
 }
 
-/// The three global hotkey groups. A `nil` binding disables that shortcut.
+/// The two global hotkey groups. A `nil` binding disables that shortcut.
 public struct HotkeyBindings: Codable, Equatable, Hashable, Sendable {
     public var openHistory: HotkeyShortcut?
     public var openSnippets: HotkeyShortcut?
-    public var clearHistory: HotkeyShortcut?
 
     public init(
         openHistory: HotkeyShortcut? = HotkeyShortcut.openHistoryDefault,
-        openSnippets: HotkeyShortcut? = HotkeyShortcut.openSnippetsDefault,
-        clearHistory: HotkeyShortcut? = nil
+        openSnippets: HotkeyShortcut? = HotkeyShortcut.openSnippetsDefault
     ) {
         self.openHistory = openHistory
         self.openSnippets = openSnippets
-        self.clearHistory = clearHistory
     }
 }
 
@@ -134,8 +131,6 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public var plainNumberKeySelectionEnabled: Bool = false
     /// Show the shortcut hint bar at the bottom of the panel.
     public var showShortcutHints: Bool = true
-    /// Clear every History Clip without the confirmation step.
-    public var skipClearHistoryConfirmation: Bool = false
     public var theme: Theme = .system
     /// Skip clipboard content carrying the system's secret/ephemeral markers.
     public var respectSensitiveMarkers: Bool = true
@@ -150,7 +145,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, customSyncFolderPath, hotkeys, panelPositionMode, lastPanelOrigin
         case autoPasteEnabled, promoteOnPaste, includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
-        case showShortcutHints, skipClearHistoryConfirmation
+        case showShortcutHints
         case theme, respectSensitiveMarkers, blockedBundleIdentifiers, recordSourceApplication, recordDeviceName
         case snippetEditorUsesMonospace
     }
@@ -188,9 +183,6 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         }
         if let hints: Bool = value(.showShortcutHints) {
             showShortcutHints = hints
-        }
-        if let skip: Bool = value(.skipClearHistoryConfirmation) {
-            skipClearHistoryConfirmation = skip
         }
         if let preferred: Theme = value(.theme) {
             theme = preferred

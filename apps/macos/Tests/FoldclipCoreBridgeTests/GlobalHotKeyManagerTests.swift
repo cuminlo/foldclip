@@ -69,7 +69,6 @@ struct GlobalHotKeyManagerTests {
         #expect(manager.registeredActions == [.openHistory, .openSnippets])
         #expect(manager.registrationErrors.isEmpty)
         #expect(manager.lastError == nil)
-        #expect(manager.shortcut(for: .clearHistory) == nil)
     }
 
     @MainActor
@@ -95,37 +94,37 @@ struct GlobalHotKeyManagerTests {
     @MainActor
     @Test("Bindings added at runtime are registered on refresh; removed ones are unregistered")
     func dynamicReregistration() {
-        let (manager, registrar, suite) = makeManager()
+        let (manager, registrar, suite) = makeManager { prefs in prefs.hotkeys.openHistory = nil }
         defer { suite.defaults.removePersistentDomain(forName: suite.suiteName) }
         manager.start()
 
         manager.preferences.update { prefs in
-            prefs.hotkeys.clearHistory = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift])
-            prefs.hotkeys.openHistory = nil
+            prefs.hotkeys.openHistory = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift])
+            prefs.hotkeys.openSnippets = nil
         }
         manager.refresh()
 
         // Every action is unregistered first, then only the live bindings come back.
         #expect(Set(registrar.unregistered) == Set(HotkeyAction.allCases))
-        #expect(registrar.registrations.map(\.action) == [.openSnippets, .clearHistory])
+        #expect(registrar.registrations.map(\.action) == [.openHistory])
         #expect(registrar.registrations.last?.modifiers == Int(cmdKey | optionKey | shiftKey))
-        #expect(manager.registeredActions == [.openSnippets, .clearHistory])
-        #expect(manager.shortcut(for: .openHistory) == nil)
+        #expect(manager.registeredActions == [.openHistory])
+        #expect(manager.shortcut(for: .openSnippets) == nil)
     }
 
     @MainActor
     @Test("Two actions on the same shortcut: the first wins and the duplicate is reported, never registered")
     func duplicateBindings() {
         let (manager, registrar, suite) = makeManager { prefs in
-            prefs.hotkeys.clearHistory = HotkeyShortcut.openHistoryDefault
+            prefs.hotkeys.openSnippets = HotkeyShortcut.openHistoryDefault
         }
         defer { suite.defaults.removePersistentDomain(forName: suite.suiteName) }
 
         manager.start()
 
-        #expect(!registrar.registrations.contains { $0.action == .clearHistory })
-        #expect(manager.registeredActions == [.openHistory, .openSnippets])
-        #expect(manager.registrationErrors == [.clearHistory: GlobalHotKeyManager.duplicateIgnoredStatus])
+        #expect(!registrar.registrations.contains { $0.action == .openSnippets })
+        #expect(manager.registeredActions == [.openHistory])
+        #expect(manager.registrationErrors == [.openSnippets: GlobalHotKeyManager.duplicateIgnoredStatus])
     }
 
     @MainActor
@@ -236,9 +235,9 @@ struct GlobalHotKeyManagerTests {
     @Test("Ordered bindings follow the menu order and keep nil for disabled shortcuts")
     func orderedBindings() {
         var bindings = HotkeyBindings()
-        bindings.clearHistory = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option])
+        bindings.openSnippets = nil
 
         #expect(bindings.orderedBindings.map(\.action) == HotkeyAction.allCases)
-        #expect(bindings.orderedBindings.map(\.shortcut) == [HotkeyShortcut.openHistoryDefault, HotkeyShortcut.openSnippetsDefault, bindings.clearHistory])
+        #expect(bindings.orderedBindings.map(\.shortcut) == [HotkeyShortcut.openHistoryDefault, nil])
     }
 }

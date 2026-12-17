@@ -199,7 +199,7 @@ fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
   - **File Clip** 按规范化后的有序路径列表计算 BLAKE3 哈希，在 **Local Cache** 内完成去重并刷新时间戳顶置，不产生重复条目。
 - **自动清理**：
   - 启动完成首次 **Reconcile** 延迟 15 秒后，以及每累计新增 20 条 **History Clip** 时节流触发。
-  - 严格限定在 `history/` 内（同步型 **History Clip**）及 **Local Cache** 内的本机 **File Clip**，共同受 `config.toml` 的 `max_items` 与 `max_age_days` 滚动清理管控；「清空历史记录」时一并清除。同步型条目清理时删除对应原始文件、**Sidecar**、索引行及缓存缩略图，并清理变空的 `YYYY-MM-DD/` 目录。
+  - 严格限定在 `history/` 内（同步型 **History Clip**）及 **Local Cache** 内的本机 **File Clip**，共同受 `config.toml` 的 `max_items` 与 `max_age_days` 滚动清理管控；执行 **Clear History** 时一并清除。同步型条目清理时删除对应原始文件、**Sidecar**、索引行及缓存缩略图，并清理变空的 `YYYY-MM-DD/` 目录。
 
 ### 6.4 **Reconcile**（全量对账）
 

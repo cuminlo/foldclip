@@ -135,7 +135,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(item(actions.openHistory, "打开剪贴板历史", hotkeys?.openHistory, systemImage: "clock"))
         menu.addItem(item(actions.openSnippets, "打开片段列表", hotkeys?.openSnippets, systemImage: "doc.text"))
         menu.addItem(.separator())
-        menu.addItem(item(actions.clearHistory, "清空历史…", hotkeys?.clearHistory, systemImage: "trash"))
+        menu.addItem(item(actions.clearHistory, "清空历史…", nil, systemImage: "trash"))
         if !conflicts.isEmpty {
             menu.addItem(.separator())
             menu.addItem(item(
