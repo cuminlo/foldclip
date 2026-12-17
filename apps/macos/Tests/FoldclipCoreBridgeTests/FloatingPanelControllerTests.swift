@@ -141,7 +141,8 @@ struct FloatingPanelControllerTests {
         ],
         mouseLocation: CGPoint = CGPoint(x: 720, y: 500),
         textCursorRect: CGRect? = nil,
-        previewContentLoader: PreviewContentLoader = .immediate
+        previewContentLoader: PreviewContentLoader = .immediate,
+        openSnippetManagement: @escaping () -> Void = {}
     ) throws -> (harness: Harness, groups: [SnippetGroup]) {
         let root = try TestFixtures.makeTemporaryDirectory()
         let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
@@ -197,6 +198,7 @@ struct FloatingPanelControllerTests {
         dependencies.mouseLocation = mouseProvider
         dependencies.textCursor = cursorLocator
         dependencies.scheduleDelay = { delay, action in scheduler.schedule(delay, action: action) }
+        dependencies.openSnippetManagement = openSnippetManagement
 
         let controller = FloatingPanelController(
             state: state,
@@ -414,6 +416,17 @@ struct FloatingPanelControllerTests {
         #expect(previewFrame.size == PreviewPopoverController.size)
         #expect(previewFrame.maxY == anchor.maxY)
         #expect(previewFrame.minY == anchor.minY)
+    }
+
+    @Test("The header's manage-snippets action forwards to the injected dependency once")
+    func openSnippetManagementForwardsToDependency() throws {
+        var opened = 0
+        let (harness, _) = try makeHarness(openSnippetManagement: { opened += 1 })
+        defer { harness.cleanUp() }
+
+        harness.controller.openSnippetManagement()
+
+        #expect(opened == 1)
     }
 
     @Test("FloatingPanelView footer exposes the 4 core shortcut hints")
