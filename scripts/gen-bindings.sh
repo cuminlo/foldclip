@@ -57,8 +57,11 @@ esac
 
 # One build of the cdylib plus the bindgen binary (with the `cli` feature that enables UniFFI's
 # cli feature); bindgen runs inside the workspace so it can read the library's metadata.
+# The core release profile strips symbols, which also removes UniFFI's metadata symbols on ELF;
+# keep symbols for this intermediate binding-generation build only.
 cd "$repo_root/core"
-CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p foldclip-ffi --features cli \
+CARGO_TARGET_DIR="$target_dir" CARGO_PROFILE_RELEASE_STRIP=none \
+  cargo build --locked --release -p foldclip-ffi --features cli \
   --lib --bin uniffi-bindgen
 "$target_dir/release/uniffi-bindgen" generate "$library" --language "$language" \
   --out-dir "$out_dir"
