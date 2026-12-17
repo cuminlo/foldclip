@@ -4,17 +4,6 @@
 
 Foldclip 是一款开源的 macOS 剪贴板管理器：剪贴板历史、置顶条目与常用文本片段都以普通文件的形式保存在你自己的文件夹里。用你惯用的同步工具同步它，用任意文本编辑器编辑片段。
 
-## 截图
-
-<p align="center">
-  <img src="assets/screenshots/panel-history-search-dark.png" alt="Foldclip 深色历史面板，显示搜索“git”的结果" width="360">
-  <img src="assets/screenshots/panel-history-collapsed-light.png" alt="Foldclip 浅色历史面板默认折叠态，折叠组 11–20 与 21–30 处于收起状态" width="360">
-</p>
-
-<p align="center">
-  <img src="assets/screenshots/snippet-manager-dark.png" alt="Foldclip 深色片段管理器，显示展开的“常用回复”分组及其设置" width="760">
-</p>
-
 ## 为什么选择 Foldclip
 
 大多数剪贴板管理器把数据存在单一数据库里。Maccy 轻快简洁，历史记录保存在一个 SQLite 文件中，但没有片段功能；Clipy 增加了片段和分组，但依然围绕自己的数据库运作。Foldclip 保留了它们各自擅长的部分——键盘优先的搜索、折叠组与片段管理——同时把每条记录作为普通文件存进一个**同步文件夹**（Sync Folder）：
