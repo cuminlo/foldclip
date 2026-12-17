@@ -59,7 +59,11 @@ public enum PerfRunner {
         let fixture = try PerformanceFixture()
         defer { fixture.cleanUp() }
         fixture.warmUpPanel()
-        let panelOpenMs = PerfClock.minimumMilliseconds { fixture.panelOpenIteration() }
+        let panelOpenMs = PerfClock.minimumMilliseconds(
+            prepare: { fixture.preparePanelOpen() }
+        ) {
+            fixture.panelOpenIteration()
+        }
         fixture.resetSearch()
         let searchMs = PerfClock.minimumMilliseconds { fixture.searchIteration() }
         let captureMs = try PerfClock.minimumMilliseconds { try fixture.captureIteration() }

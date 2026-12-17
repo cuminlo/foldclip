@@ -362,8 +362,7 @@ public final class PanelNavigationState {
                 closeFlyout(selectingHeader: false)
             }
         }
-        if isSearching { runSearch() }
-        rebuildRows()
+        runSearchAndRebuildRows()
     }
 
     /// Replaces the Snippet Groups and Snippets; refreshes any open Snippet Group flyout and
@@ -374,8 +373,7 @@ public final class PanelNavigationState {
         if case .snippetGroup(let id) = activeFlyoutGroup {
             refreshFlyoutRows(snippetsForGroup(id).map { .snippet($0) })
         }
-        if isSearching { runSearch() }
-        rebuildRows()
+        runSearchAndRebuildRows()
     }
 
     private func refreshFlyoutRows(_ newRows: [PanelRow]) {
@@ -399,8 +397,7 @@ public final class PanelNavigationState {
         if isSearching {
             closeFlyout(selectingHeader: false)
         }
-        runSearch()
-        rebuildRows()
+        runSearchAndRebuildRows()
         selectionScrollRequestID &+= 1
     }
 
@@ -409,8 +406,6 @@ public final class PanelNavigationState {
             searchResults = nil
             return
         }
-        let signpost = PerfSignposts.beginSearch()
-        defer { PerfSignposts.endSearch(signpost) }
         do {
             switch mode {
             case .history:
@@ -424,15 +419,26 @@ public final class PanelNavigationState {
         }
     }
 
+    private func runSearchAndRebuildRows() {
+        if isSearching {
+            let signpost = PerfSignposts.beginSearch()
+            defer { PerfSignposts.endSearch(signpost) }
+            runSearch()
+            rebuildRows()
+        } else {
+            runSearch()
+            rebuildRows()
+        }
+    }
+
     // MARK: - Mode
 
     public func switchMode(_ newMode: PanelMode) {
         guard mode != newMode else { return }
         mode = newMode
         closeFlyout(selectingHeader: false)
-        runSearch()
         selectedIndex = 0
-        rebuildRows()
+        runSearchAndRebuildRows()
         selectionScrollRequestID &+= 1
     }
 

@@ -42,6 +42,7 @@ final class FoldclipPerformanceTests: XCTestCase {
 
     func testPanelOpenLatency() throws {
         try measureLatency { fixture in
+            fixture.preparePanelOpen()
             fixture.panelOpenIteration()
         }
     }

@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -180,11 +181,7 @@ jobs:
       - name: Run XCTest performance measurements
         env:
           FOLDCLIP_PERF_RUN_XCTEST: "1"
-          FOLDCLIP_PERF_IDLE_SECONDS: "5"
         run: swift test --package-path apps/macos -c release --filter FoldclipPerformanceTests
-
-      - name: Print macOS performance measurements
-        run: scripts/perf-check.sh --measure-only --idle-seconds 5
 
       - name: Bundle and verify Foldclip.app
         run: |

@@ -52,15 +52,17 @@ public final class PerformanceFixture {
     }
 
     public func warmUpPanel() {
-        controller.show(mode: .history)
-        precondition(!state.rows.isEmpty, "panel open produced no rows")
+        panelOpenIteration()
+        preparePanelOpen()
+    }
+
+    public func preparePanelOpen() {
         controller.hide(restoreFocus: false)
     }
 
     public func panelOpenIteration() {
-        controller.hide(restoreFocus: false)
         controller.show(mode: .history)
-        precondition(!state.rows.isEmpty, "panel open produced no rows")
+        precondition(controller.isShown && !state.rows.isEmpty, "panel open produced no visible rows")
     }
 
     public func resetSearch() {

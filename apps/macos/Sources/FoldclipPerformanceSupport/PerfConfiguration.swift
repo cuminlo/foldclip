@@ -52,13 +52,16 @@ enum PerfClock {
     static func minimumMilliseconds(
         iterations: Int = PerfConfig.timingIterations,
         warmup: Int = PerfConfig.timingWarmupIterations,
+        prepare: (() throws -> Void)? = nil,
         _ operation: () throws -> Void
     ) rethrows -> Double {
         for _ in 0..<warmup {
+            try prepare?()
             try operation()
         }
         var best = Double.infinity
         for _ in 0..<iterations {
+            try prepare?()
             best = min(best, try milliseconds(operation))
         }
         return best
