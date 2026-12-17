@@ -19,9 +19,6 @@ public struct AboutInfo {
     public static let acknowledgements = "灵感来自 Maccy 与 Clipy"
     /// Year matches LICENSE.
     public static let copyright = "Copyright © 2026 Cumin"
-    /// Only shown when running unpackaged (`swift run`); the app bundle carries the version that
-    /// `scripts/bundle-macos-app.sh` parses from `core/Cargo.toml`.
-    public static let unpackagedVersion = "0.1.0"
 
     public let appName: String
     public let icon: NSImage?
@@ -47,7 +44,7 @@ public struct AboutInfo {
     }
 
     /// Reads the bundle. An unpackaged binary has no Info.plist: the name falls back to
-    /// "Foldclip", the version to `unpackagedVersion`, and the build number is omitted.
+    /// "Foldclip", the version line to「开发版」, and the build number is omitted.
     /// `icon` nil means the application icon.
     @MainActor
     public init(bundle: Bundle = .main, icon: NSImage? = nil) {
@@ -55,8 +52,7 @@ public struct AboutInfo {
             appName: Self.nonEmpty(bundle.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Foldclip",
             icon: icon ?? NSApp?.applicationIconImage,
             versionLine: Self.versionLine(
-                shortVersion: Self.nonEmpty(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-                    ?? Self.unpackagedVersion,
+                shortVersion: Self.nonEmpty(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
                 build: Self.nonEmpty(bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
             ),
             links: [
@@ -66,8 +62,10 @@ public struct AboutInfo {
         )
     }
 
-    /// 「版本 0.1.0 (63)」; the build number is dropped when the bundle has none.
-    public static func versionLine(shortVersion: String, build: String?) -> String {
+    /// 「版本 0.1.0 (63)」; the build number is dropped when the bundle has none, and an
+    /// unpackaged binary (no Info.plist) has no version to show.
+    public static func versionLine(shortVersion: String?, build: String?) -> String {
+        guard let shortVersion else { return "开发版" }
         guard let build else { return "版本 \(shortVersion)" }
         return "版本 \(shortVersion) (\(build))"
     }
