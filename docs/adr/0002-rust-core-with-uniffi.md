@@ -12,4 +12,4 @@ Status: Accepted
 ## Consequences
 
 - macOS 与规划中的 Android 均保留纯粹的系统级原生交互能力与极低内存占用。
-- 双端 UI 层保持薄层状态，严禁自行扫描解析 **Sync Folder** 或重复实现搜索逻辑，一切状态变更以 Rust 核心的事件回调为准。
+- 各客户端 UI 层保持薄层状态，严禁自行扫描解析 **Sync Folder** 或重复实现搜索逻辑，一切状态变更以 Rust 核心的事件回调为准。

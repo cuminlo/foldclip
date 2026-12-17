@@ -1,4 +1,4 @@
-# Foldclip 产品与双端交互规范 (Product & Platform Spec v1.0)
+# Foldclip 产品与平台交互规范 (Product & Platform Spec v1.0)
 
 > 本文档定义 Foldclip 的统一产品交互逻辑，以及 **macOS（Swift，已实现）** 与 **Android（Kotlin，规划中）** 各自针对操作系统特性的工程实现规范、权限模型与视觉方向。术语定义见根目录 [`GLOSSARY.md`](../GLOSSARY.md)。
 
