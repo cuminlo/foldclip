@@ -2161,7 +2161,7 @@ struct PreferencesViewModelTests {
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
 
-        let databaseURL = fixture.root.appendingPathComponent("maccy-budget/Storage.sqlite")
+        let databaseURL = fixture.root.appendingPathComponent("maccy-guard/Storage.sqlite")
         let baseMs = (Int64(Date().timeIntervalSince1970) - 5_000) * 1_000
         try autoreleasepool {
             let rtfFiller = Data(("{\\rtf1\\ansi\\deff0 " + String(repeating: "unused rich text ", count: 8_000) + "}").utf8)
@@ -2261,6 +2261,7 @@ struct PreferencesViewModelTests {
 
         #expect(report.historyClipsImported == 28)
         #expect(store.lastMemoryTrimDate != nil)
+        // Runaway-allocation guard for this fixture, not a product memory promise.
         #expect(peakMB < 200.0)
     }
 

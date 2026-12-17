@@ -8,7 +8,7 @@
 
 ## 1. 顶层目录树规范
 
-Foldclip 开箱即用并提供双端默认 **Sync Folder** 路径，同时支持用户在各端设置中自由指定任意本地文件夹作为 **Sync Folder**：
+Foldclip 开箱即用并提供各平台默认 **Sync Folder** 路径，同时支持用户在各端设置中自由指定任意本地文件夹作为 **Sync Folder**：
 
 - **macOS 默认路径**：`~/.config/foldclip`
 - **Android（规划中）默认路径**：`Documents/foldclip`（通过系统公共文档目录 `Environment.DIRECTORY_DOCUMENTS/foldclip` 解析）

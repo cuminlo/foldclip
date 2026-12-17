@@ -27,8 +27,7 @@ const CLIP_BYTES: usize = 4 * 1024;
 const FILLER: &str = "lorem ipsum dolor sit amet ";
 /// Timing guard for a no-change `Reconcile` over `CLIP_COUNT` files.
 const RECONCILE_BUDGET: Duration = Duration::from_millis(50);
-/// 捕获分配失控，不是产品承诺：a guard that catches runaway allocations during this
-/// benchmark, not a product memory promise.
+/// 捕获分配失控，不是产品承诺：仅用于发现基准测试中的异常内存分配。
 const MEMORY_GUARD_BYTES: u64 = 512 * 1024 * 1024;
 /// Base fixture timestamp (2023-11-14T22:13:20Z); fixtures step by one second.
 const BASE_MS: i64 = 1_700_000_000_000;
@@ -73,7 +72,7 @@ fn megabytes(bytes: u64) -> f64 {
 }
 
 #[test]
-fn reconcile_and_query_budgets() {
+fn reconcile_and_query_guards() {
     let (_sync, _cache, folder) = benchmark_folder(CLIP_COUNT);
     let config = SyncConfig::default();
     let mut cache = LocalCache::open(&folder, _cache.path()).expect("open local cache");
@@ -83,7 +82,7 @@ fn reconcile_and_query_budgets() {
     assert_eq!(initial.clips_added, CLIP_COUNT);
 
     // One warm-up run, then timed runs; the median is reported so a single scheduler hiccup
-    // cannot fail the budget.
+    // cannot fail the limit.
     cache
         .reconcile(&folder, &config)
         .expect("warm-up reconcile");
