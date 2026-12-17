@@ -546,6 +546,64 @@ fn snippet_crud_round_trip_emits_snippets_changed() {
 }
 
 #[test]
+fn placeholder_snippet_title_yields_to_the_first_real_title_through_ffi() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    let placeholder = foldclip_ffi::placeholder_snippet_title();
+    assert_eq!(placeholder, "未命名片段");
+
+    let snippet = harness
+        .engine
+        .create_snippet(CreateSnippetRequest {
+            group_id: String::new(),
+            title: placeholder,
+            body: "hello".into(),
+            order: None,
+            enabled: true,
+        })
+        .expect("create placeholder snippet");
+    assert_eq!(snippet.summary.relative_path, "snippets/未命名片段.md");
+
+    let updated = harness
+        .engine
+        .update_snippet(
+            snippet.summary.relative_path.clone(),
+            UpdateSnippetRequest {
+                title: Some("理解问题1".into()),
+                body: None,
+                order: OrderUpdate::Keep,
+                enabled: None,
+            },
+        )
+        .expect("rename placeholder");
+    assert_eq!(updated.summary.relative_path, "snippets/理解问题1.md");
+    assert_eq!(updated.summary.title, "理解问题1");
+    assert_eq!(updated.body, "hello");
+    assert_eq!(
+        std::fs::read_to_string(harness.folder.root().join("snippets/理解问题1.md")).expect("read"),
+        "hello"
+    );
+    assert!(matches!(
+        harness
+            .engine
+            .read_snippet(snippet.summary.relative_path.clone()),
+        Err(CoreError::NotFound { .. })
+    ));
+
+    let snippets = harness.engine.list_snippets().expect("snippets");
+    assert_eq!(snippets.len(), 1);
+    assert_eq!(snippets[0].summary.relative_path, "snippets/理解问题1.md");
+    let hits = harness
+        .engine
+        .search("理解问题1".into(), SearchScope::SnippetsOnly, 50)
+        .expect("search");
+    assert_eq!(hits.snippets.len(), 1);
+    assert_eq!(hits.snippets[0].title, "理解问题1");
+    assert_eq!(hits.snippets[0].relative_path, "snippets/理解问题1.md");
+}
+
+#[test]
 fn unknown_paths_surface_as_not_found() {
     let harness = open_engine();
 
