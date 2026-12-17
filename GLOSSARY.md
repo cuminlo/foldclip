@@ -4,6 +4,8 @@ Foldclip 是一个把剪贴板历史、置顶内容与常用文本片段直接�
 
 ## Language
 
+### 产品概念
+
 **Sync Folder**（同步文件夹）:
 用户指定的本地根目录，是 Foldclip 唯一的持久数据源，可由任意第三方同步工具跨设备同步。
 _Avoid_: `sync_dir`, 数据目录, 同步根目录
@@ -40,6 +42,14 @@ _Avoid_: 默认标题, untitled snippet
 用于归类 **Snippet** 的一级分组，在界面中可折叠展示与启停。
 _Avoid_: Folder, Snippet Folder, 片段目录
 
+**Snippet Management**（片段管理）:
+用户集中维护 **Snippet Group** 与 **Snippet** 的专用界面，覆盖新建、编辑、启用/禁用、排序与删除；与 **Panel** 中的片段浏览相分离。
+_Avoid_: 片段管理窗口, 片段编辑器, 片段目录管理
+
+**Panel**（面板）:
+通过全局快捷键或菜单栏唤出的浮动选择界面，用于浏览、搜索与粘贴 **Clip**，以及浏览和粘贴 **Snippet**；它只负责快速选取，不承担 **Snippet Management** 的维护职责。
+_Avoid_: 弹窗, 浮窗, 历史窗口, Clipboard Window
+
 **Local Cache**（本机缓存）:
 仅存放在当前设备本地、绝不进入 **Sync Folder** 的本地数据（搜索索引、缩略图以及本机 **File Clip**），可随时销毁并重建（重建时同步型内容从 **Sync Folder** 恢复，本机 **File Clip** 一并清空）。
 _Avoid_: database, sync cache
@@ -59,3 +69,17 @@ _Avoid_: sync, refresh, reindex
 **External Import**（外部导入）:
 从第三方剪贴板工具（如 Maccy、Clipy）只读提取数据并转换为 **Clip**、**Snippet Group** 与 **Snippet** 写入 **Sync Folder** 的单向操作，不回写源数据库。
 _Avoid_: 同步, sync, 双向同步
+
+### 架构分层
+
+**Core**（共享核心）:
+承载 Foldclip 全部业务逻辑（文件命名、去重、搜索排序、**Reconcile** 与自动清理）的唯一层；**Client** 只能经由 **FFI Boundary** 使用它，绝不自行扫描或解析 **Sync Folder**。
+_Avoid_: 底层, 引擎, engine, 后端, backend
+
+**FFI Boundary**（FFI 边界）:
+把 **Core** 的能力以各平台原生绑定暴露给 **Client** 的薄层，只负责数据搬运与错误转换；它不是独立的缓存层或排队层，也不包含任何业务逻辑。
+_Avoid_: 中间层, bridge, 绑定层, wrapper
+
+**Client**（原生客户端）:
+运行在某一平台上、直接与用户交互的原生应用（如 macOS 客户端、规划中的 Android 客户端）；它自身不持有业务逻辑，所有读写都经 **FFI Boundary** 交给 **Core**。
+_Avoid_: 应用层, 前端, frontend, UI
