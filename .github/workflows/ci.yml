@@ -8,6 +8,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      run_performance:
+        description: Run full XCTest performance measurements (adds about 20 minutes)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -179,6 +185,7 @@ jobs:
           swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
 
       - name: Run XCTest performance measurements
+        if: github.event_name == 'workflow_dispatch' && inputs.run_performance
         env:
           FOLDCLIP_PERF_RUN_XCTEST: "1"
         run: swift test --package-path apps/macos -c release --filter FoldclipPerformanceTests
