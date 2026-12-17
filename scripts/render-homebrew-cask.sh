@@ -9,8 +9,8 @@
 #   --version <semver>           Release version without leading 'v' (required)
 #   --sha256 <hex>               64-character hex SHA-256 of Foldclip-<version>-arm64.zip (required)
 #   --output <path>              Destination file path for foldclip.rb (required)
-#   --release-repo <owner/repo>  GitHub repo hosting the Release zip (default: cuminlo/homebrew-tap)
-#   --tag-prefix <prefix>        Release tag prefix before <version> (default: foldclip-v)
+#   --release-repo <owner/repo>  GitHub repo hosting the Release zip (default: cuminlo/foldclip)
+#   --tag-prefix <prefix>        Release tag prefix before <version> (default: v)
 #   -h, --help                   Show this help message
 set -euo pipefail
 
@@ -21,8 +21,8 @@ usage() {
 version=""
 sha256=""
 output_path=""
-release_repo="cuminlo/homebrew-tap"
-tag_prefix="foldclip-v"
+release_repo="cuminlo/foldclip"
+tag_prefix="v"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in

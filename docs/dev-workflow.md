@@ -22,10 +22,11 @@ gh workflow run ci.yml --ref <branch>
 
 ## 3. macOS FFI 产物、SwiftPM 构建与 `.app` 打包
 
-- `foldclip-ffi` `aarch64-apple-darwin` 静态库（`FoldclipFFI.xcframework`）、Swift 绑定与 ad-hoc 签名的 `Foldclip.app` 由 GitHub Actions `macos-build` job 构建，分别产出 `macos-ffi-arm64` 与 `macos-app-arm64` 两个 CI Artifact。
+- `foldclip-ffi` `aarch64-apple-darwin` 静态库（`FoldclipFFI.xcframework`）、Swift 绑定与 ad-hoc 签名的 `Foldclip.app` 由 GitHub Actions `macos-build` job 构建，分别产出 `macos-ffi-arm64` 与 `macos-app-arm64` 两个 CI Artifact；Release 工作流也会为每个 `v<version>` 发布附带 `FoldclipFFI.xcframework.zip` 及其 `.sha256`。
 - 本地开发无需编译 Rust，先拉取预编译产物，即可直接执行 SwiftPM 测试与 `.app` 打包：
   ```bash
-  scripts/fetch-macos-ffi.sh          # 默认拉取当前分支（或回退 main）最新成功 CI 的 macos-ffi-arm64
+  scripts/fetch-macos-ffi.sh --release v0.1.0 # 从公开 GitHub Release 下载并按 .sha256 校验（无需 gh 认证、不过期）
+  scripts/fetch-macos-ffi.sh          # 默认拉取当前分支（或回退 main）最新成功 CI 的 macos-ffi-arm64（需 gh 认证）
   swift test --package-path apps/macos -Xswiftc -warnings-as-errors # 一并编译 FoldclipCoreBridge / FoldclipApp 并运行全部测试
   scripts/bundle-macos-app.sh         # 输出到 apps/macos/dist/Foldclip.app（已 gitignore）
   ```
@@ -48,8 +49,8 @@ Foldclip 通过个人 Tap 仓库 [`cuminlo/homebrew-tap`](https://github.com/cum
 - **发版步骤**：
   1. 更新 [`core/Cargo.toml`](../core/Cargo.toml) 中的 `version`（如需更新依赖锁，同步执行第 1 节）；
   2. 提交并推送与 `core/Cargo.toml` 版本一致的 SemVer tag（如 `git tag v0.1.0 && git push origin v0.1.0`）；
-  3. GitHub Actions [`.github/workflows/release.yml`](../.github/workflows/release.yml) 会自动校验版本、构建 `Foldclip.app`、打包 `Foldclip-<version>-arm64.zip`、上传 Release，并用 `scripts/render-homebrew-cask.sh` 更新 `cuminlo/homebrew-tap` 的 `Casks/foldclip.rb`。
+  3. GitHub Actions [`.github/workflows/release.yml`](../.github/workflows/release.yml) 会自动校验版本、构建 `Foldclip.app` 与 FFI XCFramework，向 `cuminlo/foldclip` 的 GitHub Release 上传 `Foldclip-<version>-arm64.zip`、`FoldclipFFI.xcframework.zip` 与 `FoldclipFFI.xcframework.zip.sha256`，并用 `scripts/render-homebrew-cask.sh` 更新 `cuminlo/homebrew-tap` 的 `Casks/foldclip.rb`（cask 默认指向 `cuminlo/foldclip` 的 `v<version>` Release、`arm64` 与 macOS ≥ Sonoma）。
 - **Token 权限要求**：
-  - 发布流程依赖 `cuminlo/foldclip` 仓库 Actions Secret `HOMEBREW_TAP_TOKEN`（Fine-grained PAT，Repository access 仅需授权 `cuminlo/homebrew-tap`，Permissions 仅需 `Contents: Read and write`）。
-- **开源后切回主仓库 Release**：
-  - 将 `cuminlo/foldclip` 设为 Public 后，在 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 顶部把 `RELEASE_REPO` 改为 `cuminlo/foldclip`、把 `RELEASE_TAG_PREFIX` 改为 `v` 即可，安装命令与 `cuminlo/homebrew-tap` 入口保持不变。
+  - 发布流程依赖 `cuminlo/foldclip` 仓库 Actions Secret `HOMEBREW_TAP_TOKEN`（Fine-grained PAT，Repository access 仅需授权 `cuminlo/homebrew-tap`，Permissions 仅需 `Contents: Read and write`），仅用于提交 Tap cask；GitHub Release 资产由工作流内置 `GITHUB_TOKEN`（`contents: write`）上传。
+- **公开 Release 的 FFI 产物**：
+  - 贡献者可用 `scripts/fetch-macos-ffi.sh --release v0.1.0` 从公开 GitHub Release 下载 `FoldclipFFI.xcframework.zip`、校验其 sha256 并解压到 `apps/macos/Vendor`，无需 `gh` 认证，也不会过期。
