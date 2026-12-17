@@ -190,7 +190,23 @@ jobs:
           FOLDCLIP_PERF_RUN_XCTEST: "1"
         run: swift test --package-path apps/macos -c release --filter FoldclipPerformanceTests
 
+      - name: Import code signing certificate
+        id: signing
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_SIGNING_CERT_P12" ] || [ -z "$MACOS_SIGNING_CERT_PASSWORD" ]; then
+            echo "::warning::MACOS_SIGNING_CERT_P12 or MACOS_SIGNING_CERT_PASSWORD is not set; Foldclip.app will be ad-hoc signed."
+            exit 0
+          fi
+          echo "keychain=$RUNNER_TEMP/foldclip-signing.keychain-db" >> "$GITHUB_OUTPUT"
+          identity=$(scripts/import-macos-signing-identity.sh "$RUNNER_TEMP/foldclip-signing.keychain-db")
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
       - name: Bundle and verify Foldclip.app
+        env:
+          CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
         run: |
           bin_dir=$(swift build --package-path apps/macos -c release --show-bin-path)
           scripts/bundle-macos-app.sh \
@@ -215,4 +231,13 @@ jobs:
           name: macos-app-arm64
           path: build/macos-app/
           retention-days: 14
+
+      - name: Remove code signing keychain
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain }}
+        run: |
+          if [ -n "$KEYCHAIN_PATH" ] && [ -e "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH"
+          fi
 

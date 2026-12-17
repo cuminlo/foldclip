@@ -65,7 +65,7 @@ Without arguments, the script downloads the `macos-ffi-arm64` artifact from the 
 
 ### Building and running the app
 
-`scripts/bundle-macos-app.sh` builds the release binary if needed, assembles an ad-hoc signed `Foldclip.app` at `apps/macos/dist/Foldclip.app`, and reads the version from `core/Cargo.toml`. After running either build path, you can open it with:
+`scripts/bundle-macos-app.sh` builds the release binary if needed, assembles `Foldclip.app` at `apps/macos/dist/Foldclip.app` (ad-hoc signed unless `CODESIGN_IDENTITY` is set; see [docs/dev-workflow.md](docs/dev-workflow.md)), and reads the version from `core/Cargo.toml`. After running either build path, you can open it with:
 
 ```bash
 open apps/macos/dist/Foldclip.app

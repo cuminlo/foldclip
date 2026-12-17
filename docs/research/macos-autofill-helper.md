@@ -148,7 +148,7 @@ Apple 文档 `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac`（macOS 26.0
   - `:59` `level = .floating`；`:72-73` `canBecomeKey = true` / `canBecomeMain = false`
   - `:501` `public func show(mode: PanelMode = .history)`；`:515` / `:528-529` 显示并 `makeKey()`
   - `:779` `func setSearchFocused(_ focused: Bool)`
-- 打包 Info.plist：`scripts/bundle-macos-app.sh:152-187` 内联生成 `Info.plist`（`LSUIElement = true`、`LSMinimumSystemVersion = 14.0` 等，**没有 AutoFill 相关键**）；`:190` 执行 ad-hoc 签名 `codesign --force --deep --sign - "$output_app"`。
+- 打包 Info.plist：`scripts/bundle-macos-app.sh:152-187` 内联生成 `Info.plist`（`LSUIElement = true`、`LSMinimumSystemVersion = 14.0` 等，**没有 AutoFill 相关键**）；`:196-202` 执行代码签名（默认 ad-hoc `codesign --force --deep --sign -`，设置 `CODESIGN_IDENTITY` 时改用该证书）。
 
 ### 4.3 Maccy 源码细节
 
