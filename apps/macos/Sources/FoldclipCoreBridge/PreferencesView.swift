@@ -190,6 +190,8 @@ private struct HistoryDisplayTab: View {
                     Text("以上限制写入同步文件夹中的 config.toml，所有共享该目录的设备均会生效。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !model.configWarnings.isEmpty {
                     Section("配置警告") {
@@ -305,9 +307,14 @@ private struct ShortcutsTab: View {
                         .foregroundStyle(.orange)
                 }
             } footer: {
-                Text("点击录制按钮并看到「请按下快捷键…」后直接按下组合键。若组合键已被其他操作占用将被拒绝；点击清除按钮可禁用该快捷键。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: FoldclipTheme.Spacing.xs) {
+                    Text("点击录制并看到「请按下快捷键…」后按下组合键，Esc 取消。")
+                    Text("组合键已被占用会被拒绝；点右侧 ⊗ 清除即禁用该快捷键。")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .formStyle(.grouped)

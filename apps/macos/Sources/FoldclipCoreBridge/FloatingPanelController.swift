@@ -1388,13 +1388,8 @@ public final class FloatingPanelController {
 
     // MARK: - Clear history
 
-    /// Hotkey / menu entry point for "Clear History": asks first unless configured to skip.
+    /// Menu entry point for "Clear History"; always asks first.
     public func clearHistoryWithConfirmation() {
-        let preferences = dependencies.preferences.preferences
-        if preferences.skipClearHistoryConfirmation {
-            clearHistory()
-            return
-        }
         let panel = ensurePanel()
         if !isShown {
             show(mode: .history)
@@ -1402,7 +1397,7 @@ public final class FloatingPanelController {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "确定清空全部历史条目？"
-        alert.informativeText = "置顶条目与片段将保留，此操作无法撤销。"
+        alert.informativeText = "包含仅存本机的文件条目，并会同步删除到所有设备。置顶条目与片段将保留，此操作无法撤销。"
         alert.addButton(withTitle: "清空")
         alert.addButton(withTitle: "取消")
         alert.beginSheetModal(for: panel) { [weak self] response in
