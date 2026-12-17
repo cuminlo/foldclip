@@ -10,7 +10,7 @@
 gh workflow run update-lockfile.yml --ref <branch>
 ```
 
-由于 `GITHUB_TOKEN` 推送不会触发 `push` / `pull_request` 的 CI 运行，拉取更新后的 `Cargo.lock` 如需立即触发 CI 验证，请手动执行：
+由于 `GITHUB_TOKEN` 推送不会触发 `pull_request` 的 CI 运行，拉取更新后的 `Cargo.lock` 如需立即触发 CI 验证，请手动执行：
 
 ```bash
 gh workflow run ci.yml --ref <branch>
@@ -26,7 +26,7 @@ gh workflow run ci.yml --ref <branch>
 - 本地开发无需编译 Rust，先拉取预编译产物，即可直接执行 SwiftPM 测试与 `.app` 打包：
   ```bash
   scripts/fetch-macos-ffi.sh --release v0.1.0 # 从公开 GitHub Release 下载并按 .sha256 校验（无需 gh 认证、不过期）
-  scripts/fetch-macos-ffi.sh          # 默认拉取当前分支（或回退 main）最新成功 CI 的 macos-ffi-arm64（需 gh 认证）
+  scripts/fetch-macos-ffi.sh          # 默认拉取当前分支最新成功 CI 的 macos-ffi-arm64；main 上取最近合并 PR 的 CI（需 gh 认证）
   swift test --package-path apps/macos -Xswiftc -warnings-as-errors # 一并编译 FoldclipCoreBridge / FoldclipApp 并运行全部测试
   scripts/bundle-macos-app.sh         # 输出到 apps/macos/dist/Foldclip.app（已 gitignore）
   ```
