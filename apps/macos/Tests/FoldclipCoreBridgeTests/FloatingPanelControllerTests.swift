@@ -454,7 +454,22 @@ struct FloatingPanelControllerTests {
 
         harness.controller.perform(.openAccessibilitySettings)
 
-        #expect(opened == [URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")])
+        #expect(opened == [PreferencesViewModel.accessibilitySettingsURL])
+    }
+
+    @Test("Panel confirm keeps the「打开系统设置…」action on the Accessibility fallback toast")
+    func accessibilityFallbackKeepsToastAction() throws {
+        let (harness, _) = try makeHarness()
+        defer { harness.cleanUp() }
+
+        let message = harness.controller.notice(
+            for: AutoPasteOutcome(delivery: .clipboardOnly, notice: .accessibilityNotGranted, promotedRelativePath: nil, changeCount: 7),
+            clipboardOnly: false,
+            isImage: false,
+            isFile: false
+        )
+
+        #expect(message == ToastMessage("已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴", action: .openAccessibilitySettings))
     }
 
     @Test("FloatingPanelView footer exposes the 4 core shortcut hints")

@@ -281,6 +281,7 @@ public final class ToastController {
 
     public func dismiss() {
         dismissTask?.cancel()
+        currentAction = nil
         guard let panel, panel.isVisible else { return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.2
@@ -934,7 +935,7 @@ public final class FloatingPanelController {
             isImage: request.imagePNGData != nil,
             isFile: isFile
         ) {
-            showNotice(ToastMessage(message))
+            showNotice(message)
         }
     }
 
@@ -976,9 +977,11 @@ public final class FloatingPanelController {
         }
     }
 
-    private func notice(for outcome: AutoPasteOutcome, clipboardOnly: Bool, isImage: Bool, isFile: Bool) -> String? {
+    /// The toast for a paste outcome: an Auto-Paste notice keeps its action; a clipboard-only
+    /// confirm just states what was copied.
+    func notice(for outcome: AutoPasteOutcome, clipboardOnly: Bool, isImage: Bool, isFile: Bool) -> ToastMessage? {
         if let notice = outcome.notice {
-            return notice.message
+            return notice.toast
         }
         guard clipboardOnly else { return nil }
         if isFile { return "已复制文件路径" }
@@ -1055,7 +1058,7 @@ public final class FloatingPanelController {
     }
 
     /// Performs a toast action;「打开系统设置…」opens the Accessibility privacy pane.
-    public func perform(_ action: ToastAction) {
+    func perform(_ action: ToastAction) {
         switch action {
         case .openAccessibilitySettings:
             dependencies.openURL(PreferencesViewModel.accessibilitySettingsURL)
