@@ -127,6 +127,17 @@ impl LocalCache {
         self.query_zone_clips(ClipZone::History, Some(group_size), offset)
     }
 
+    /// Returns every `History Clip` summary, newest first (`created_at_ms DESC`,
+    /// `relative_path ASC`), without pagination or `Fold Group` aggregation. `Pinned Clip` and
+    /// `Snippet` entries are excluded; payloads stay lazily loaded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::LocalCache`] if the SQLite query fails.
+    pub fn all_history_clips(&self) -> Result<Vec<ClipSummary>, FoldclipError> {
+        self.query_zone_clips(ClipZone::History, None, 0)
+    }
+
     /// Searches indexed `Clip` and/or enabled `Snippet` summaries using hybrid FTS5 `trigram`
     /// (>= 3 character terms) and `LIKE` fallback (1–2 character CJK/Latin short terms).
     ///

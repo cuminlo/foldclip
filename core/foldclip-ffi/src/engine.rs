@@ -130,6 +130,22 @@ impl CoreEngine {
             .collect())
     }
 
+    /// Returns every `History Clip` summary (text, image and local `File Clip`), newest first
+    /// (`created_at_ms DESC`, `relative_path ASC`), without pagination or `Fold Group`
+    /// aggregation. `Pinned Clip` and `Snippet` entries are excluded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::LocalCache`] if the cache cannot be queried.
+    pub fn all_history_clips(&self) -> Result<Vec<ClipSummary>, CoreError> {
+        let cache = self.lock_cache();
+        Ok(cache
+            .all_history_clips()?
+            .into_iter()
+            .map(|summary| ClipSummary::from_core(summary, &self.cache_dir))
+            .collect())
+    }
+
     /// Full-text search across clips and/or snippets, at most `limit` rows per section.
     ///
     /// # Errors
