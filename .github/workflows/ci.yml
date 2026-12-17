@@ -1,11 +1,9 @@
 name: CI
 
 on:
-  # 功能分支的验证由 pull_request 触发；push 仅覆盖 main，避免同一提交在
-  # 分支 push 与 PR 两条事件上各跑一整套 CI。
-  push:
-    branches:
-      - main
+  # pull_request 在合并结果（refs/pull/N/merge）上验证；配合 main 分支保护的
+  # strict up-to-date 要求，合并后的内容已验证，main 上不再重复跑整套 CI。
+  # 需要验证直接推送或手动触发时使用 workflow_dispatch。
   pull_request:
     branches:
       - main

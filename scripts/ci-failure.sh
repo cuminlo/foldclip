@@ -9,6 +9,10 @@ if [ "$#" -ge 1 ]; then
 else
   branch=$(git rev-parse --abbrev-ref HEAD)
   head_sha=$(git rev-parse HEAD)
+  if [ "$branch" = "main" ]; then
+    echo "No CI run is created for main HEAD ${head_sha:0:7}; merged PRs are validated by their pull_request run." >&2
+    exit 2
+  fi
   run_id=""
   for _ in $(seq 1 15); do
     run_id=$(gh run list --workflow ci.yml --branch "$branch" --limit 10 \
@@ -20,7 +24,7 @@ else
     sleep 2
   done
   if [ -z "$run_id" ]; then
-    echo "No CI run found for ${branch} @ ${head_sha:0:7}. Push first." >&2
+    echo "No CI run found for ${branch} @ ${head_sha:0:7}. Push and open/update a PR first." >&2
     exit 2
   fi
 fi

@@ -61,7 +61,7 @@ gh auth login
 scripts/fetch-macos-ffi.sh
 ```
 
-Without arguments, the script downloads the `macos-ffi-arm64` artifact from the latest successful `ci.yml` run on the current branch, falling back to `main`. You can also pass `--branch <branch>` or `--run-id <id>`. This path requires an authenticated `gh` CLI, and CI artifacts expire: `.github/workflows/ci.yml` currently keeps them for 14 days (GitHub's maximum artifact retention is 90 days).
+Without arguments, the script downloads the `macos-ffi-arm64` artifact from the latest successful `ci.yml` run on the current branch; on `main` it resolves the CI run for the merged PR's head commit, because merged PRs are not re-tested on `main`. You can also pass `--branch <branch>` or `--run-id <id>`. This path requires an authenticated `gh` CLI, and CI artifacts expire: `.github/workflows/ci.yml` currently keeps them for 14 days (GitHub's maximum artifact retention is 90 days).
 
 ### Building and running the app
 
