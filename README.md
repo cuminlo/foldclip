@@ -4,17 +4,6 @@
 
 Foldclip is an open-source clipboard manager for macOS that keeps your clipboard history, pinned items, and reusable text snippets as plain files in a folder you control. Sync it with any folder-sync tool you already use; edit snippets with any text editor.
 
-## Screenshots
-
-<p align="center">
-  <img src="assets/screenshots/panel-history-search-dark.png" alt="Foldclip's dark History panel showing search results for “git”" width="360">
-  <img src="assets/screenshots/panel-history-collapsed-light.png" alt="Foldclip's light History panel in its default collapsed state, with Fold Groups 11–20 and 21–30 folded" width="360">
-</p>
-
-<p align="center">
-  <img src="assets/screenshots/snippet-manager-dark.png" alt="Foldclip's dark Snippet Manager showing the expanded 常用回复 group and its settings" width="760">
-</p>
-
 ## Why Foldclip
 
 Most clipboard managers store everything in a single database. Maccy is fast and minimal, with its history in one SQLite file and no snippets. Clipy adds snippets and groups, but still revolves around its own database. Foldclip keeps what both do well — keyboard-first search, Fold Groups, and snippets — and stores every clip as an ordinary file in a **Sync Folder**:
