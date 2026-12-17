@@ -157,7 +157,8 @@ struct FloatingPanelControllerTests {
         mouseLocation: CGPoint = CGPoint(x: 720, y: 500),
         textCursorRect: CGRect? = nil,
         previewContentLoader: PreviewContentLoader = .immediate,
-        openSnippetManagement: @escaping () -> Void = {}
+        openSnippetManagement: @escaping () -> Void = {},
+        openURL: @escaping (URL) -> Void = { _ in }
     ) throws -> (harness: Harness, groups: [SnippetGroup]) {
         let root = try TestFixtures.makeTemporaryDirectory()
         let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
@@ -214,6 +215,7 @@ struct FloatingPanelControllerTests {
         dependencies.textCursor = cursorLocator
         dependencies.scheduleDelay = { delay, action in scheduler.schedule(delay, action: action) }
         dependencies.openSnippetManagement = openSnippetManagement
+        dependencies.openURL = openURL
 
         let controller = FloatingPanelController(
             state: state,
@@ -442,6 +444,32 @@ struct FloatingPanelControllerTests {
         harness.controller.openSnippetManagement()
 
         #expect(opened == 1)
+    }
+
+    @Test("The toast's「打开系统设置…」action opens the Accessibility privacy pane through the injected opener")
+    func accessibilityToastActionOpensSettings() throws {
+        var opened: [URL] = []
+        let (harness, _) = try makeHarness(openURL: { opened.append($0) })
+        defer { harness.cleanUp() }
+
+        harness.controller.perform(.openAccessibilitySettings)
+
+        #expect(opened == [PreferencesViewModel.accessibilitySettingsURL])
+    }
+
+    @Test("Panel confirm keeps the「打开系统设置…」action on the Accessibility fallback toast")
+    func accessibilityFallbackKeepsToastAction() throws {
+        let (harness, _) = try makeHarness()
+        defer { harness.cleanUp() }
+
+        let message = harness.controller.notice(
+            for: AutoPasteOutcome(delivery: .clipboardOnly, notice: .accessibilityNotGranted, promotedRelativePath: nil, changeCount: 7),
+            clipboardOnly: false,
+            isImage: false,
+            isFile: false
+        )
+
+        #expect(message == ToastMessage("已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴", action: .openAccessibilitySettings))
     }
 
     @Test("FloatingPanelView footer exposes the 4 core shortcut hints")
