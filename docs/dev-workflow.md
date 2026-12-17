@@ -10,7 +10,7 @@
 gh workflow run update-lockfile.yml --ref <branch>
 ```
 
-由于 `GITHUB_TOKEN` 推送不会触发 `on: push` CI 运行，拉取更新后的 `Cargo.lock` 如需立即触发 CI 验证，请手动执行：
+由于 `GITHUB_TOKEN` 推送不会触发 `push` / `pull_request` 的 CI 运行，拉取更新后的 `Cargo.lock` 如需立即触发 CI 验证，请手动执行：
 
 ```bash
 gh workflow run ci.yml --ref <branch>

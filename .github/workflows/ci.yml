@@ -1,7 +1,11 @@
 name: CI
 
 on:
+  # 功能分支的验证由 pull_request 触发；push 仅覆盖 main，避免同一提交在
+  # 分支 push 与 PR 两条事件上各跑一整套 CI。
   push:
+    branches:
+      - main
   pull_request:
     branches:
       - main
