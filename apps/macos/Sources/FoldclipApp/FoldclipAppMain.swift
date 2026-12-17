@@ -101,8 +101,6 @@ final class FoldclipServices {
                 panel.show(mode: .history)
             case .openSnippets:
                 panel.show(mode: .snippets)
-            case .clearHistory:
-                panel.clearHistoryWithConfirmation()
             }
         }
     }

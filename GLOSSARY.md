@@ -44,6 +44,10 @@ _Avoid_: database, sync cache
 与 **Clip** 配对的可选辅助元数据文件，用于记录来源应用和写入设备等非正文信息，删除不影响 **Clip** 本身。
 _Avoid_: metadata file, frontmatter
 
+**Clear History**（清空历史）:
+删除全部 **History Clip**（含 **File Clip**）及其 **Sidecar** 的操作，保留 **Pinned Clip** 与 **Snippet**。
+_Avoid_: 清空历史记录, 清空文件夹, 清空全部
+
 **Reconcile**（对账）:
 扫描 **Sync Folder** 并将磁盘实际状态增量同步到 **Local Cache** 的过程。
 _Avoid_: sync, refresh, reindex

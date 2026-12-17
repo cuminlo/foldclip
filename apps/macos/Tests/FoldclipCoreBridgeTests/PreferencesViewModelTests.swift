@@ -286,29 +286,29 @@ struct PreferencesViewModelTests {
         let model = PreferencesViewModel(store: store, preferences: fixture.preferences, notifyShortcutsChanged: { notified += 1 })
 
         let custom = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option])
-        try model.assignShortcut(custom, to: .clearHistory)
-        #expect(model.shortcut(for: .clearHistory) == custom)
-        #expect(fixture.preferences.preferences.hotkeys.clearHistory == custom)
+        try model.assignShortcut(custom, to: .openSnippets)
+        #expect(model.shortcut(for: .openSnippets) == custom)
+        #expect(fixture.preferences.preferences.hotkeys.openSnippets == custom)
         #expect(model.shortcutConflict == nil)
         #expect(notified == 1)
 
         // A fresh store instance sees the persisted binding.
         let reloaded = LocalPreferencesStore(defaults: fixture.defaults)
-        #expect(reloaded.preferences.hotkeys.clearHistory == custom)
+        #expect(reloaded.preferences.hotkeys.openSnippets == custom)
 
-        model.clearShortcut(for: .clearHistory)
-        #expect(model.shortcut(for: .clearHistory) == nil)
-        #expect(fixture.preferences.preferences.hotkeys.clearHistory == nil)
+        model.clearShortcut(for: .openSnippets)
+        #expect(model.shortcut(for: .openSnippets) == nil)
+        #expect(fixture.preferences.preferences.hotkeys.openSnippets == nil)
         #expect(notified == 2)
 
-        // Re-assigning a combination to clearHistory notifies and keeps no conflict.
-        try model.assignShortcut(custom, to: .clearHistory)
-        try model.assignShortcut(custom, to: .clearHistory)
+        // Re-assigning a combination to openSnippets notifies and keeps no conflict.
+        try model.assignShortcut(custom, to: .openSnippets)
+        try model.assignShortcut(custom, to: .openSnippets)
         #expect(notified == 4)
 
         model.restoreDefaultShortcuts()
         #expect(fixture.preferences.preferences.hotkeys == HotkeyBindings())
-        #expect(model.shortcut(for: .clearHistory) == HotkeyBindings().clearHistory)
+        #expect(model.shortcut(for: .openSnippets) == HotkeyBindings().openSnippets)
         #expect(notified == 5)
     }
 

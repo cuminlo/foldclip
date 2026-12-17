@@ -8,14 +8,12 @@ import Observation
 public enum HotkeyAction: Int, CaseIterable, Hashable, Sendable {
     case openHistory = 1
     case openSnippets = 2
-    case clearHistory = 4
 
     /// Title shown in the status bar menu.
     public var title: String {
         switch self {
         case .openHistory: return "打开剪贴板历史"
         case .openSnippets: return "打开片段列表"
-        case .clearHistory: return "清空历史"
         }
     }
 }
@@ -185,7 +183,6 @@ public extension HotkeyBindings {
         [
             (.openHistory, openHistory),
             (.openSnippets, openSnippets),
-            (.clearHistory, clearHistory),
         ]
     }
 
@@ -193,7 +190,6 @@ public extension HotkeyBindings {
         switch action {
         case .openHistory: return openHistory
         case .openSnippets: return openSnippets
-        case .clearHistory: return clearHistory
         }
     }
 
@@ -201,7 +197,6 @@ public extension HotkeyBindings {
         switch action {
         case .openHistory: openHistory = shortcut
         case .openSnippets: openSnippets = shortcut
-        case .clearHistory: clearHistory = shortcut
         }
     }
 }
