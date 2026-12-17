@@ -238,6 +238,43 @@ struct GlobalHotKeyManagerTests {
         bindings.openSnippets = nil
 
         #expect(bindings.orderedBindings.map(\.action) == HotkeyAction.allCases)
-        #expect(bindings.orderedBindings.map(\.shortcut) == [HotkeyShortcut.openHistoryDefault, nil])
+        #expect(bindings.orderedBindings.map(\.shortcut) == [HotkeyShortcut.openHistoryDefault, nil, nil])
+    }
+
+    @MainActor
+    @Test("Sequential Paste is unbound by default, registers once assigned, and collides as the last action")
+    func sequentialPasteBinding() {
+        let (manager, registrar, suite) = makeManager { prefs in
+            prefs.hotkeys.openSnippets = nil
+        }
+        defer { suite.defaults.removePersistentDomain(forName: suite.suiteName) }
+        manager.start()
+        #expect(registrar.registrations.map(\.action) == [.openHistory])
+        #expect(manager.shortcut(for: .sequentialPaste) == nil)
+        #expect(manager.registrationErrors.isEmpty)
+
+        let custom = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option])
+        manager.preferences.update { prefs in
+            prefs.hotkeys.setShortcut(custom, for: .sequentialPaste)
+        }
+        manager.refresh()
+
+        #expect(manager.registeredActions == [.openHistory, .sequentialPaste])
+        #expect(manager.shortcut(for: .sequentialPaste) == custom)
+    }
+
+    @MainActor
+    @Test("Sequential Paste bound to a combination an earlier action owns is ignored as duplicate")
+    func sequentialPasteDuplicate() {
+        let (manager, registrar, suite) = makeManager { prefs in
+            prefs.hotkeys.sequentialPaste = .openHistoryDefault
+        }
+        defer { suite.defaults.removePersistentDomain(forName: suite.suiteName) }
+
+        manager.start()
+
+        #expect(registrar.registrations.map(\.action) == [.openHistory, .openSnippets])
+        #expect(manager.registeredActions == [.openHistory, .openSnippets])
+        #expect(manager.registrationErrors == [.sequentialPaste: GlobalHotKeyManager.duplicateIgnoredStatus])
     }
 }

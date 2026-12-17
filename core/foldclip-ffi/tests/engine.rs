@@ -210,6 +210,147 @@ fn history_overview_splits_pinned_visible_and_fold_groups() {
 }
 
 #[test]
+fn all_history_clips_lists_full_history_newest_first_without_pinned_or_snippets() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    // 25 synced text clips, then two sharing one timestamp so the tie-break is observable.
+    for index in 0..25 {
+        write_external_clip(&harness.folder, index, &format!("clip {index}"));
+    }
+    let tie_paths: Vec<String> = ["tie a", "tie b"]
+        .into_iter()
+        .map(|text| {
+            history_relative_path(BASE_MS + 26_000, &blake3_hex(text.as_bytes()), "txt")
+                .expect("tie path")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    for (text, relative) in ["tie a", "tie b"].into_iter().zip(&tie_paths) {
+        atomic_write(&harness.folder.root().join(relative), text.as_bytes()).expect("tie fixture");
+    }
+    harness.engine.reconcile().expect("reconcile");
+
+    let ClipWriteOutcome::Written(file_clip) = harness
+        .engine
+        .write_file_clip(
+            vec!["/tmp/a.txt".into(), "/tmp/b.txt".into()],
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 27_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write file clip")
+    else {
+        panic!("expected Written outcome");
+    };
+    let ClipWriteOutcome::Written(image_clip) = harness
+        .engine
+        .write_image_clip(
+            SAMPLE_PNG_A.to_vec(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 30_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write image clip")
+    else {
+        panic!("expected Written outcome");
+    };
+    harness.listener.take();
+
+    let clips = harness
+        .engine
+        .all_history_clips()
+        .expect("all History Clips");
+    assert_eq!(
+        clips.len(),
+        29,
+        "every History Clip is returned, not one page"
+    );
+    assert!(
+        clips.iter().all(|clip| clip.zone == ClipZone::History),
+        "pinned clips are not part of the history listing"
+    );
+
+    // Newest first: image (t+30s), file clip (t+27s), then the tied pair ordered by path.
+    assert_eq!(clips[0].relative_path, image_clip.relative_path);
+    assert_eq!(clips[0].kind, foldclip_ffi::ClipKind::Image);
+    assert_eq!(clips[0].hash, blake3_hex(SAMPLE_PNG_A));
+    assert!(clips[0].thumbnail_path.is_some());
+    assert_eq!(clips[1].relative_path, file_clip.relative_path);
+    assert_eq!(clips[1].kind, foldclip_ffi::ClipKind::File);
+    assert_eq!(clips[1].file_count, Some(2));
+    assert_eq!(clips[1].first_file_path.as_deref(), Some("/tmp/a.txt"));
+    let mut tie_sorted = tie_paths.clone();
+    tie_sorted.sort();
+    assert_eq!(
+        (
+            clips[2].relative_path.as_str(),
+            clips[3].relative_path.as_str()
+        ),
+        (tie_sorted[0].as_str(), tie_sorted[1].as_str()),
+        "same-timestamp clips are ordered by relative path"
+    );
+    assert_eq!(clips[2].created_at_ms, BASE_MS + 26_000);
+    assert_eq!(clips[3].created_at_ms, BASE_MS + 26_000);
+    let previews: Vec<&str> = clips[4..]
+        .iter()
+        .map(|clip| clip.preview_text.as_str())
+        .collect();
+    let expected: Vec<String> = (0..25).rev().map(|index| format!("clip {index}")).collect();
+    assert_eq!(previews, expected);
+
+    // Pinning removes the clip from history; unpinning puts it back at its rank.
+    let clip_24 = history_relative_path(BASE_MS + 24 * 1_000, &blake3_hex(b"clip 24"), "txt")
+        .expect("clip 24 path")
+        .to_string_lossy()
+        .into_owned();
+    let pinned = harness.engine.pin_clip(clip_24.clone()).expect("pin");
+    let clips = harness.engine.all_history_clips().expect("after pin");
+    assert_eq!(clips.len(), 28);
+    assert!(!clips.iter().any(|clip| clip.preview_text == "clip 24"));
+    harness
+        .engine
+        .unpin_clip(pinned.to_relative_path)
+        .expect("unpin");
+    let clips = harness.engine.all_history_clips().expect("after unpin");
+    assert_eq!(clips.len(), 29);
+    assert_eq!(clips[4].preview_text, "clip 24");
+
+    // Deleting a clip and adding a snippet keep the listing history-only.
+    let clip_5 = history_relative_path(BASE_MS + 5 * 1_000, &blake3_hex(b"clip 5"), "txt")
+        .expect("clip 5 path")
+        .to_string_lossy()
+        .into_owned();
+    harness.engine.delete_clip(clip_5).expect("delete");
+    let group = harness
+        .engine
+        .create_snippet_group(CreateSnippetGroupRequest {
+            name: "Work".into(),
+            order: None,
+            enabled: true,
+        })
+        .expect("group");
+    harness
+        .engine
+        .create_snippet(CreateSnippetRequest {
+            group_id: group.id,
+            title: "Greeting".into(),
+            body: "clip 5".into(),
+            order: None,
+            enabled: true,
+        })
+        .expect("snippet");
+    let clips = harness.engine.all_history_clips().expect("after delete");
+    assert_eq!(clips.len(), 28);
+    assert!(!clips.iter().any(|clip| clip.preview_text == "clip 5"));
+    let stats = harness.engine.stats().expect("stats");
+    assert_eq!(stats.snippet_count, 1);
+}
+
+#[test]
 fn write_text_clip_indexes_dedups_and_emits_events() {
     let harness = open_engine();
     harness.listener.take();

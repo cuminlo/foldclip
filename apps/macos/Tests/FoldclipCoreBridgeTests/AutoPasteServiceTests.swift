@@ -260,6 +260,102 @@ struct AutoPasteServiceTests {
         #expect(dispatcher.dispatchCount == 1)
     }
 
+    @Test("sequentialPaste never promotes and reports the dispatch outcome through the completion")
+    func sequentialPasteOutcomeAndNoPromotion() throws {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let preferences = try makePreferencesWithStore(root)
+        let store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true))
+        let older = try store.writeText("older")
+        try store.writeText("newer")
+        guard case let .written(olderClip) = older else {
+            Issue.record("expected written")
+            return
+        }
+        let (service, clipboard, focus, dispatcher, _) = makeService(preferences: preferences, store: store)
+
+        var completed: [AutoPasteOutcome] = []
+        service.sequentialPaste(
+            AutoPasteRequest(text: "older", sourceRelativePath: olderClip.relativePath, isHistoryClip: true),
+            destination: .rememberedApplication
+        ) { completed.append($0) }
+
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardAndPaste)
+        #expect(completed[0].notice == nil)
+        #expect(completed[0].promotedRelativePath == nil)
+        #expect(clipboard.texts == ["older"])
+        #expect(clipboard.markingFlags == [true])
+        #expect(focus.restoreCount == 1)
+        #expect(dispatcher.dispatchCount == 1)
+        store.refresh()
+        #expect(store.overview?.visibleHistory.map(\.previewText) == ["newer", "older"])
+    }
+
+    @Test("sequentialPaste reports a failed ⌘V dispatch as clipboard-only without promoting")
+    func sequentialPasteReportsDispatchFailure() {
+        let (service, _, _, dispatcher, _) = makeService(preferences: makePreferences())
+        dispatcher.result = false
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(request, destination: .rememberedApplication) { completed.append($0) }
+
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardOnly)
+        #expect(completed[0].notice == .pasteDispatchFailed)
+        #expect(completed[0].promotedRelativePath == nil)
+    }
+
+    @Test("sequentialPaste with a clipboardOnly destination fills the clipboard only and never restores focus or sends ⌘V")
+    func sequentialPasteWithoutDispatch() {
+        let (service, clipboard, focus, dispatcher, selfWrites) = makeService(preferences: makePreferences())
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(request, destination: .clipboardOnly) { completed.append($0) }
+
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardOnly)
+        #expect(completed[0].notice == .noFrontmostApplication)
+        #expect(clipboard.texts == ["pasted text"])
+        #expect(selfWrites.isRegistered(completed[0].changeCount))
+        #expect(focus.restoreCount == 0)
+        #expect(dispatcher.dispatchCount == 0)
+    }
+
+    @Test("sequentialPaste with a clipboardOnly destination keeps File Clip file URLs and plain-text fallback")
+    func sequentialPasteFileURLs() throws {
+        let root = try TestFixtures.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileA = root.appendingPathComponent("a.txt")
+        try Data("a".utf8).write(to: fileA)
+        let (service, clipboard, _, _, _) = makeService(preferences: makePreferences())
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(
+            AutoPasteRequest(text: fileA.path, sourceRelativePath: "local/file/1", isHistoryClip: true, filePaths: [fileA.path]),
+            destination: .clipboardOnly
+        ) { completed.append($0) }
+
+        #expect(clipboard.fileURLBatches == [[fileA]])
+        #expect(clipboard.fileFallbackTexts == [fileA.path])
+        #expect(completed.count == 1)
+    }
+
+    @Test("sequentialPaste to the frontmost application dispatches ⌘V without restoring remembered focus")
+    func sequentialPasteToFrontmostApplication() {
+        let (service, _, focus, dispatcher, _) = makeService(preferences: makePreferences())
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(request, destination: .frontmostApplication) { completed.append($0) }
+
+        #expect(focus.restoreCount == 0)
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardAndPaste)
+        #expect(completed[0].notice == nil)
+    }
+
     private func makePreferencesWithStore(_ root: URL, _ configure: (inout LocalPreferences) -> Void = { _ in }) throws -> LocalPreferencesStore {
         let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
         try FileManager.default.createDirectory(at: syncFolder, withIntermediateDirectories: true)

@@ -74,17 +74,34 @@ public struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
     public static let openSnippetsDefault = HotkeyShortcut(keyCode: 0x0B, modifiers: [.command, .shift])
 }
 
-/// The two global hotkey groups. A `nil` binding disables that shortcut.
+/// The global hotkey groups. A `nil` binding disables that shortcut.
 public struct HotkeyBindings: Codable, Equatable, Hashable, Sendable {
     public var openHistory: HotkeyShortcut?
     public var openSnippets: HotkeyShortcut?
+    /// Sequential Paste; unbound by default.
+    public var sequentialPaste: HotkeyShortcut?
 
     public init(
         openHistory: HotkeyShortcut? = HotkeyShortcut.openHistoryDefault,
-        openSnippets: HotkeyShortcut? = HotkeyShortcut.openSnippetsDefault
+        openSnippets: HotkeyShortcut? = HotkeyShortcut.openSnippetsDefault,
+        sequentialPaste: HotkeyShortcut? = nil
     ) {
         self.openHistory = openHistory
         self.openSnippets = openSnippets
+        self.sequentialPaste = sequentialPaste
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case openHistory, openSnippets, sequentialPaste
+    }
+
+    /// Writes every binding, including unbound ones as `null`, so the persisted document always
+    /// carries the full schema; older documents without the keys still decode as `nil`.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(openHistory, forKey: .openHistory)
+        try container.encode(openSnippets, forKey: .openSnippets)
+        try container.encode(sequentialPaste, forKey: .sequentialPaste)
     }
 }
 

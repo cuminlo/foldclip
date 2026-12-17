@@ -8,12 +8,15 @@ import Observation
 public enum HotkeyAction: Int, CaseIterable, Hashable, Sendable {
     case openHistory = 1
     case openSnippets = 2
+    /// Sequential Paste; unbound by default.
+    case sequentialPaste = 3
 
-    /// Title shown in the status bar menu.
+    /// Title shown in Preferences and, for panel actions, in the status bar menu.
     public var title: String {
         switch self {
         case .openHistory: return "打开剪贴板历史"
         case .openSnippets: return "打开片段列表"
+        case .sequentialPaste: return "依次粘贴"
         }
     }
 }
@@ -183,6 +186,7 @@ public extension HotkeyBindings {
         [
             (.openHistory, openHistory),
             (.openSnippets, openSnippets),
+            (.sequentialPaste, sequentialPaste),
         ]
     }
 
@@ -190,6 +194,7 @@ public extension HotkeyBindings {
         switch action {
         case .openHistory: return openHistory
         case .openSnippets: return openSnippets
+        case .sequentialPaste: return sequentialPaste
         }
     }
 
@@ -197,6 +202,7 @@ public extension HotkeyBindings {
         switch action {
         case .openHistory: openHistory = shortcut
         case .openSnippets: openSnippets = shortcut
+        case .sequentialPaste: sequentialPaste = shortcut
         }
     }
 }

@@ -14,6 +14,7 @@ struct LocalPreferencesTests {
         #expect(prefs.customSyncFolderPath == nil)
         #expect(prefs.hotkeys.openHistory == .openHistoryDefault)
         #expect(prefs.hotkeys.openSnippets == .openSnippetsDefault)
+        #expect(prefs.hotkeys.sequentialPaste == nil)
         #expect(prefs.panelPositionMode == .followCursor)
         #expect(prefs.lastPanelOrigin == nil)
         #expect(PanelPositionMode.allCases.contains(.rememberLastPosition))
@@ -50,6 +51,7 @@ struct LocalPreferencesTests {
         var prefs = LocalPreferences()
         prefs.customSyncFolderPath = "/Volumes/Sync/foldclip"
         prefs.hotkeys.openHistory = HotkeyShortcut(keyCode: 0x06, modifiers: [.command, .option])
+        prefs.hotkeys.sequentialPaste = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift])
         prefs.panelPositionMode = .rememberLastPosition
         prefs.lastPanelOrigin = PanelOrigin(x: 120.5, y: 340.25)
         prefs.autoPasteEnabled = false
@@ -64,6 +66,15 @@ struct LocalPreferencesTests {
 
         let decoded = try JSONDecoder().decode(LocalPreferences.self, from: try prefs.encodedData())
         #expect(decoded == prefs)
+    }
+
+    @Test("Persisted hotkeys keep all three fields, including an unbound Sequential Paste as null")
+    func persistsUnboundSequentialPaste() throws {
+        let json = try #require(try JSONSerialization.jsonObject(with: try LocalPreferences().encodedData()) as? [String: Any])
+        let hotkeys = try #require(json["hotkeys"] as? [String: Any])
+        #expect(hotkeys["openHistory"] != nil)
+        #expect(hotkeys["openSnippets"] != nil)
+        #expect(hotkeys["sequentialPaste"] is NSNull)
     }
 
     @Test("Decoding tolerates missing, unknown and malformed keys")
@@ -118,6 +129,7 @@ struct LocalPreferencesTests {
         #expect(decoded.blockedBundleIdentifiers == ["com.example.secret"])
         #expect(decoded.hotkeys.openHistory == customHistory)
         #expect(decoded.hotkeys.openSnippets == customSnippets)
+        #expect(decoded.hotkeys.sequentialPaste == nil)
 
         let suite = TestFixtures.makeUserDefaults()
         let defaults = suite.defaults

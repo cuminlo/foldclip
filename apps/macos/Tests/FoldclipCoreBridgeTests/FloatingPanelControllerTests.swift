@@ -7,6 +7,7 @@ import Testing
 private final class RecordingAutoPaste: AutoPasteControlling {
     var autoPasteRequests: [AutoPasteRequest] = []
     var clipboardOnlyRequests: [AutoPasteRequest] = []
+    var sequentialRequests: [AutoPasteRequest] = []
 
     func autoPaste(_ request: AutoPasteRequest) -> AutoPasteOutcome {
         autoPasteRequests.append(request)
@@ -16,6 +17,20 @@ private final class RecordingAutoPaste: AutoPasteControlling {
     func fillClipboardOnly(_ request: AutoPasteRequest) -> AutoPasteOutcome {
         clipboardOnlyRequests.append(request)
         return AutoPasteOutcome(delivery: .clipboardOnly, notice: nil, promotedRelativePath: nil, changeCount: clipboardOnlyRequests.count)
+    }
+
+    func sequentialPaste(
+        _ request: AutoPasteRequest,
+        destination: SequentialPasteDestination,
+        completion: @escaping @MainActor (AutoPasteOutcome) -> Void
+    ) {
+        sequentialRequests.append(request)
+        completion(AutoPasteOutcome(
+            delivery: destination == .clipboardOnly ? .clipboardOnly : .clipboardAndPaste,
+            notice: nil,
+            promotedRelativePath: nil,
+            changeCount: sequentialRequests.count
+        ))
     }
 }
 
