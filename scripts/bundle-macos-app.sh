@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble and ad-hoc sign `Foldclip.app` from the `apps/macos` SwiftPM build output.
+# Assemble and code-sign `Foldclip.app` from the `apps/macos` SwiftPM build output.
 #
 # Usage:
 #   scripts/bundle-macos-app.sh [--configuration <debug|release>] [--binary <path>]
@@ -12,6 +12,12 @@
 #   --version <semver>     CFBundleShortVersionString (default: parsed from core/Cargo.toml)
 #   --build-number <num>   CFBundleVersion (default: $GITHUB_RUN_NUMBER or 1)
 #   -h, --help             Show this help message
+#
+# Environment:
+#   CODESIGN_IDENTITY     Certificate name or SHA-1 fingerprint in the keychain search list to sign
+#                         with (default: unset, ad-hoc `--sign -`). A certificate keeps the
+#                         designated requirement stable across builds so TCC grants survive upgrades
+#                         (ADR 0009).
 set -euo pipefail
 
 usage() {
@@ -187,7 +193,13 @@ cat > "$contents_dir/Info.plist" <<EOF
 EOF
 
 plutil -lint "$contents_dir/Info.plist" >/dev/null
-codesign --force --deep --sign - "$output_app"
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+  codesign --force --deep --sign "$CODESIGN_IDENTITY" "$output_app"
+  signature="signed with $CODESIGN_IDENTITY"
+else
+  codesign --force --deep --sign - "$output_app"
+  signature="ad-hoc signed"
+fi
 codesign --verify --deep --strict --verbose=2 "$output_app"
 
-echo "Bundled and ad-hoc signed $output_app (version $app_version, build $build_number)"
+echo "Bundled and $signature $output_app (version $app_version, build $build_number)"

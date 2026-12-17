@@ -28,7 +28,7 @@ brew install --cask cuminlo/tap/foldclip
 
 Download `Foldclip-<version>-arm64.zip` from the [Releases page](https://github.com/cuminlo/foldclip/releases), unzip it, and move `Foldclip.app` to `/Applications`.
 
-Release builds are currently ad-hoc signed and not notarized yet; see the [FAQ](#frequently-asked-questions) for the first-launch steps.
+Release builds are signed with a stable self-signed certificate and are not notarized; see the [FAQ](#frequently-asked-questions) for the first-launch steps.
 
 ## Keyboard shortcuts
 
@@ -89,6 +89,8 @@ Foldclip asks for Accessibility permission only to:
 
 Without the permission, Foldclip still works as a clipboard manager: selecting a clip copies it to the clipboard and shows a notice instead of pasting automatically. Auto-paste can also be turned off in Settings.
 
+The grant is tied to the app's signing identity. Release builds are signed with a stable certificate, so the grant survives upgrades; when upgrading from 0.1.0 (ad-hoc signed), grant it once more.
+
 ### Sensitive clipboard filtering
 
 Foldclip polls the pasteboard for changes and skips content that should not be saved:
@@ -116,7 +118,7 @@ No dates promised — these are the next milestones, in rough order:
 
 ### macOS blocks Foldclip on first launch. What should I do?
 
-Current builds are ad-hoc signed and not notarized, so macOS may warn that Foldclip cannot be opened because the developer cannot be verified.
+Release builds are self-signed and not notarized, so macOS may warn that Foldclip cannot be opened because the developer cannot be verified.
 
 - If you installed with Homebrew, the cask removes the quarantine flag for you.
 - If you downloaded the ZIP from Releases: open `Foldclip.app` from Finder while holding `Control` (or right-click → **Open**), then confirm **Open**; or allow it under **System Settings › Privacy & Security → Open Anyway**.
