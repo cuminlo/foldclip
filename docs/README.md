@@ -7,7 +7,7 @@ English index of Foldclip's technical documentation. The technical documents the
 ## Architecture and storage
 
 - [Core architecture](core-architecture.md) — module map and navigation for `foldclip-core`, `foldclip-ffi`, and `foldclip-cli`.
-- [Storage protocol](storage-protocol.md) — Sync Folder layout, file naming, frontmatter rules, sidecar metadata, and sync-safety guarantees.
+- [Storage protocol](storage-protocol.md) — Sync Folder layout, file naming, frontmatter rules, Sidecar metadata, and sync-safety guarantees.
 - [Glossary](../GLOSSARY.md) — domain vocabulary (Sync Folder, Clip, Fold Group, Snippet, Reconcile, …).
 - [Coding standards](../CODING_STANDARDS.md) — review and design standards.
 

@@ -8,13 +8,13 @@ Foldclip is an open-source clipboard manager for macOS that keeps your clipboard
 
 ## Why Foldclip
 
-Most clipboard managers store everything in a single database. Maccy is fast and minimal, with its history in one SQLite file and no snippets. Clipy adds snippets and groups, but still revolves around its own database. Foldclip keeps what both do well — keyboard-first search, fold groups, and snippets — and stores every clip as an ordinary file in a **Sync Folder**:
+Most clipboard managers store everything in a single database. Maccy is fast and minimal, with its history in one SQLite file and no snippets. Clipy adds snippets and groups, but still revolves around its own database. Foldclip keeps what both do well — keyboard-first search, Fold Groups, and snippets — and stores every clip as an ordinary file in a **Sync Folder**:
 
 - **Folder as database** — history, pinned clips, and snippets live as plain text, markdown, and image files. No account, no proprietary cloud.
 - **Bring your own sync** — point the Sync Folder at Syncthing, iCloud Drive, Dropbox, a Git repo, or a network share. Foldclip handles reconciliation when files change on other devices.
 - **Snippets are just `.md` files** — organize them into groups, edit them inside the app or in your favorite editor, and keep them synced with the rest of the folder.
 - **Import your existing data** — one-way import from Maccy and Clipy brings over your history, pinned clips, and snippets.
-- **Rust core** — parsing, deduplication, search, file watching, garbage collection, and reconciliation all live in a shared Rust core, with native Swift/SwiftUI/AppKit UI on macOS.
+- **Rust core** — file naming, deduplication, frontmatter parsing, search ranking, file watching, garbage collection, and reconciliation all live in a shared Rust core, with native Swift/SwiftUI/AppKit UI on macOS.
 
 ## Install
 
@@ -42,15 +42,15 @@ The default global hotkeys can be changed in Settings.
 | `⌘⇧B` | Open the Snippets panel |
 | `Tab` | Switch between History and Snippets |
 | type text | Search the current view |
-| `↑` `↓` `←` `→` | Move through the list; `→` opens a Fold Group flyout |
-| `↵` | Paste the selected clip (or open a Fold Group) |
-| `⌥↵` | Paste as plain text, or fill the clipboard only |
-| `Space` | Preview the selected clip |
-| `⌘P` | Pin or unpin the selected history clip |
-| `⌘S` | Save the selected text clip as a snippet |
-| `⌘⌫` or `⌥⌫` | Delete the selected clip |
+| `↑` `↓` `←` `→` | Move through the list; `→` opens the Fold Group side list |
+| `↵` | Paste the selected item (or open a Fold Group) |
+| `⌥↵` | Only fill the clipboard, without auto-pasting (File Clips become plain-text paths) |
+| `Space` | Preview the selected item |
+| `⌘P` | Pin or unpin the selected History Clip |
+| `⌘S` | Save the selected text clip as a Snippet |
+| `⌘⌫` or `⌥⌫` | Delete the selected item |
 | `⌘1`–`⌘9`, `⌘0` | Quick-paste slot 1–9 or 10 (History, while not searching) |
-| `Esc` | Clear search → close flyout → close panel |
+| `Esc` | Clear search → close side list → close panel |
 
 Selecting a clip writes it to the system clipboard. When auto-paste is enabled and Accessibility permission is granted, Foldclip reactivates the previous app and sends `⌘V`; otherwise the clip is copied with a notice.
 
@@ -67,7 +67,7 @@ The default Sync Folder is `~/.config/foldclip` (configurable in Settings):
 ├── history/                       # rolling history, sharded by UTC date
 │   └── 2026-12-15/
 │       ├── 015301842_a1b2c3d4.txt
-│       └── 015301842_a1b2c3d4.meta.toml   # optional sidecar (source app/device)
+│       └── 015301842_a1b2c3d4.meta.toml   # optional Sidecar (source app/device)
 ├── pinned/                        # pinned clips; exempt from cleanup
 │   └── 20261215T015301842Z_a1b2c3d4.txt
 └── snippets/                      # one directory per group, one .md per snippet
@@ -102,7 +102,7 @@ Foldclip polls the pasteboard for changes and skips content that should not be s
 
 ### Network
 
-Foldclip makes no network connections: there are no accounts, no telemetry, and no update checks; links in the About window are opened by your default browser when you click them. Clipboard content is written only to your local Sync Folder — any remote transfer is done solely by the sync tool you choose.
+Foldclip makes no network connections: there are no accounts, no telemetry, and no update checks; links in the About window are opened by your default browser when you click them. Clipboard content stays on this Mac: it is stored in your Sync Folder plus a local search index and thumbnails under `~/Library/Caches/com.foldclip.app/`. Any remote transfer is done solely by the sync tool you choose.
 
 ## Roadmap
 
