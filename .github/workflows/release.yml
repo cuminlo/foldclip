@@ -65,6 +65,16 @@ jobs:
             exit 1
           fi
 
+      - name: Validate code signing secrets
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_SIGNING_CERT_P12" ] || [ -z "$MACOS_SIGNING_CERT_PASSWORD" ]; then
+            echo "error: MACOS_SIGNING_CERT_P12 and MACOS_SIGNING_CERT_PASSWORD secrets are required to sign the release build." >&2
+            exit 1
+          fi
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -86,7 +96,19 @@ jobs:
         run: |
           swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
 
+      - name: Import code signing certificate
+        id: signing
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          echo "keychain=$RUNNER_TEMP/foldclip-signing.keychain-db" >> "$GITHUB_OUTPUT"
+          identity=$(scripts/import-macos-signing-identity.sh "$RUNNER_TEMP/foldclip-signing.keychain-db")
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
       - name: Bundle and verify Foldclip.app
+        env:
+          CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
         run: |
           bin_dir=$(swift build --package-path apps/macos -c release --show-bin-path)
           scripts/bundle-macos-app.sh \
@@ -150,7 +172,7 @@ jobs:
             gh release create "$release_tag" "$zip_path" "$ffi_zip_path" "$ffi_checksum_path" \
               --repo "$RELEASE_REPO" \
               --title "Foldclip v${version}" \
-              --notes "Foldclip v${version} (macOS arm64, ad-hoc signed). Release assets include FoldclipFFI.xcframework.zip and its SHA-256 checksum."
+              --notes "Foldclip v${version} (macOS arm64, self-signed). Upgrading from 0.1.0 (ad-hoc signed): macOS does not prompt, so open System Settings > Privacy & Security > Accessibility, turn Foldclip off and on again, then relaunch Foldclip; later upgrades keep the grant. Release assets include FoldclipFFI.xcframework.zip and its SHA-256 checksum."
           fi
 
       - name: Checkout Homebrew Tap repository
@@ -174,3 +196,12 @@ jobs:
           git add Casks/foldclip.rb
           git commit -m "foldclip ${{ steps.version.outputs.version }}"
           git push origin main
+
+      - name: Remove code signing keychain
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain }}
+        run: |
+          if [ -n "$KEYCHAIN_PATH" ] && [ -e "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH"
+          fi
