@@ -120,7 +120,7 @@ jobs:
           printf '%s  FoldclipFFI.xcframework.zip\n' "$ffi_sha256" > "$ffi_checksum_path"
 
           echo "zip_path=$zip_path" >> "$GITHUB_OUTPUT"
-          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "app_sha256=$sha256" >> "$GITHUB_OUTPUT"
           echo "ffi_zip_path=$ffi_zip_path" >> "$GITHUB_OUTPUT"
           echo "ffi_checksum_path=$ffi_checksum_path" >> "$GITHUB_OUTPUT"
 
@@ -128,7 +128,7 @@ jobs:
         run: |
           scripts/render-homebrew-cask.sh \
             --version "${{ steps.version.outputs.version }}" \
-            --sha256 "${{ steps.package.outputs.sha256 }}" \
+            --sha256 "${{ steps.package.outputs.app_sha256 }}" \
             --release-repo "${{ env.RELEASE_REPO }}" \
             --tag-prefix "${{ env.RELEASE_TAG_PREFIX }}" \
             --output build/release/foldclip.rb

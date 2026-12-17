@@ -103,17 +103,19 @@ if [ "$release_explicit" -eq 1 ]; then
   ffi_zip_name="FoldclipFFI.xcframework.zip"
   ffi_checksum_name="${ffi_zip_name}.sha256"
 
+  download_release_asset() {
+    local asset_name="$1"
+    local asset_url="$release_url/$asset_name"
+    if ! curl --fail --silent --show-error --location --retry 3 \
+      --output "$tmp_dir/$asset_name" "$asset_url"; then
+      echo "error: failed to download $asset_url" >&2
+      exit 1
+    fi
+  }
+
   echo "Downloading ${ffi_zip_name} from ${release_repo} release ${release_tag}..."
-  if ! curl --fail --silent --show-error --location --retry 3 \
-    --output "$tmp_dir/$ffi_zip_name" "$release_url/$ffi_zip_name"; then
-    echo "error: failed to download $release_url/$ffi_zip_name" >&2
-    exit 1
-  fi
-  if ! curl --fail --silent --show-error --location --retry 3 \
-    --output "$tmp_dir/$ffi_checksum_name" "$release_url/$ffi_checksum_name"; then
-    echo "error: failed to download $release_url/$ffi_checksum_name" >&2
-    exit 1
-  fi
+  download_release_asset "$ffi_zip_name"
+  download_release_asset "$ffi_checksum_name"
 
   expected_sha256=$(awk 'NR == 1 { print $1 }' "$tmp_dir/$ffi_checksum_name")
   actual_sha256=$(shasum -a 256 "$tmp_dir/$ffi_zip_name" | awk '{ print $1 }')
