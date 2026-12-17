@@ -1,63 +1,160 @@
 # Foldclip
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+**English** | [简体中文](README.zh-CN.md)
 
-一款把剪贴板历史、置顶条目和常用文本片段直接存进普通本地文件夹的开源工具，当前支持 **macOS**，**Android** 客户端规划中。  
-它把 **Maccy 的极速搜索** 与 **Clipy 的分段折叠和片段管理** 合二为一，同时让你完全掌控自己的数据。
+Foldclip is an open-source clipboard manager for macOS that keeps your clipboard history, pinned items, and reusable text snippets as plain files in a folder you control. Sync it with any folder-sync tool you already use; edit snippets with any text editor.
 
----
+<!-- Screenshot placeholder: floating panel screenshot will be added in #60 -->
 
-## 它能帮你做什么
+## Why Foldclip
 
-- **搜得快，平时也不乱**  
-  默认直接展示最近 10 条复制记录，更早的记录每 10 条折叠成一组（`11–20`、`21–30`…），一眼扫过去清清爽爽；只要敲下搜索关键词，所有历史会自动展开并支持中英文混合模糊匹配。
-- **常用片段随手贴，文件打开就能改**  
-  经常粘贴的邮箱、地址、会议模板或常用命令，可以按分组收进片段列表，随时呼出粘贴。每条片段都是文件夹里的一份普通 `.md` 文件，既能在应用内编辑，也能直接用你顺手的文本编辑器修改。
-- **用你自己的文件夹同步，没有专有云**  
-  没有账号体系，也不强制绑死任何云盘。复制历史、置顶内容与片段都以直观的纯文本和图片文件保存在你指定的本地文件夹中——配合 Syncthing、Git 或常用网盘，就能在电脑和手机之间同步。
-- **密码与隐私内容绝不落盘**  
-  自动识别密码管理器和系统的敏感剪贴板标记，支持设置应用黑名单，避免密码或临时验证码被写入磁盘或同步到其他设备。
-- **原生 macOS，常驻轻盈**  
-  macOS 常驻顶部菜单栏，不占 Dock 位置，全屏应用下也能瞬间弹出；Android 客户端规划中，尚未实现。
+Most clipboard managers store everything in a single database. Maccy is fast and minimal, with its history in one SQLite file and no snippets. Clipy adds snippets and groups, but still revolves around its own database. Foldclip keeps what both do well — keyboard-first search, Fold Groups, and snippets — and stores every clip as an ordinary file in a **Sync Folder**:
 
----
+- **Folder as database** — history, pinned clips, and snippets live as plain text, markdown, and image files. No account, no proprietary cloud.
+- **Bring your own sync** — point the Sync Folder at Syncthing, iCloud Drive, Dropbox, a Git repo, or a network share. Foldclip handles reconciliation when files change on other devices.
+- **Snippets are just `.md` files** — organize them into groups, edit them inside the app or in your favorite editor, and keep them synced with the rest of the folder.
+- **Import your existing data** — one-way import from Maccy and Clipy brings over your history, pinned clips, and snippets.
+- **Rust core** — file naming, deduplication, frontmatter parsing, search ranking, file watching, garbage collection, and reconciliation all live in a shared Rust core, with native Swift/SwiftUI/AppKit UI on macOS.
 
-## 怎么用
+## Install
 
-### 日常使用（macOS）
+Foldclip currently ships for **Apple Silicon Macs running macOS 14 (Sonoma) or later**.
 
-1. **打开面板**：按下 `Cmd + Shift + V` 打开剪贴板历史，或按 `Cmd + Shift + B` 直接打开片段列表。
-2. **在历史与片段间切换**：面板打开后，按 `Tab` 键即可在「历史」和「片段」两个视图之间切换。
-3. **选择并粘贴**：
-   - 输入关键词直接搜索，或用方向键 / 数字快捷键选中条目后按 `Enter` 自动粘贴；
-   - 按 `Option + Enter` 粘贴为纯文本；
-   - 按 `Cmd + P` 置顶或取消置顶一条历史，按 `Cmd + S` 把一条文本历史直接存为常用片段。
+### Homebrew
 
-### 怎么配置跨设备同步
+```sh
+brew install --cask cuminlo/tap/foldclip
+```
 
-Foldclip 安装后即可开箱使用，默认的数据存储位置为：
-- **macOS**：`~/.config/foldclip`
-- **Android（规划中）**：`Documents/foldclip`
+### GitHub Releases
 
-如需跨设备同步：
-1. 直接使用 **Syncthing**、**Git 私有仓库** 或你常用的网盘工具同步上述默认文件夹；
-2. 如果你已有专门的同步目录，也可以随时在 Foldclip 设置中将**同步文件夹**改成你指定的任意本地文件夹。
+Download `Foldclip-<version>-arm64.zip` from the [Releases page](https://github.com/cuminlo/foldclip/releases), unzip it, and move `Foldclip.app` to `/Applications`.
 
-> 小提示：所有文字历史（`history/`）、置顶项（`pinned/`）和片段（`snippets/`）都是普通文件。你在电脑或手机的文件管理器里直接把文件拖进 `pinned/` 就能置顶，拖走就会取消置顶。
+Release builds are currently ad-hoc signed and not notarized yet; see the [FAQ](#frequently-asked-questions) for the first-launch steps.
 
----
+## Keyboard shortcuts
 
-## 下载与安装
+The default global hotkeys can be changed in Settings.
 
-> **当前状态**：项目正处于早期开发阶段，首个正式版本即将发布，暂未提供可直接下载的安装包。
+| Shortcut | Action |
+| --- | --- |
+| `⌘⇧V` | Open the History panel |
+| `⌘⇧B` | Open the Snippets panel |
+| `Tab` | Switch between History and Snippets |
+| type text | Search the current view |
+| `↑` `↓` `←` `→` | Move through the list; `→` opens the Fold Group side list |
+| `↵` | Paste the selected item (or open a Fold Group) |
+| `⌥↵` | Only fill the clipboard, without auto-pasting (File Clips become plain-text paths) |
+| `Space` | Preview the selected item |
+| `⌘P` | Pin or unpin the selected History Clip |
+| `⌘S` | Save the selected text clip as a Snippet |
+| `⌘⌫` or `⌥⌫` | Delete the selected item |
+| `⌘1`–`⌘9`, `⌘0` | Quick-paste slot 1–9 or 10 (History, while not searching) |
+| `Esc` | Clear search → close side list → close panel |
 
-首个版本发布后，将通过以下官方渠道提供下载：
+Selecting a clip writes it to the system clipboard. When auto-paste is enabled and Accessibility permission is granted, Foldclip reactivates the previous app and sends `⌘V`; otherwise the clip is copied with a notice.
 
-- **macOS**：前往 [GitHub Releases](https://github.com/cuminlo/foldclip/releases) 下载通用安装包（`.dmg`，支持 Apple Silicon 与 Intel）。
-- **Android**：客户端尚在规划中，暂不提供安装包。
+## How it works
 
----
+Foldclip's Sync Folder is the single source of truth. The macOS app never scans or parses the folder directly: the Rust core owns file naming, deduplication, frontmatter parsing, search ranking, file watching, garbage collection, and reconciliation, and pushes every change to the UI through one event stream.
 
-## 开源协议
+The default Sync Folder is `~/.config/foldclip` (configurable in Settings):
 
-本项目基于 [MIT License](LICENSE) 开源。
+```text
+~/.config/foldclip/
+├── config.toml                    # shared sync policy (retention, image limits, fold size)
+├── .gitignore
+├── history/                       # rolling history, sharded by UTC date
+│   └── 2026-12-15/
+│       ├── 015301842_a1b2c3d4.txt
+│       └── 015301842_a1b2c3d4.meta.toml   # optional Sidecar (source app/device)
+├── pinned/                        # pinned clips; exempt from cleanup
+│   └── 20261215T015301842Z_a1b2c3d4.txt
+└── snippets/                      # one directory per group, one .md per snippet
+    └── 01_Work/
+        ├── _folder.toml           # optional group metadata
+        └── 01_Email address.md
+```
+
+Because everything is a regular file, you can drag a file into `pinned/` to pin it, move it out to unpin it, or edit any snippet with your own editor. Local-only data — the search index (`index.db`), thumbnails, and device preferences — stays outside the Sync Folder in `~/Library/Caches/com.foldclip.app/` and `~/Library/Application Support/com.foldclip.app/`.
+
+The `foldclip-cli` binary in `core/` is an advanced utility for scripting a Sync Folder and exercising the core end to end.
+
+## Privacy and permissions
+
+### Accessibility permission
+
+Foldclip asks for Accessibility permission only to:
+
+- send `⌘V` to the previous app after a paste (auto-paste), and
+- read the caret position so the panel can open next to your cursor.
+
+Without the permission, Foldclip still works as a clipboard manager: selecting a clip copies it to the clipboard and shows a notice instead of pasting automatically. Auto-paste can also be turned off in Settings.
+
+### Sensitive clipboard filtering
+
+Foldclip polls the pasteboard for changes and skips content that should not be saved:
+
+- **Internal writes** are marked and ignored so Foldclip never re-captures its own pastes.
+- **Sensitive pasteboard markers** are respected (`org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`, `org.nspasteboard.AutoGeneratedType`, `com.agilebits.onepassword`, `de.petermaurer.TransientPasteboardType`).
+- **Built-in app blocklist** covers 1Password, Bitwarden, KeePassXC, Keychain Access, and Passwords; you can add your own bundle identifiers in Settings.
+- **Limit:** apps that do not mark their clipboard content and are not on the blocklist cannot be detected automatically. Add those apps to the blocklist if their content should stay out of history.
+
+### Network
+
+Foldclip makes no network connections: there are no accounts, no telemetry, and no update checks; links in the About window are opened by your default browser when you click them. Clipboard content stays on this Mac: it is stored in your Sync Folder plus a local search index and thumbnails under `~/Library/Caches/com.foldclip.app/`. Any remote transfer is done solely by the sync tool you choose.
+
+## Roadmap
+
+No dates promised — these are the next milestones, in rough order:
+
+- Android client (Kotlin / Jetpack Compose design is complete; implementation pending)
+- Universal / Intel macOS builds
+- Notarized `.dmg` builds signed with a Developer ID
+- Automatic updates via Sparkle
+- English translations of the technical docs under `docs/` (the docs are currently written in Chinese; see the [docs index](docs/README.md))
+
+## Frequently asked questions
+
+### macOS blocks Foldclip on first launch. What should I do?
+
+Current builds are ad-hoc signed and not notarized, so macOS may warn that Foldclip cannot be opened because the developer cannot be verified.
+
+- If you installed with Homebrew, the cask removes the quarantine flag for you.
+- If you downloaded the ZIP from Releases: open `Foldclip.app` from Finder while holding `Control` (or right-click → **Open**), then confirm **Open**; or allow it under **System Settings › Privacy & Security → Open Anyway**.
+- You can also remove the quarantine flag manually after moving the app to `/Applications`:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Foldclip.app
+```
+
+### Which sync tools are supported?
+
+Any tool that syncs normal files without rewriting them: Syncthing, iCloud Drive, Dropbox, OneDrive, a Git repository, or a network share. Point the tool at your Sync Folder and Foldclip reconciles changes made on other devices. Syncthing conflict files (`*.sync-conflict-*`) are recognized, and conflicting snippet edits surface a reminder in the app.
+
+### I already use Maccy or Clipy. Can I bring my data?
+
+Yes. In Settings → Import Data, Foldclip can import from Maccy (`Storage.sqlite`: history and pinned clips) and Clipy (`sqlite.db`: history, snippet groups, and snippets). Import is one-way and read-only on the source. For old Clipy versions that store data in Realm, export `snippets.xml` from Clipy and use the "Import Clipy snippets.xml…" action instead.
+
+### Do I need to grant Accessibility permission?
+
+No. Accessibility is only needed for automatic paste and caret-based panel positioning. Everything else works without it.
+
+### Is there an Intel or universal build?
+
+Not yet. Current releases target Apple Silicon only; Intel/universal builds are on the roadmap.
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a PR, see:
+
+- [docs/README.md](docs/README.md) — English index of the technical documentation
+- [docs/dev-workflow.md](docs/dev-workflow.md) — build, test, and CI workflow
+- [CODING_STANDARDS.md](CODING_STANDARDS.md) — review and design standards
+- [GLOSSARY.md](GLOSSARY.md) — domain vocabulary
+
+All full builds, tests, `clippy`, and benchmarks run in CI (`.github/workflows/ci.yml`).
+
+## License
+
+[MIT](LICENSE)
