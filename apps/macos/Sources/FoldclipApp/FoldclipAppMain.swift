@@ -77,6 +77,10 @@ final class FoldclipServices {
         wakeObserver = SystemWakeReconcileObserver { [store] in
             store.requestReconcile()
         }
+        // The panel's「管理片段…」button and the menu bar item open the same singleton window.
+        panel.dependencies.openSnippetManagement = { [weak self] in
+            self?.snippetManagerWindow.show()
+        }
     }
 
     /// Menu actions; both windows are singletons that are re-shown on every activation.
