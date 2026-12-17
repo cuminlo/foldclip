@@ -22,7 +22,7 @@ thiserror = "2"
 toml = "0.8"
 uniffi = "0.33"
 uuid = { version = "1", features = ["v4"] }
-yaml-rust2 = "0.10"
+yaml-rust2 = "0.13"
 
 [workspace.lints.rust]
 missing_docs = "warn"
