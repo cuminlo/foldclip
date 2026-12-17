@@ -32,6 +32,10 @@ _Avoid_: 分段, 历史分组
 用户主动维护的可复用纯静态文本模板，归属于某个 **Snippet Group**。
 _Avoid_: 代码片段, 模板
 
+**Placeholder Title**（占位标题）:
+通过 App 新建 **Snippet** 时自动赋予的临时标题，表示用户尚未命名；一旦被真实标题取代，由它派生的文件名随之让位。
+_Avoid_: 默认标题, untitled snippet
+
 **Snippet Group**（片段分组）:
 用于归类 **Snippet** 的一级分组，在界面中可折叠展示与启停。
 _Avoid_: Folder, Snippet Folder, 片段目录
