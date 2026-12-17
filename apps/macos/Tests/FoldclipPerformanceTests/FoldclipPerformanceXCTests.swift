@@ -18,65 +18,45 @@ final class FoldclipPerformanceTests: XCTestCase {
         )
     }
 
-    func testEmitPerformanceReport() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let outputPath = environment["FOLDCLIP_PERF_OUTPUT"] else { return }
-        let scenario = environment["FOLDCLIP_PERF_SCENARIO"] ?? "all"
-        let idleSeconds = PerfConfig.idleSeconds(environment: environment)
-        let report = try MainActor.assumeIsolated {
-            try PerfRunner.run(scenario: scenario, idleSeconds: idleSeconds)
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(report)
-        try data.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
-        print(String(decoding: data, as: UTF8.self))
-    }
-
-    func testPanelOpenLatency() throws {
+    private func measureLatency(
+        prepare: @MainActor (PerformanceFixture) -> Void = { _ in },
+        _ operation: @escaping @MainActor (PerformanceFixture) throws -> Void
+    ) throws {
         try requirePerformanceTestsEnabled()
         try MainActor.assumeIsolated {
             let fixture = try PerformanceFixture()
             defer { fixture.cleanUp() }
             fixture.warmUpPanel()
+            prepare(fixture)
             measure(metrics: [XCTClockMetric()], options: measureOptions(iterations: PerfConfig.timingIterations)) {
                 MainActor.assumeIsolated {
-                    fixture.panelOpenIteration()
+                    do {
+                        try operation(fixture)
+                    } catch {
+                        XCTFail("Performance scenario failed: \(error)")
+                    }
                 }
             }
+        }
+    }
+
+    func testPanelOpenLatency() throws {
+        try measureLatency { fixture in
+            fixture.panelOpenIteration()
         }
     }
 
     func testSearchLatency() throws {
-        try requirePerformanceTestsEnabled()
-        try MainActor.assumeIsolated {
-            let fixture = try PerformanceFixture()
-            defer { fixture.cleanUp() }
-            fixture.warmUpPanel()
+        try measureLatency(prepare: { fixture in
             fixture.resetSearch()
-            measure(metrics: [XCTClockMetric()], options: measureOptions(iterations: PerfConfig.timingIterations)) {
-                MainActor.assumeIsolated {
-                    fixture.searchIteration()
-                }
-            }
-        }
+        }, { fixture in
+            fixture.searchIteration()
+        })
     }
 
     func testCaptureLatency() throws {
-        try requirePerformanceTestsEnabled()
-        try MainActor.assumeIsolated {
-            let fixture = try PerformanceFixture()
-            defer { fixture.cleanUp() }
-            fixture.warmUpPanel()
-            measure(metrics: [XCTClockMetric()], options: measureOptions(iterations: PerfConfig.timingIterations)) {
-                MainActor.assumeIsolated {
-                    do {
-                        try fixture.captureIteration()
-                    } catch {
-                        XCTFail("Capture scenario failed: \(error)")
-                    }
-                }
-            }
+        try measureLatency { fixture in
+            try fixture.captureIteration()
         }
     }
 

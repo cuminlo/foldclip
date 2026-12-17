@@ -4,25 +4,23 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASELINE_PATH="$ROOT/perf/baseline.json"
 MODE="check"
-SCENARIO="all"
-RUNS=1
 IDLE_SECONDS=""
+REQUIRED_METRICS=(panelOpenMs searchMs captureMs coldStartRSSBytes idleRSSBytes)
 
 usage() {
   cat <<'EOF'
 Usage: scripts/perf-check.sh [options]
 
 Runs the macOS release performance measurements and compares them with
-perf/baseline.json. Any measured metric above baseline * 1.2 fails.
+perf/baseline.json. Latency metrics use the minimum of five release runs;
+any measured metric above baseline * 1.2 fails.
 
 Options:
-  --update-baseline     Regenerate perf/baseline.json from this machine.
+  --update-baseline     Regenerate perf/baseline.json from this machine
+                        (requires the full 600 second idle window).
   --measure-only        Run measurements and print the report without comparing.
-  --scenario NAME       ui, coldStart, idle, or all (default: all).
-  --runs N              Run N times and compare the median of each metric (default: 1).
   --idle-seconds SEC    Override the idle RSS observation window (default: 600,
                         or the baseline's idleWindowSeconds in check mode).
-  --baseline PATH       Compare against PATH instead of perf/baseline.json.
   -h, --help            Show this help.
 EOF
 }
@@ -37,20 +35,12 @@ while [[ $# -gt 0 ]]; do
       MODE="measure"
       shift
       ;;
-    --scenario)
-      SCENARIO="${2:-}"
-      shift 2
-      ;;
-    --runs)
-      RUNS="${2:-}"
-      shift 2
-      ;;
     --idle-seconds)
-      IDLE_SECONDS="${2:-}"
-      shift 2
-      ;;
-    --baseline)
-      BASELINE_PATH="${2:-}"
+      if [[ $# -lt 2 ]]; then
+        echo "perf-check: --idle-seconds requires a value" >&2
+        exit 2
+      fi
+      IDLE_SECONDS="$2"
       shift 2
       ;;
     -h|--help)
@@ -65,26 +55,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "$SCENARIO" in
-  ui|coldStart|idle|all) ;;
-  *)
-    echo "perf-check: invalid scenario: $SCENARIO" >&2
-    exit 2
-    ;;
-esac
-
-if [[ ! "$RUNS" =~ ^[1-9][0-9]*$ ]]; then
-  echo "perf-check: --runs must be a positive integer" >&2
-  exit 2
-fi
-
 if [[ -n "$IDLE_SECONDS" ]] && [[ ! "$IDLE_SECONDS" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   echo "perf-check: --idle-seconds must be a non-negative number" >&2
-  exit 2
-fi
-
-if [[ "$MODE" == "update" && "$SCENARIO" != "all" ]]; then
-  echo "perf-check: --update-baseline requires --scenario all" >&2
   exit 2
 fi
 
@@ -112,106 +84,81 @@ PY
   fi
 fi
 
-RUNNER="${FOLDCLIP_PERF_RUNNER:-auto}"
-if [[ "$RUNNER" == "auto" ]]; then
-  DEVELOPER_DIR="$(xcode-select -p 2>/dev/null || true)"
-  if [[ -d "$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/Library/Frameworks/XCTest.framework" ]]; then
-    RUNNER="xctest"
-  else
-    RUNNER="executable"
-  fi
-fi
-if [[ "$RUNNER" != "xctest" && "$RUNNER" != "executable" ]]; then
-  echo "perf-check: FOLDCLIP_PERF_RUNNER must be auto, xctest, or executable" >&2
+if [[ "$MODE" == "update" && "$IDLE_SECONDS" != "600" ]]; then
+  echo "perf-check: --update-baseline requires the full 600 second idle window" >&2
   exit 2
 fi
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if [[ "$SCENARIO" == "all" ]]; then
-  SCENARIOS=(ui coldStart idle)
-else
-  SCENARIOS=("$SCENARIO")
+LATENCY_RUNS=5
+
+PERF_BUILD_LOG="$TMP_DIR/build.log"
+if ! swift build --package-path "$ROOT/apps/macos" -c release --product FoldclipPerf >"$PERF_BUILD_LOG" 2>&1; then
+  cat "$PERF_BUILD_LOG" >&2
+  exit 1
 fi
+PERF_BIN="$(swift build --package-path "$ROOT/apps/macos" -c release --show-bin-path)/FoldclipPerf"
 
 run_measurement() {
   local scenario="$1"
   local output="$2"
   local log="$3"
   rm -f "$output"
-  if [[ "$RUNNER" == "xctest" ]]; then
-    if ! FOLDCLIP_PERF_OUTPUT="$output" \
-         FOLDCLIP_PERF_SCENARIO="$scenario" \
-         FOLDCLIP_PERF_IDLE_SECONDS="$IDLE_SECONDS" \
-         swift test --package-path "$ROOT/apps/macos" -c release \
-           --filter FoldclipPerformanceTests/testEmitPerformanceReport >"$log" 2>&1; then
-      cat "$log" >&2
-      return 1
-    fi
-  else
-    if ! FOLDCLIP_PERF_OUTPUT="$output" \
-         FOLDCLIP_PERF_SCENARIO="$scenario" \
-         FOLDCLIP_PERF_IDLE_SECONDS="$IDLE_SECONDS" \
-         swift run --package-path "$ROOT/apps/macos" -c release FoldclipPerf >"$log" 2>&1; then
-      cat "$log" >&2
-      return 1
-    fi
+  if ! FOLDCLIP_PERF_OUTPUT="$output" \
+       FOLDCLIP_PERF_SCENARIO="$scenario" \
+       FOLDCLIP_PERF_IDLE_SECONDS="$IDLE_SECONDS" \
+       "$PERF_BIN" >"$log" 2>&1; then
+    cat "$log" >&2
+    return 1
   fi
   if [[ ! -s "$output" ]]; then
-    echo "perf-check: performance runner ($RUNNER) did not write $output" >&2
+    echo "perf-check: FoldclipPerf did not write $output" >&2
     cat "$log" >&2
     return 1
   fi
 }
 
-for ((run = 1; run <= RUNS; run++)); do
-  for scenario in "${SCENARIOS[@]}"; do
-    run_measurement "$scenario" "$TMP_DIR/run-$run-$scenario.json" "$TMP_DIR/run-$run-$scenario.log"
-  done
+for ((index = 0; index < LATENCY_RUNS; index++)); do
+  run_measurement ui "$TMP_DIR/ui-$index.json" "$TMP_DIR/ui-$index.log"
 done
+run_measurement coldStart "$TMP_DIR/coldStart.json" "$TMP_DIR/coldStart.log"
+run_measurement idle "$TMP_DIR/idle.json" "$TMP_DIR/idle.log"
 
 REPORT_PATH="$TMP_DIR/report.json"
-python3 - "$RUNS" "$TMP_DIR" "$REPORT_PATH" "$SCENARIO" "${SCENARIOS[@]}" <<'PY'
+python3 - "$TMP_DIR" "$REPORT_PATH" "$LATENCY_RUNS" <<'PY'
 import json
 import os
 import sys
 
-runs = int(sys.argv[1])
-tmp_dir = sys.argv[2]
-report_path = sys.argv[3]
-requested_scenario = sys.argv[4]
-scenarios = sys.argv[5:]
+tmp_dir, report_path, latency_runs = sys.argv[1], sys.argv[2], int(sys.argv[3])
 
-metrics = {}
-idle_window_seconds = None
-for scenario in scenarios:
-    reports = []
-    for index in range(1, runs + 1):
-        path = os.path.join(tmp_dir, f"run-{index}-{scenario}.json")
-        with open(path, encoding="utf-8") as handle:
-            reports.append(json.load(handle))
-    if idle_window_seconds is None:
-        idle_window_seconds = reports[0]["idleWindowSeconds"]
-    keys = sorted({key for report in reports for key in report["metrics"]})
-    for key in keys:
-        values = sorted(
-            float(report["metrics"][key])
-            for report in reports
-            if report["metrics"].get(key) is not None
-        )
-        if len(values) != runs:
-            print(f"perf-check: metric {key} missing from one of the {runs} runs", file=sys.stderr)
+def load(name):
+    with open(os.path.join(tmp_dir, f"{name}.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+ui_metrics = {"panelOpenMs": [], "searchMs": [], "captureMs": []}
+for index in range(latency_runs):
+    report = load(f"ui-{index}")
+    for key in ui_metrics:
+        value = report["metrics"].get(key)
+        if value is None:
+            print(f"perf-check: missing latency metric {key}", file=sys.stderr)
             sys.exit(2)
-        middle = len(values) // 2
-        if len(values) % 2 == 1:
-            median = values[middle]
-        else:
-            median = (values[middle - 1] + values[middle]) / 2.0
-        metrics[key] = int(round(median)) if key.endswith("Bytes") else median
+        ui_metrics[key].append(value)
+
+metrics = {key: min(values) for key, values in ui_metrics.items()}
+cold_start = load("coldStart")
+idle = load("idle")
+for report in (cold_start, idle):
+    for key, value in report["metrics"].items():
+        if value is not None:
+            metrics[key] = value
+idle_window_seconds = idle["idleWindowSeconds"]
 
 combined = {
-    "scenario": requested_scenario,
+    "scenario": "all",
     "idleWindowSeconds": idle_window_seconds,
     "metrics": metrics,
 }
@@ -228,7 +175,7 @@ fi
 
 if [[ "$MODE" == "update" ]]; then
   mkdir -p "$(dirname "$BASELINE_PATH")"
-  python3 - "$BASELINE_PATH" "$REPORT_PATH" "$IDLE_SECONDS" <<'PY'
+  python3 - "$BASELINE_PATH" "$REPORT_PATH" "$IDLE_SECONDS" "${REQUIRED_METRICS[@]}" <<'PY'
 import datetime
 import json
 import os
@@ -236,10 +183,9 @@ import platform
 import sys
 import tempfile
 
-baseline_path, report_path, idle_seconds = sys.argv[1:4]
+baseline_path, report_path, idle_seconds, *required = sys.argv[1:]
 with open(report_path, encoding="utf-8") as handle:
     report = json.load(handle)
-required = ["panelOpenMs", "searchMs", "captureMs", "coldStartRSSBytes", "idleRSSBytes"]
 missing = [key for key in required if report["metrics"].get(key) is None]
 if missing:
     print(f"perf-check: cannot write baseline; missing metrics: {', '.join(missing)}", file=sys.stderr)
@@ -253,8 +199,7 @@ baseline = {
     "platform": f"{platform.system()} {platform.release()} {platform.machine()}",
     "configuration": "release",
     "idleWindowSeconds": float(idle_seconds),
-    "thresholdRatio": 1.2,
-    "metrics": report["metrics"],
+    "metrics": {key: report["metrics"][key] for key in required},
 }
 directory = os.path.dirname(baseline_path) or "."
 fd, temp_path = tempfile.mkstemp(dir=directory, prefix=".baseline-", suffix=".json")
@@ -274,11 +219,11 @@ PY
   exit 0
 fi
 
-python3 - "$BASELINE_PATH" "$REPORT_PATH" "$SCENARIO" <<'PY'
+python3 - "$BASELINE_PATH" "$REPORT_PATH" "${REQUIRED_METRICS[@]}" <<'PY'
 import json
 import sys
 
-baseline_path, report_path, scenario = sys.argv[1:4]
+baseline_path, report_path, *required = sys.argv[1:]
 with open(baseline_path, encoding="utf-8") as handle:
     baseline = json.load(handle)
 with open(report_path, encoding="utf-8") as handle:
@@ -287,30 +232,24 @@ with open(report_path, encoding="utf-8") as handle:
 if baseline.get("schemaVersion") != 1:
     print(f"perf-check: unsupported baseline schemaVersion in {baseline_path}", file=sys.stderr)
     sys.exit(2)
-ratio = float(baseline.get("thresholdRatio", 1.2))
+ratio = 1.2
 baseline_metrics = baseline.get("metrics", {})
 measured_metrics = report.get("metrics", {})
 
-all_keys = ["panelOpenMs", "searchMs", "captureMs", "coldStartRSSBytes", "idleRSSBytes"]
-if scenario == "all":
-    missing = [key for key in all_keys if measured_metrics.get(key) is None]
-    if missing:
-        print(f"perf-check: report missing metrics: {', '.join(missing)}", file=sys.stderr)
-        sys.exit(2)
+missing = [key for key in required if measured_metrics.get(key) is None]
+if missing:
+    print(f"perf-check: report missing metrics: {', '.join(missing)}", file=sys.stderr)
+    sys.exit(2)
 
 failed = []
-compared = 0
-for key in all_keys:
-    measured = measured_metrics.get(key)
-    if measured is None:
-        continue
+for key in required:
+    measured = measured_metrics[key]
     expected = baseline_metrics.get(key)
     if expected is None:
         print(f"perf-check: baseline missing metric {key}", file=sys.stderr)
         sys.exit(2)
     limit = float(expected) * ratio
     passed = float(measured) <= limit
-    compared += 1
     if key.endswith("Bytes"):
         label = f"{measured / 1048576:.2f} MiB ({int(measured)} bytes)"
         expected_label = f"{float(expected) / 1048576:.2f} MiB ({int(expected)} bytes)"
@@ -327,5 +266,5 @@ for key in all_keys:
 if failed:
     print(f"perf-check: {len(failed)} metric(s) above {ratio}x baseline: {', '.join(failed)}", file=sys.stderr)
     sys.exit(1)
-print(f"perf-check: {compared} metric(s) within {ratio}x baseline")
+print(f"perf-check: {len(required)} metric(s) within {ratio}x baseline")
 PY

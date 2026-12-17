@@ -14,36 +14,44 @@ public struct PartialPerformanceReport: Codable {
     public var metrics: PartialPerformanceMetrics
 }
 
+private enum PerfScenario: String {
+    case ui
+    case coldStart
+    case idle
+    case all
+}
+
 @MainActor
 public enum PerfRunner {
     public static func run(scenario: String, idleSeconds: Double) throws -> PartialPerformanceReport {
-        switch scenario {
-        case "ui":
-            return try runUI(scenario: scenario, idleSeconds: idleSeconds)
-        case "coldStart":
-            let bytes = try measureColdStartRSS()
+        guard let parsedScenario = PerfScenario(rawValue: scenario) else {
+            throw PerfError.invalidScenario(scenario)
+        }
+        switch parsedScenario {
+        case .ui:
+            return try runUI(scenario: parsedScenario.rawValue, idleSeconds: idleSeconds)
+        case .coldStart:
+            let sample = try measureRSS(idleSeconds: 0)
             return PartialPerformanceReport(
-                scenario: scenario,
+                scenario: parsedScenario.rawValue,
                 idleWindowSeconds: idleSeconds,
-                metrics: PartialPerformanceMetrics(coldStartRSSBytes: bytes)
+                metrics: PartialPerformanceMetrics(coldStartRSSBytes: sample.coldStartRSSBytes)
             )
-        case "idle":
-            let sample = try measureIdleRSS(idleSeconds: idleSeconds)
+        case .idle:
+            let sample = try measureRSS(idleSeconds: idleSeconds)
             return PartialPerformanceReport(
-                scenario: scenario,
+                scenario: parsedScenario.rawValue,
                 idleWindowSeconds: idleSeconds,
                 metrics: PartialPerformanceMetrics(idleRSSBytes: sample.idleRSSBytes)
             )
-        case "all":
+        case .all:
             // Measure RSS before the AppKit panel fixture so UI allocations do not
             // inflate the cold-start and idle memory readings.
-            let sample = try measureIdleRSS(idleSeconds: idleSeconds)
-            var report = try runUI(scenario: scenario, idleSeconds: idleSeconds)
+            let sample = try measureRSS(idleSeconds: idleSeconds)
+            var report = try runUI(scenario: parsedScenario.rawValue, idleSeconds: idleSeconds)
             report.metrics.coldStartRSSBytes = sample.coldStartRSSBytes
             report.metrics.idleRSSBytes = sample.idleRSSBytes
             return report
-        default:
-            throw PerfError.invalidScenario(scenario)
         }
     }
 
@@ -51,10 +59,10 @@ public enum PerfRunner {
         let fixture = try PerformanceFixture()
         defer { fixture.cleanUp() }
         fixture.warmUpPanel()
-        let panelOpenMs = PerfClock.medianMilliseconds { fixture.panelOpenIteration() }
+        let panelOpenMs = PerfClock.minimumMilliseconds { fixture.panelOpenIteration() }
         fixture.resetSearch()
-        let searchMs = PerfClock.medianMilliseconds { fixture.searchIteration() }
-        let captureMs = try PerfClock.medianMilliseconds { try fixture.captureIteration() }
+        let searchMs = PerfClock.minimumMilliseconds { fixture.searchIteration() }
+        let captureMs = try PerfClock.minimumMilliseconds { try fixture.captureIteration() }
         return PartialPerformanceReport(
             scenario: scenario,
             idleWindowSeconds: idleSeconds,
@@ -66,15 +74,7 @@ public enum PerfRunner {
         )
     }
 
-    private static func measureColdStartRSS() throws -> UInt64 {
-        let setup = try ColdStartSetup()
-        defer { setup.cleanUp() }
-        let store = try setup.openColdStore()
-        defer { store.shutdown() }
-        return currentResidentMemoryBytes()
-    }
-
-    private static func measureIdleRSS(
+    private static func measureRSS(
         idleSeconds: Double
     ) throws -> (coldStartRSSBytes: UInt64, idleRSSBytes: UInt64) {
         let setup = try ColdStartSetup()
@@ -82,7 +82,9 @@ public enum PerfRunner {
         let store = try setup.openColdStore()
         defer { store.shutdown() }
         let coldStartRSSBytes = currentResidentMemoryBytes()
-        Thread.sleep(forTimeInterval: idleSeconds)
+        if idleSeconds > 0 {
+            Thread.sleep(forTimeInterval: idleSeconds)
+        }
         let idleRSSBytes = currentResidentMemoryBytes()
         return (coldStartRSSBytes, idleRSSBytes)
     }

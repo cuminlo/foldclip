@@ -1,15 +1,14 @@
 {
   "configuration": "release",
-  "generatedAt": "2026-12-17T05:46:40Z",
+  "generatedAt": "2026-12-17T07:27:01Z",
   "idleWindowSeconds": 600.0,
   "metrics": {
-    "captureMs": 3.8589794999999993,
-    "coldStartRSSBytes": 15826944,
-    "idleRSSBytes": 7684096,
-    "panelOpenMs": 0.1717705,
-    "searchMs": 0.349021
+    "captureMs": 2.912916,
+    "coldStartRSSBytes": 15613952,
+    "idleRSSBytes": 7766016,
+    "panelOpenMs": 0.144375,
+    "searchMs": 0.13395900000000002
   },
   "platform": "Darwin 27.2.0 arm64",
-  "schemaVersion": 1,
-  "thresholdRatio": 1.2
+  "schemaVersion": 1
 }

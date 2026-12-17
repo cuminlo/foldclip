@@ -20,11 +20,11 @@ gh workflow run ci.yml --ref <branch>
 
 性能基准（无变更 Reconcile 耗时与查询 RSS 护栏）位于 `core/foldclip-core/tests/benchmarks.rs`，随 GitHub Actions `rust-test` job 运行并以 `--nocapture` 打印实测数据。
 
-**macOS 性能基线**：`apps/macos/Tests/FoldclipPerformanceTests` 在 release 配置下测量面板打开、搜索、复制写入延迟以及冷启动/空闲 RSS；`FoldclipCoreBridge` 中的 `PerfSignposts` 提供 `PanelOpen`、`Search`、`Capture` 三个 `os_signpost` 区间（subsystem `com.foldclip.app`，category `Performance`）。`macos-build` job 每次运行 `scripts/perf-check.sh --measure-only --idle-seconds 5` 打印实测值但不设门槛；手动触发 `workflow_dispatch` 时勾选 `run_perf_gate` 可对照 `perf/baseline.json` 运行回归门槛。
+**macOS 性能基线**：`apps/macos/Tests/FoldclipPerformanceTests` 在 release 配置下经公开 `FoldclipStore` / `PanelNavigationState` / `FloatingPanelController` seam 使用 `XCTClockMetric` 与 `XCTMemoryMetric` 测量面板打开、搜索、复制写入延迟以及冷启动/空闲 RSS；测量默认跳过，设置 `FOLDCLIP_PERF_RUN_XCTEST=1` 启用（CI 以 `FOLDCLIP_PERF_IDLE_SECONDS=5` 运行并在日志输出测量值）。`FoldclipCoreBridge` 中的 `PerfSignposts` 提供 `PanelOpen`、`Search`、`Capture` 三个 `os_signpost` 区间（subsystem `com.foldclip.app`，category `Performance`）。`FoldclipPerformanceSupport` 暴露同一组 fixture 的命令行入口 `FoldclipPerf`，供本机生成基线与回归检查；`macos-build` job 每次运行 `scripts/perf-check.sh --measure-only --idle-seconds 5` 打印实测指标但不设门槛。
 
-- `scripts/perf-check.sh`：以 release 配置运行测量并对标 `perf/baseline.json`，任一指标超过基线 ×1.2 时以非零退出码失败。默认空闲窗口取基线中的 `idleWindowSeconds`（600 秒）；仅安装 Command Line Tools 时脚本自动使用 `FoldclipPerf` 可执行目标，完整 Xcode 环境使用 XCTest 性能 target。
+- `scripts/perf-check.sh`：以 release 配置按场景启动独立 `FoldclipPerf` 进程（`ui` 5 次取最小值，`coldStart`、`idle` 各 1 次）并对标 `perf/baseline.json`，任一指标超过基线 ×1.2 时以非零退出码失败。默认空闲窗口取基线中的 `idleWindowSeconds`（600 秒）。
 - `scripts/perf-check.sh --measure-only --idle-seconds 5`：只打印测量报告（较短的空闲窗口用于快速检查）。
-- `scripts/perf-check.sh --update-baseline`：在本机运行完整 10 分钟空闲窗口并重写 `perf/baseline.json`，不得手工填数。
+- `scripts/perf-check.sh --update-baseline`：在本机运行完整 600 秒空闲窗口并原子重写 `perf/baseline.json`，不得手工填数；基线生成不允许缩短空闲窗口。延迟指标取 5 次独立 release 运行的最小值（每次运行取 300 次迭代的最小值），以抑制调度抖动。
 
 ## 3. macOS FFI 产物、SwiftPM 构建与 `.app` 打包
 
@@ -40,7 +40,7 @@ gh workflow run ci.yml --ref <branch>
 - **Swift 6.4 CLT 注意事项**：直接运行 `swift test --package-path apps/macos`（不要串联 `swift build && swift test`）；若刚执行过 `swift build` 后首次 `swift test` 报 `TestingMacros` 插件未找到，单独重跑一次 `swift test --package-path apps/macos` 即可。
 - 若需单独为 Swift / Kotlin 生成源码绑定，使用 `scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会上传 `uniffi-bindings` 产物）。
 - 如需在本地运行 `gen-bindings.sh` 或 `build-macos-xcframework.sh`，同样应使用临时 `CARGO_TARGET_DIR`，不得在本地保留 `core/target/`。
-- `apps/macos/` 测试默认使用 Swift `Testing`（`import Testing`），确保仅安装 Command Line Tools（无完整 Xcode）的本机可直接运行 `swift test`；唯一例外是 `FoldclipPerformanceTests` 性能 target，它使用 `XCTest` 的 `XCTClockMetric`/`XCTMemoryMetric`（通过 `#if canImport(XCTest)` 保护，仅在完整 Xcode 环境编译）。无完整 Xcode 时 `scripts/perf-check.sh` 使用共享的 `FoldclipPerformanceSupport`/`FoldclipPerf` 入口。
+- `apps/macos/` 测试默认使用 Swift `Testing`（`import Testing`），确保仅安装 Command Line Tools（无完整 Xcode）的本机可直接运行 `swift test`；唯一例外是 `FoldclipPerformanceTests` 性能 target，它使用 `XCTest` 的 `XCTClockMetric`/`XCTMemoryMetric`（通过 `#if canImport(XCTest)` 保护，仅在完整 Xcode 环境编译并由 CI 以 `FOLDCLIP_PERF_RUN_XCTEST=1` 运行）。`scripts/perf-check.sh` 使用共享的 `FoldclipPerformanceSupport`/`FoldclipPerf` 入口，在两种环境均以 release 配置运行。
 - `apps/macos/Package.swift` 保持 `// swift-tools-version: 5.10`（勿升至 `6.0`，否则本机 Swift 6.4 CLT 无法加载 `TestingMacros` 插件，且 UniFFI 生成代码需在 Swift 5 语言模式下编译）。
 
 ## 4. Homebrew 发布与安装（Tap 仓库）
