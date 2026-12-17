@@ -1,5 +1,7 @@
 # UTC 时间戳与哈希文件名及置顶物理隔离
 
+Status: Accepted
+
 **History Clip** 采用 `history/YYYY-MM-DD/<HHMMSSmmm>_<hash8>.<ext>` 命名（UTC 日期分目录 + UTC 毫秒时间 + BLAKE3 内容哈希前 8 位），**Pinned Clip** 则独立存放在 `pinned/` 目录中，而非通过 **Sidecar** 元数据字段标记置顶状态。
 
 ## Considered Options

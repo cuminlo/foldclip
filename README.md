@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-一款把剪贴板历史、置顶条目和常用文本片段直接存进普通本地文件夹的开源工具，支持 **macOS** 与 **Android**。  
+一款把剪贴板历史、置顶条目和常用文本片段直接存进普通本地文件夹的开源工具，当前支持 **macOS**，**Android** 客户端规划中。  
 它把 **Maccy 的极速搜索** 与 **Clipy 的分段折叠和片段管理** 合二为一，同时让你完全掌控自己的数据。
 
 ---
@@ -17,8 +17,8 @@
   没有账号体系，也不强制绑死任何云盘。复制历史、置顶内容与片段都以直观的纯文本和图片文件保存在你指定的本地文件夹中——配合 Syncthing、Git 或常用网盘，就能在电脑和手机之间同步。
 - **密码与隐私内容绝不落盘**  
   自动识别密码管理器和系统的敏感剪贴板标记，支持设置应用黑名单，避免密码或临时验证码被写入磁盘或同步到其他设备。
-- **双端原生，常驻轻盈**  
-  macOS 常驻顶部菜单栏，不占 Dock 位置，全屏应用下也能瞬间弹出；Android 适配了前台捕获、下拉快捷磁贴与系统分享菜单，还可选悬浮搜索窗或 Shizuku 后台自动采集。
+- **原生 macOS，常驻轻盈**  
+  macOS 常驻顶部菜单栏，不占 Dock 位置，全屏应用下也能瞬间弹出；Android 客户端规划中，尚未实现。
 
 ---
 
@@ -37,7 +37,7 @@
 
 Foldclip 安装后即可开箱使用，默认的数据存储位置为：
 - **macOS**：`~/.config/foldclip`
-- **Android**：`Documents/foldclip`
+- **Android（规划中）**：`Documents/foldclip`
 
 如需跨设备同步：
 1. 直接使用 **Syncthing**、**Git 私有仓库** 或你常用的网盘工具同步上述默认文件夹；
@@ -54,7 +54,7 @@ Foldclip 安装后即可开箱使用，默认的数据存储位置为：
 首个版本发布后，将通过以下官方渠道提供下载：
 
 - **macOS**：前往 [GitHub Releases](https://github.com/cuminlo/foldclip/releases) 下载通用安装包（`.dmg`，支持 Apple Silicon 与 Intel）。
-- **Android**：前往 [GitHub Releases](https://github.com/cuminlo/foldclip/releases) 下载 `.apk` 安装包，后续也将提供 **F-Droid** 渠道。
+- **Android**：客户端尚在规划中，暂不提供安装包。
 
 ---
 

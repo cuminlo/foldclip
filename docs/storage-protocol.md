@@ -2,6 +2,8 @@
 
 > 本规范定义 Foldclip **Sync Folder** 的全部磁盘布局、文件命名、元数据格式、手工文件兼容规则、防回环写入与多端同步一致性策略。术语定义见根目录 [`GLOSSARY.md`](../GLOSSARY.md)。
 
+> **平台状态**：Android 客户端目前处于规划中，尚未实现；文中与 Android 相关的路径、缓存与采集约定均为后续实现的协议规范。
+
 ---
 
 ## 1. 顶层目录树规范
@@ -9,7 +11,7 @@
 Foldclip 开箱即用并提供双端默认 **Sync Folder** 路径，同时支持用户在各端设置中自由指定任意本地文件夹作为 **Sync Folder**：
 
 - **macOS 默认路径**：`~/.config/foldclip`
-- **Android 默认路径**：`Documents/foldclip`（通过系统公共文档目录 `Environment.DIRECTORY_DOCUMENTS/foldclip` 解析）
+- **Android（规划中）默认路径**：`Documents/foldclip`（通过系统公共文档目录 `Environment.DIRECTORY_DOCUMENTS/foldclip` 解析）
 
 > 切换自定义 **Sync Folder** 路径时，核心引擎仅切换指向到新目录（初始化并切换/重建 **Local Cache** 后触发 **Reconcile**），保留原目录文件原封不动。
 
