@@ -18,7 +18,7 @@ struct LocalPreferencesTests {
         #expect(prefs.panelPositionMode == .followCursor)
         #expect(prefs.lastPanelOrigin == nil)
         #expect(PanelPositionMode.allCases.contains(.rememberLastPosition))
-        #expect(prefs.autoPasteEnabled)
+        #expect(prefs.autoPasteEnabled == false)
         #expect(prefs.promoteOnPaste)
         #expect(prefs.includeSnippetsInHistorySearch == false)
         #expect(prefs.plainNumberKeySelectionEnabled == false)
@@ -54,7 +54,7 @@ struct LocalPreferencesTests {
         prefs.hotkeys.sequentialPaste = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift])
         prefs.panelPositionMode = .rememberLastPosition
         prefs.lastPanelOrigin = PanelOrigin(x: 120.5, y: 340.25)
-        prefs.autoPasteEnabled = false
+        prefs.autoPasteEnabled = true
         prefs.promoteOnPaste = false
         prefs.includeSnippetsInHistorySearch = true
         prefs.plainNumberKeySelectionEnabled = true
@@ -111,7 +111,7 @@ struct LocalPreferencesTests {
             "customSyncFolderPath": "/Volumes/Sync/foldclip",
             "recordingPaused": true,
             "theme": "dark",
-            "autoPasteEnabled": false,
+            "autoPasteEnabled": true,
             "blockedBundleIdentifiers": ["com.example.secret"],
             "hotkeys": {
                 "openHistory": {"keyCode": 6, "modifiers": ["command", "option"]},
@@ -125,7 +125,7 @@ struct LocalPreferencesTests {
         let decoded = try JSONDecoder().decode(LocalPreferences.self, from: Data(legacyJson.utf8))
         #expect(decoded.customSyncFolderPath == "/Volumes/Sync/foldclip")
         #expect(decoded.theme == .dark)
-        #expect(decoded.autoPasteEnabled == false)
+        #expect(decoded.autoPasteEnabled)
         #expect(decoded.blockedBundleIdentifiers == ["com.example.secret"])
         #expect(decoded.hotkeys.openHistory == customHistory)
         #expect(decoded.hotkeys.openSnippets == customSnippets)

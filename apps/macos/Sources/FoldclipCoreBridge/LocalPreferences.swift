@@ -140,7 +140,8 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public var hotkeys: HotkeyBindings = HotkeyBindings()
     public var panelPositionMode: PanelPositionMode = .followCursor
     public var lastPanelOrigin: PanelOrigin?
-    public var autoPasteEnabled: Bool = true
+    /// Off by default; when enabled, confirming a Clip also sends ⌘V to the previously frontmost app.
+    public var autoPasteEnabled: Bool = false
     /// Move a History Clip back to the top after it is pasted.
     public var promoteOnPaste: Bool = true
     public var includeSnippetsInHistorySearch: Bool = false

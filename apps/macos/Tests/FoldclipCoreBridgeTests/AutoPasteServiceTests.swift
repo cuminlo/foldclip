@@ -30,7 +30,9 @@ struct AutoPasteServiceTests {
         return (service, clipboard, focusRestorer, dispatcher, selfWrites)
     }
 
-    private func makePreferences(_ configure: (inout LocalPreferences) -> Void = { _ in }) -> LocalPreferencesStore {
+    private func makePreferences(
+        _ configure: (inout LocalPreferences) -> Void = { $0.autoPasteEnabled = true }
+    ) -> LocalPreferencesStore {
         let store = LocalPreferencesStore(defaults: TestFixtures.makeUserDefaults().defaults)
         store.update(configure)
         return store
@@ -362,6 +364,7 @@ struct AutoPasteServiceTests {
         let preferences = LocalPreferencesStore(defaults: TestFixtures.makeUserDefaults().defaults)
         preferences.update {
             $0.customSyncFolderPath = syncFolder.path
+            $0.autoPasteEnabled = true
             configure(&$0)
         }
         return preferences
