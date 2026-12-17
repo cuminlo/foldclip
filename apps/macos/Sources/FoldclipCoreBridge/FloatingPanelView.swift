@@ -117,11 +117,7 @@ struct FloatingPanelView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
                 .frame(width: 26, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
-                        .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
-                )
-                .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
+                .controlSurface(radius: Self.controlRadius, colorScheme: colorScheme)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -166,11 +162,7 @@ struct FloatingPanelView: View {
             .padding(.vertical, FoldclipTheme.Spacing.xs)
             .frame(maxWidth: .infinity)
             .frame(height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
-                    .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
-            )
-            .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
+            .controlSurface(radius: Self.controlRadius, colorScheme: colorScheme)
             .background(
                 InteractiveRectTracker(coordinateSpace: Self.coordinateSpaceName) { rect in
                     controller.setInteractiveHeaderRect(rect, for: "searchBox")
@@ -198,11 +190,7 @@ struct FloatingPanelView: View {
             capsuleButton("片段", mode: .snippets)
         }
         .padding(Self.capsuleInnerPadding)
-        .background(
-            RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
-                .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
-        )
-        .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
+        .controlSurface(radius: Self.controlRadius, colorScheme: colorScheme)
     }
 
     private func capsuleButton(_ title: String, mode: PanelMode) -> some View {
@@ -640,6 +628,17 @@ struct PanelRowView: View {
                 partial = partial + Text(segment.text)
             }
         }
+    }
+}
+
+private extension View {
+    /// The header's shared control chrome: control fill plus adaptive hairline outline.
+    func controlSurface(radius: CGFloat, colorScheme: ColorScheme) -> some View {
+        background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
+        )
+        .adaptiveSurfaceOutline(cornerRadius: radius)
     }
 }
 

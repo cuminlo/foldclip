@@ -2,7 +2,7 @@ import AppKit
 
 /// The application main menu. The app runs as an `.accessory` process, so AppKit never builds
 /// one on its own; without an Edit menu no text field has key equivalents for Undo, Cut, Copy,
-/// Paste or Select All. Every item targets the responder chain, so it acts on the first
+/// Paste or Select All. Every Edit item targets the responder chain, so it acts on the first
 /// responder of whichever window is key — the nonactivating panel included.
 public enum AppMainMenu {
     /// `about` replaces the standard About panel: this item and the status menu open the same window.
@@ -44,26 +44,5 @@ public enum AppMainMenu {
         item.keyEquivalentModifierMask = modifiers
         item.target = nil
         return item
-    }
-}
-
-/// A menu item that runs a closure; it is its own target, so the responder chain is not consulted.
-@MainActor
-private final class ActionMenuItem: NSMenuItem {
-    private let handler: () -> Void
-
-    init(_ title: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    @objc private func run() {
-        handler()
     }
 }

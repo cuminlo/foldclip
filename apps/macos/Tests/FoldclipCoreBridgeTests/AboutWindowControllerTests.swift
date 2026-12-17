@@ -5,10 +5,11 @@ import FoldclipCoreBridge
 @MainActor
 @Suite("AboutWindowController")
 struct AboutWindowControllerTests {
-    @Test("The version line shows the bundle version and build number, and drops a missing build")
+    @Test("The version line shows the bundle version and build number, drops a missing build, and labels an unpackaged binary")
     func versionLine() {
         #expect(AboutInfo.versionLine(shortVersion: "0.1.0", build: "63") == "版本 0.1.0 (63)")
         #expect(AboutInfo.versionLine(shortVersion: "0.1.0", build: nil) == "版本 0.1.0")
+        #expect(AboutInfo.versionLine(shortVersion: nil, build: nil) == "开发版")
     }
 
     @Test("Bundle info is read from the Info.plist; an unpackaged binary falls back without a build number")
@@ -18,7 +19,7 @@ struct AboutWindowControllerTests {
 
         let unpackaged = AboutInfo(bundle: try #require(Bundle(path: root.path)), icon: nil)
         #expect(unpackaged.appName == "Foldclip")
-        #expect(unpackaged.versionLine == "版本 0.1.0")
+        #expect(unpackaged.versionLine == "开发版")
 
         let packaged = root.appendingPathComponent("Packaged.app", isDirectory: true)
         try FileManager.default.createDirectory(at: packaged, withIntermediateDirectories: true)
