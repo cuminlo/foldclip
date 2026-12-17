@@ -612,7 +612,8 @@ public final class FloatingPanelController {
         interactiveHeaderRects[key] = rect
     }
 
-    func setGroupHeaderRect(_ rect: CGRect, for rowID: String) {
+    /// `nil` clears the rect when the row leaves the list.
+    func setGroupHeaderRect(_ rect: CGRect?, for rowID: String) {
         let changed = groupHeaderRects[rowID] != rect
         groupHeaderRects[rowID] = rect
         if changed, isShown, state.activeFlyoutGroup?.headerRowID == rowID {
