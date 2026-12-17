@@ -357,7 +357,13 @@ fn write_text_clip_indexes_dedups_and_emits_events() {
 
     let outcome = harness
         .engine
-        .write_text_clip("hello world".into(), WriteClipOptions::default())
+        .write_text_clip(
+            "hello world".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
         .expect("write");
     let ClipWriteOutcome::Written(written) = outcome else {
         panic!("first write must create a clip");
@@ -379,7 +385,13 @@ fn write_text_clip_indexes_dedups_and_emits_events() {
 
     let duplicate = harness
         .engine
-        .write_text_clip("hello world".into(), WriteClipOptions::default())
+        .write_text_clip(
+            "hello world".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
         .expect("duplicate write");
     let ClipWriteOutcome::Written(replacement) = duplicate else {
         panic!("a newer duplicate replaces the older clip: {duplicate:?}");
