@@ -293,6 +293,8 @@ public final class FoldclipStore {
     /// Records a capture produced by `PasteboardFilter`.
     @discardableResult
     public func capture(_ capture: PasteboardCapture) throws -> ClipWriteOutcome {
+        let signpost = PerfSignposts.beginCapture()
+        defer { PerfSignposts.endCapture(signpost) }
         switch capture {
         case .text(let text, let sidecar):
             return try writeText(text, sidecar: sidecar)

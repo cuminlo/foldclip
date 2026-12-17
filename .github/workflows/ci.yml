@@ -8,6 +8,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      run_perf_gate:
+        description: "Run scripts/perf-check.sh against perf/baseline.json"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -177,6 +183,13 @@ jobs:
           swift build --package-path apps/macos -c debug -Xswiftc -warnings-as-errors
           swift test --package-path apps/macos -Xswiftc -warnings-as-errors
           swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
+
+      - name: Print macOS performance measurements
+        run: scripts/perf-check.sh --measure-only --idle-seconds 5
+
+      - name: Optional performance regression gate
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_perf_gate }}
+        run: scripts/perf-check.sh
 
       - name: Bundle and verify Foldclip.app
         run: |

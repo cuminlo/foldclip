@@ -460,6 +460,9 @@ struct ArchitectureGuardTests {
             "defaultFileExists",
             "inspectFileMetadata",
             "fileIcon",
+            // Scratch-directory lifecycle for the local performance fixture only.
+            "makeTemporaryDirectory",
+            "removeTemporaryItem",
         ]
 
         for file in sourceFiles {

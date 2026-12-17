@@ -409,6 +409,8 @@ public final class PanelNavigationState {
             searchResults = nil
             return
         }
+        let signpost = PerfSignposts.beginSearch()
+        defer { PerfSignposts.endSearch(signpost) }
         do {
             switch mode {
             case .history:
