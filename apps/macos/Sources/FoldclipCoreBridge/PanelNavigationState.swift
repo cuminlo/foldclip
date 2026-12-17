@@ -771,7 +771,7 @@ public final class PanelNavigationState {
             .split(whereSeparator: \.isNewline)
             .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
             .trimmingCharacters(in: .whitespaces) ?? ""
-        guard !line.isEmpty else { return "未命名片段" }
+        guard !line.isEmpty else { return placeholderSnippetTitle() }
         return String(line.prefix(60))
     }
 

@@ -401,6 +401,58 @@ struct SnippetManagerViewModelTests {
         #expect(model.titleFocusRequestID == 2)
     }
 
+    @Test("Saving a real title over a quick-created placeholder renames the file and keeps the editor on it")
+    func placeholderRenameKeepsSelection() async throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = SnippetManagerViewModel(store: store, preferencesStore: fixture.preferences)
+
+        let created = try model.createQuickSnippet()
+        let groupID = created.summary.groupId
+        let placeholderPath = created.summary.relativePath
+        #expect(placeholderPath.hasSuffix("/未命名片段.md"))
+        #expect(model.selection == .snippet(placeholderPath))
+
+        model.setTitle("理解问题1")
+        model.setBody("first line\n")
+        let saved = try model.saveDraft()
+        let renamedPath = try #require(saved?.summary.relativePath)
+        #expect(renamedPath.hasSuffix("/理解问题1.md"))
+        #expect(renamedPath != placeholderPath)
+        // Selection follows the rename at once: the editor is neither cleared nor left on a vanished file.
+        #expect(model.selection == .snippet(renamedPath))
+        #expect(model.selectedRelativePath == renamedPath)
+        #expect(model.selectedGroupID == groupID)
+        #expect(model.draftTitle == "理解问题1")
+        #expect(model.draftBody == "first line\n")
+        #expect(!model.isDirty)
+        #expect(model.lastSavedPath == renamedPath)
+        #expect(model.lastError == nil)
+        #expect(model.canRevealInFinder)
+        #expect(model.canOpenInExternalEditor)
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [renamedPath])
+        #expect(try fileData(store, renamedPath) == "first line\n")
+        let oldURL = try #require(store.snippetFileURL(relativePath: placeholderPath))
+        #expect(!FileManager.default.fileExists(atPath: oldURL.path))
+
+        // The reload the store schedules after a write must not drop the renamed snippet either.
+        await settle()
+        #expect(model.selection == .snippet(renamedPath))
+        #expect(model.draftTitle == "理解问题1")
+        #expect(model.draftBody == "first line\n")
+        #expect(!model.isDirty)
+        #expect(model.canRevealInFinder)
+
+        // Later saves land on the renamed file, and a body-only save keeps the new name.
+        model.setBody("second line\n")
+        _ = try model.saveDraft()
+        #expect(model.selectedRelativePath == renamedPath)
+        #expect(model.selection == .snippet(renamedPath))
+        #expect(try fileData(store, renamedPath) == "second line\n")
+        #expect(!FileManager.default.fileExists(atPath: oldURL.path))
+    }
+
     @Test("Built-in __uncategorized__ displays as 未分组 and enforces read-only protection")
     func builtInUncategorizedProtection() throws {
         let fixture = try makeFixture()
