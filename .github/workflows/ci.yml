@@ -178,6 +178,11 @@ jobs:
           swift test --package-path apps/macos -Xswiftc -warnings-as-errors
           swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
 
+      - name: Run XCTest performance measurements
+        env:
+          FOLDCLIP_PERF_RUN_XCTEST: "1"
+        run: swift test --package-path apps/macos -c release --filter FoldclipPerformanceTests
+
       - name: Bundle and verify Foldclip.app
         run: |
           bin_dir=$(swift build --package-path apps/macos -c release --show-bin-path)

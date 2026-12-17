@@ -42,5 +42,20 @@ let package = Package(
             dependencies: ["FoldclipCoreBridge"],
             path: "Tests/FoldclipCoreBridgeTests"
         ),
+        .target(
+            name: "FoldclipPerformanceSupport",
+            dependencies: ["FoldclipCoreBridge"],
+            path: "Sources/FoldclipPerformanceSupport"
+        ),
+        .executableTarget(
+            name: "FoldclipPerf",
+            dependencies: ["FoldclipPerformanceSupport"],
+            path: "Sources/FoldclipPerf"
+        ),
+        .testTarget(
+            name: "FoldclipPerformanceTests",
+            dependencies: ["FoldclipCoreBridge", "FoldclipPerformanceSupport"],
+            path: "Tests/FoldclipPerformanceTests"
+        ),
     ]
 )

@@ -499,6 +499,8 @@ public final class FloatingPanelController {
 
     /// Shows the panel (or switches its mode when already visible) and focuses the search field.
     public func show(mode: PanelMode = .history) {
+        let signpost = PerfSignposts.beginPanelOpen()
+        defer { PerfSignposts.endPanelOpen(signpost) }
         let panel = ensurePanel()
         pointerLocationAtShow = dependencies.mouseLocation.mouseLocation
         hasPointerMovedSinceShow = false

@@ -461,6 +461,13 @@ struct ArchitectureGuardTests {
             "inspectFileMetadata",
             "fileIcon",
         ]
+        // Scratch-directory lifecycle is confined to the performance support helper.
+        let allowedFileDeclarations: [String: Set<String>] = [
+            "PerfScratchDirectory.swift": [
+                "makePerformanceScratchDirectory",
+                "removePerformanceScratchItem",
+            ],
+        ]
 
         for file in sourceFiles {
             let source = try String(contentsOf: file, encoding: .utf8)
@@ -468,12 +475,15 @@ struct ArchitectureGuardTests {
                 Issue.record("\(file.lastPathComponent) hard-codes Sync Folder layout: \(literal)")
             }
             var currentDeclaration = ""
+            let fileDeclarations = allowedFileDeclarations[file.lastPathComponent] ?? []
             for line in source.components(separatedBy: "\n") {
                 if let name = declarationName(in: line) {
                     currentDeclaration = name
                 }
                 let touchesFileSystem = line.contains("FileManager") || line.contains("enumerator(") || line.contains("contentsOfDirectory(")
-                if touchesFileSystem && !allowedDeclarations.contains(currentDeclaration) {
+                if touchesFileSystem
+                    && !allowedDeclarations.contains(currentDeclaration)
+                    && !fileDeclarations.contains(currentDeclaration) {
                     Issue.record("\(file.lastPathComponent): `\(currentDeclaration)` touches the file system directly — \(line.trimmingCharacters(in: .whitespaces))")
                 }
             }
