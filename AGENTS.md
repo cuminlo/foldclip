@@ -27,7 +27,7 @@ Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** 已�
 ## 构建与 CI 流程（节省本地磁盘）
 
 1. **CI 优先与本地轻量检查**：所有完整编译、测试、`clippy` 与基准测试都在 GitHub Actions 上运行（`.github/workflows/ci.yml`）。**不要**在本地运行 `cargo build`、`cargo test` 或 `cargo clippy`，也**不要**在本地保留 `core/target/`。提交前在本地运行 `rustfmt --edition 2021 <files>` 格式化，推送前运行 `scripts/check-rust.sh` 在临时目录做一次类型检查。
-2. **Git 分支与 CI 检查**：功能分支可以直接推送（`git push`）以触发 CI，并通过 `scripts/ci-failure.sh [run-id]` 等待当前 `HEAD` 结果与各 Job 摘要（不要手写 `gh run list --limit 1` 或 `gh run watch`，以免拿到上一次运行）。合并到 `main` 以及关闭 GitHub Issues 需用户明确确认。
+2. **Git 分支与 CI 检查**：CI 仅在 `main` 的 `push` 与面向 `main` 的 `pull_request` 上触发，避免同一提交重复运行。功能分支推送需打开或更新 PR 后才会运行 CI；未关联 PR 时可用 `gh workflow run ci.yml --ref <branch>` 手动触发。通过 `scripts/ci-failure.sh [run-id]` 等待当前 `HEAD` 结果与各 Job 摘要（不要手写 `gh run list --limit 1` 或 `gh run watch`，以免拿到上一次运行）。合并到 `main` 以及关闭 GitHub Issues 需用户明确确认。
 3. **按需查阅构建细节**：改动 `Cargo.toml` 依赖锁、生成 Swift / Kotlin FFI 绑定、查看预算基准位置，或获取/验证 macOS 产物时，见 [`docs/dev-workflow.md`](docs/dev-workflow.md)。
 
 ## 关键文档
