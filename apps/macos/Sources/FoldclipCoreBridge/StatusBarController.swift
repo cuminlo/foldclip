@@ -12,6 +12,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         public var clearHistory: () -> Void
         public var openSnippetManager: () -> Void
         public var openPreferences: () -> Void
+        public var openAbout: () -> Void
         public var dismissConflicts: () -> Void
         public var quit: () -> Void
 
@@ -21,6 +22,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             clearHistory: @escaping () -> Void = {},
             openSnippetManager: @escaping () -> Void = {},
             openPreferences: @escaping () -> Void = {},
+            openAbout: @escaping () -> Void = {},
             dismissConflicts: @escaping () -> Void = {},
             quit: @escaping () -> Void = {}
         ) {
@@ -29,6 +31,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             self.clearHistory = clearHistory
             self.openSnippetManager = openSnippetManager
             self.openPreferences = openPreferences
+            self.openAbout = openAbout
             self.dismissConflicts = dismissConflicts
             self.quit = quit
         }
@@ -157,6 +160,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             modifierMask: .command,
             systemImage: "gearshape"
         ))
+        menu.addItem(item(actions.openAbout, "关于 Foldclip", nil, systemImage: "info.circle"))
         menu.addItem(.separator())
         menu.addItem(item(actions.quit, "退出 Foldclip", nil, keyEquivalent: "q", modifierMask: .command))
     }
