@@ -134,7 +134,7 @@ private final class FakePasteStore: SequentialPasteStoring {
 @Suite("SequentialPasteService")
 struct SequentialPasteServiceTests {
     private final class ToastRecorder {
-        var messages: [String] = []
+        var messages: [ToastMessage] = []
     }
 
     @MainActor
@@ -425,7 +425,7 @@ struct SequentialPasteServiceTests {
         harness.clock.advance(1)
         harness.autoPaste.notice = .accessibilityNotGranted
         harness.service.trigger()
-        #expect(harness.toasts.messages.last == "已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴")
+        #expect(harness.toasts.messages.last == ToastMessage("已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴", action: .openAccessibilitySettings))
 
         harness.clock.advance(1)
         harness.autoPaste.notice = .pasteDispatchFailed
@@ -439,6 +439,29 @@ struct SequentialPasteServiceTests {
         harness.autoPaste.notice = nil
         harness.service.trigger()
         #expect(harness.autoPaste.requests.map(\.text) == ["newer", "newer", "newer", "newer"])
+    }
+
+    @Test("The Accessibility fallback toast offers「打开系统设置…」on every attempt and keeps the cursor")
+    func accessibilityFallbackToastCarriesSettingsAction() throws {
+        let fixture = try makeStore()
+        defer { fixture.cleanUp() }
+        let store = fixture.store
+        try store.writeText("older")
+        try store.writeText("newer")
+        let harness = Harness(store: store)
+
+        harness.autoPaste.delivery = .clipboardOnly
+        harness.autoPaste.notice = .accessibilityNotGranted
+        harness.service.trigger()
+        #expect(harness.toasts.messages == [
+            ToastMessage("已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴", action: .openAccessibilitySettings)
+        ])
+
+        harness.clock.advance(1)
+        harness.service.trigger()
+        #expect(harness.toasts.messages.count == 2)
+        #expect(harness.toasts.messages.last?.action == .openAccessibilitySettings)
+        #expect(harness.autoPaste.requests.map(\.text) == ["newer", "newer"])
     }
 
     @Test("A visible panel is hidden without focus restore and ⌘V is dispatched to the remembered app")

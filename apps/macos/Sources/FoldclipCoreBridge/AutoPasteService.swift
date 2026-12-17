@@ -63,6 +63,11 @@ public extension AutoPasteNotice {
             return "有 \(count) 个文件已移动或不存在，已取消粘贴（按 ⌥↵ 可复制路径）"
         }
     }
+
+    /// What the toast shows for this notice; only the Accessibility fallback offers an action.
+    var toast: ToastMessage {
+        ToastMessage(message, action: self == .accessibilityNotGranted ? .openAccessibilitySettings : nil)
+    }
 }
 
 public struct AutoPasteOutcome: Equatable, Sendable {
@@ -186,7 +191,8 @@ public final class PasteKeystrokeDispatcher: PasteKeystrokeDispatching {
 
 /// Writes a clip to the pasteboard marked as internal (so the monitor does not re-capture it),
 /// optionally promotes it, and sends ⌘V to the previous application when Accessibility is
-/// granted and auto-paste is enabled. Otherwise it only fills the clipboard and reports why.
+/// granted and auto-paste is enabled. Otherwise it only fills the clipboard and reports why;
+/// the first untrusted attempt per launch also asks macOS for Accessibility trust.
 @MainActor
 public final class AutoPasteService: AutoPasteControlling {
     public nonisolated static let defaultDispatchDelay: Duration = .milliseconds(40)
@@ -197,6 +203,7 @@ public final class AutoPasteService: AutoPasteControlling {
     public let focusRestorer: FrontmostApplicationRestoring
     public let dispatcher: PasteKeystrokeDispatching
     public let isAccessibilityTrusted: @MainActor () -> Bool
+    public let promptForAccessibilityTrust: @MainActor () -> Void
     public let fileExists: @MainActor (String) -> Bool
     public let scheduler: MainActorScheduler
     public let dispatchDelay: Duration
@@ -207,6 +214,9 @@ public final class AutoPasteService: AutoPasteControlling {
     public weak var store: FoldclipStore?
 
     public private(set) var lastOutcome: AutoPasteOutcome?
+    /// Set once the system prompt was shown; cleared whenever the process is seen trusted, so
+    /// a later revocation is a new untrusted period that may prompt once more.
+    private var hasPromptedForAccessibilityTrust = false
 
     public init(
         preferences: LocalPreferencesStore,
@@ -216,6 +226,7 @@ public final class AutoPasteService: AutoPasteControlling {
         dispatcher: PasteKeystrokeDispatching,
         store: FoldclipStore?,
         isAccessibilityTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
+        promptForAccessibilityTrust: @escaping @MainActor () -> Void = AutoPasteService.showSystemAccessibilityPrompt,
         fileExists: @escaping @MainActor (String) -> Bool = AutoPasteService.defaultFileExists,
         scheduler: @escaping MainActorScheduler = MainActorSchedulers.deferred,
         dispatchDelay: Duration = AutoPasteService.defaultDispatchDelay
@@ -227,6 +238,7 @@ public final class AutoPasteService: AutoPasteControlling {
         self.dispatcher = dispatcher
         self.store = store
         self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.promptForAccessibilityTrust = promptForAccessibilityTrust
         self.fileExists = fileExists
         self.scheduler = scheduler
         self.dispatchDelay = dispatchDelay
@@ -234,6 +246,13 @@ public final class AutoPasteService: AutoPasteControlling {
 
     public nonisolated static func defaultFileExists(_ path: String) -> Bool {
         FileManager.default.fileExists(atPath: path)
+    }
+
+    /// Shows the macOS「Foldclip 想要控制这台电脑」prompt (TCC adds the app to the Accessibility
+    /// list on demand). Harmless when the process is already trusted.
+    public nonisolated static func showSystemAccessibilityPrompt() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
     }
 
     @discardableResult
@@ -291,7 +310,8 @@ public final class AutoPasteService: AutoPasteControlling {
     }
 
     /// Shared tail of both paste paths: checks the destination, auto-paste, Accessibility and,
-    /// for a remembered target, restoration in that order, then schedules ⌘V.
+    /// for a remembered target, restoration in that order, then schedules ⌘V. The first
+    /// untrusted attempt per launch also shows the system Accessibility prompt.
     /// `.clipboardOnly` only fills the clipboard. `completion` runs exactly once — synchronously
     /// when nothing was scheduled, after the dispatch attempt otherwise. The returned outcome is
     /// the one known at call time (`.clipboardAndPaste` while a dispatch is pending).
@@ -314,8 +334,10 @@ public final class AutoPasteService: AutoPasteControlling {
             return clipboardOnly(.autoPasteDisabled)
         }
         guard isAccessibilityTrusted() else {
+            promptForAccessibilityTrustIfNeeded()
             return clipboardOnly(.accessibilityNotGranted)
         }
+        hasPromptedForAccessibilityTrust = false
         if destination == .rememberedApplication {
             guard focusRestorer.restoreFrontmostApplication() else {
                 return clipboardOnly(.noFrontmostApplication)
@@ -333,6 +355,14 @@ public final class AutoPasteService: AutoPasteControlling {
             completion(outcome)
         }
         return finish(delivery: .clipboardAndPaste, notice: nil, promoted: promoted, changeCount: changeCount)
+    }
+
+    /// Shows the system Accessibility prompt at most once while the process stays untrusted, so
+    /// Sequential Paste repeats fall back without nagging after the first attempt.
+    private func promptForAccessibilityTrustIfNeeded() {
+        guard !hasPromptedForAccessibilityTrust else { return }
+        hasPromptedForAccessibilityTrust = true
+        promptForAccessibilityTrust()
     }
 
     @discardableResult

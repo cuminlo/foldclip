@@ -218,16 +218,33 @@ public final class ToastController {
     private static let height: CGFloat = 32
     private static let bottomInset: CGFloat = 24
     private static let visibleDuration = Duration.seconds(2.2)
+    /// Toasts with an action stay longer so the user can read the text and click the button.
+    private static let actionableDuration = Duration.seconds(6)
+
+    /// Invoked on the main actor when the toast's action button is clicked.
+    public var performAction: (@MainActor (ToastAction) -> Void)?
 
     private var panel: NonKeyPanel?
     private var label: NSTextField?
+    private var button: NSButton?
+    private var currentAction: ToastAction?
     private var dismissTask: Task<Void, Never>?
 
-    public func show(_ message: String, anchor: CGRect?, mouseLocation: CGPoint?, screens: [PanelScreen]) {
-        let (panel, label) = ensurePanel()
-        label.stringValue = message
+    public func show(_ message: ToastMessage, anchor: CGRect?, mouseLocation: CGPoint?, screens: [PanelScreen]) {
+        let (panel, label, button) = ensurePanel()
+        label.stringValue = message.text
         label.sizeToFit()
-        let width = max(label.frame.width + FoldclipTheme.Spacing.md * 2, 120)
+        var actionWidth: CGFloat = 0
+        if let action = message.action {
+            button.title = action.title
+            button.sizeToFit()
+            button.isHidden = false
+            actionWidth = button.frame.width + FoldclipTheme.Spacing.lg
+        } else {
+            button.isHidden = true
+        }
+        currentAction = message.action
+        let width = max(label.frame.width + actionWidth + FoldclipTheme.Spacing.md * 2, 120)
         let anchorPoint = anchor.map { CGPoint(x: $0.midX, y: $0.minY) }
         let screen = screens.first { screen in
             anchorPoint.map(screen.contains) ?? false
@@ -250,10 +267,16 @@ public final class ToastController {
             panel.animator().alphaValue = 1
         }
         dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.visibleDuration)
+            try? await Task.sleep(for: message.action == nil ? Self.visibleDuration : Self.actionableDuration)
             guard !Task.isCancelled else { return }
             self?.dismiss()
         }
+    }
+
+    @objc private func actionClicked(_ sender: NSButton) {
+        guard let currentAction else { return }
+        dismiss()
+        performAction?(currentAction)
     }
 
     public func dismiss() {
@@ -267,8 +290,8 @@ public final class ToastController {
         }
     }
 
-    private func ensurePanel() -> (NonKeyPanel, NSTextField) {
-        if let panel, let label { return (panel, label) }
+    private func ensurePanel() -> (NonKeyPanel, NSTextField, NSButton) {
+        if let panel, let label, let button { return (panel, label, button) }
         let panel = NonKeyPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: Self.height))
         let effect = AdaptiveBorderEffectView(frame: NSRect(x: 0, y: 0, width: 120, height: Self.height))
         effect.material = .hudWindow
@@ -277,20 +300,36 @@ public final class ToastController {
         let label = NSTextField(labelWithString: "")
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .labelColor
-        label.alignment = .center
         label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(label)
+        let button = ToastActionButton(title: "", target: self, action: #selector(actionClicked(_:)))
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.contentTintColor = .controlAccentColor
+        button.isHidden = true
+        let stack = NSStackView(views: [label, button])
+        stack.orientation = .horizontal
+        stack.spacing = FoldclipTheme.Spacing.lg
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(stack)
         NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: effect.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: effect.centerYAnchor),
-            label.leadingAnchor.constraint(greaterThanOrEqualTo: effect.leadingAnchor, constant: FoldclipTheme.Spacing.md),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: effect.trailingAnchor, constant: -FoldclipTheme.Spacing.md),
+            stack.centerXAnchor.constraint(equalTo: effect.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: effect.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: effect.leadingAnchor, constant: FoldclipTheme.Spacing.md),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: effect.trailingAnchor, constant: -FoldclipTheme.Spacing.md),
         ])
         panel.contentView = effect
         self.panel = panel
         self.label = label
-        return (panel, label)
+        self.button = button
+        return (panel, label, button)
+    }
+}
+
+/// Toast button that also accepts the first click: the toast never becomes key, so without this
+/// AppKit would swallow a click made while another application is active.
+private final class ToastActionButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
     }
 }
 
@@ -314,6 +353,8 @@ public final class FloatingPanelController {
         /// Opens **Snippet Management**; the app wires it to the same singleton the menu bar
         /// 「管理片段…」item opens. Default is a no-op so test fixtures need no change.
         public var openSnippetManagement: () -> Void = {}
+        /// Hands a URL to its default handler; toast actions use it to open System Settings.
+        public var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
         public init(
             store: FoldclipStore,
@@ -422,6 +463,7 @@ public final class FloatingPanelController {
         self.preview.onHoverChange = { [weak self] inside in
             self?.setPointerInsidePreview(inside)
         }
+        self.toast.performAction = { [weak self] action in self?.perform(action) }
         state.plainNumberKeySelectionEnabled = dependencies.preferences.preferences.plainNumberKeySelectionEnabled
         observeStore()
         observePreferences()
@@ -861,7 +903,7 @@ public final class FloatingPanelController {
                     showPreview(for: selection)
                 }
             case .showNotice(let message):
-                showNotice(message)
+                showNotice(ToastMessage(message))
             case .closePanel:
                 hide(restoreFocus: true)
             }
@@ -874,7 +916,7 @@ public final class FloatingPanelController {
         do {
             request = try pasteRequest(for: selection)
         } catch {
-            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(ToastMessage(FoldclipStore.userFacingErrorMessage(for: error)))
             return
         }
         // The panel must be gone before the previous application is reactivated for ⌘V.
@@ -892,7 +934,7 @@ public final class FloatingPanelController {
             isImage: request.imagePNGData != nil,
             isFile: isFile
         ) {
-            showNotice(message)
+            showNotice(ToastMessage(message))
         }
     }
 
@@ -962,7 +1004,7 @@ public final class FloatingPanelController {
                 showNotice("已置顶")
             }
         } catch {
-            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(ToastMessage(FoldclipStore.userFacingErrorMessage(for: error)))
         }
     }
 
@@ -979,7 +1021,7 @@ public final class FloatingPanelController {
             dismissPreview()
             showNotice("已删除")
         } catch {
-            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(ToastMessage(FoldclipStore.userFacingErrorMessage(for: error)))
         }
     }
 
@@ -1005,10 +1047,19 @@ public final class FloatingPanelController {
         )
     }
 
-    /// Non-blocking toast under the panel (or at the mouse when the panel is hidden).
-    public func showNotice(_ message: String) {
+    /// Non-blocking toast under the panel (or at the mouse when the panel is hidden); a message
+    /// that carries an action also shows its button, which runs `perform(_:)`.
+    public func showNotice(_ message: ToastMessage) {
         let anchor = panel?.frame
         toast.show(message, anchor: anchor, mouseLocation: dependencies.mouseLocation.mouseLocation, screens: dependencies.screens.panelScreens)
+    }
+
+    /// Performs a toast action;「打开系统设置…」opens the Accessibility privacy pane.
+    public func perform(_ action: ToastAction) {
+        switch action {
+        case .openAccessibilitySettings:
+            dependencies.openURL(PreferencesViewModel.accessibilitySettingsURL)
+        }
     }
 
     // MARK: - Snippet save
@@ -1027,7 +1078,7 @@ public final class FloatingPanelController {
             state.cancelSnippetSave()
             showNotice("已转存为片段")
         } catch {
-            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(ToastMessage(FoldclipStore.userFacingErrorMessage(for: error)))
         }
     }
 
@@ -1430,7 +1481,7 @@ public final class FloatingPanelController {
             _ = try dependencies.store.clearHistory()
             showNotice("历史已清空")
         } catch {
-            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(ToastMessage(FoldclipStore.userFacingErrorMessage(for: error)))
         }
     }
 }

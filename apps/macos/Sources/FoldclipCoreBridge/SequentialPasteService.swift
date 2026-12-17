@@ -33,8 +33,8 @@ public final class SequentialPasteService {
     public static let debounceInterval: TimeInterval = 0.25
     /// Idle time after which the next trigger starts over from the newest clip.
     public static let sessionTimeout: TimeInterval = 60
-    public static let endOfListMessage = "没有可继续粘贴的条目"
-    public static let nothingToPasteMessage = "没有可粘贴的条目"
+    public static let endOfListMessage = ToastMessage("没有可继续粘贴的条目")
+    public static let nothingToPasteMessage = ToastMessage("没有可粘贴的条目")
 
     public let store: SequentialPasteStoring
     public let autoPaste: AutoPasteControlling
@@ -44,7 +44,8 @@ public final class SequentialPasteService {
     public let selfWrites: SelfWriteRegistry
     public let fileExists: @MainActor (String) -> Bool
     public let now: @MainActor () -> Date
-    public let notify: @MainActor (String) -> Void
+    /// Surfaces an Auto-Paste notice as a toast; the payload may carry an action for its button.
+    public let notify: @MainActor (ToastMessage) -> Void
 
     /// History at session start, newest first; `cursor` indexes into it.
     private(set) var snapshot: [ClipSummary] = []
@@ -64,7 +65,7 @@ public final class SequentialPasteService {
         selfWrites: SelfWriteRegistry,
         fileExists: @escaping @MainActor (String) -> Bool = AutoPasteService.defaultFileExists,
         now: @escaping @MainActor () -> Date = { Date() },
-        notify: @escaping @MainActor (String) -> Void
+        notify: @escaping @MainActor (ToastMessage) -> Void
     ) {
         self.store = store
         self.autoPaste = autoPaste
@@ -126,7 +127,7 @@ public final class SequentialPasteService {
         } catch {
             isActive = false
             snapshot = []
-            notify(FoldclipStore.userFacingErrorMessage(for: error))
+            notify(ToastMessage(FoldclipStore.userFacingErrorMessage(for: error)))
             return false
         }
         isActive = true
@@ -190,7 +191,7 @@ public final class SequentialPasteService {
                 self.cursor += 1
             }
             if let notice = outcome.notice {
-                self.notify(notice.message)
+                self.notify(notice.toast)
             }
         }
     }

@@ -10,7 +10,8 @@ struct AutoPasteServiceTests {
     private func makeService(
         preferences: LocalPreferencesStore,
         clipboard: RecordingClipboardWriter = RecordingClipboardWriter(),
-        trusted: Bool = true,
+        isAccessibilityTrusted: @escaping @MainActor () -> Bool = { true },
+        promptForAccessibilityTrust: @escaping @MainActor () -> Void = {},
         focusRestorer: FakeFocusRestorer = FakeFocusRestorer(),
         dispatcher: FakePasteDispatcher = FakePasteDispatcher(),
         store: FoldclipStore? = nil
@@ -23,7 +24,8 @@ struct AutoPasteServiceTests {
             focusRestorer: focusRestorer,
             dispatcher: dispatcher,
             store: store,
-            isAccessibilityTrusted: { trusted },
+            isAccessibilityTrusted: isAccessibilityTrusted,
+            promptForAccessibilityTrust: promptForAccessibilityTrust,
             scheduler: MainActorSchedulers.immediate,
             dispatchDelay: .zero
         )
@@ -57,7 +59,7 @@ struct AutoPasteServiceTests {
 
     @Test("Without Accessibility permission: clipboard only + notice, no focus change, no ⌘V")
     func untrustedFallsBackToClipboardOnly() {
-        let (service, clipboard, focus, dispatcher, _) = makeService(preferences: makePreferences(), trusted: false)
+        let (service, clipboard, focus, dispatcher, _) = makeService(preferences: makePreferences(), isAccessibilityTrusted: { false })
 
         let outcome = service.autoPaste(request)
 
@@ -69,9 +71,13 @@ struct AutoPasteServiceTests {
         #expect(dispatcher.dispatchCount == 0)
     }
 
-    @Test("Auto-paste disabled: clipboard only + notice even when trusted")
+    @Test("Auto-paste disabled: clipboard only + notice even when trusted, without asking for Accessibility")
     func disabledFallsBackToClipboardOnly() {
-        let (service, clipboard, focus, dispatcher, _) = makeService(preferences: makePreferences { $0.autoPasteEnabled = false })
+        var prompts = 0
+        let (service, clipboard, focus, dispatcher, _) = makeService(
+            preferences: makePreferences { $0.autoPasteEnabled = false },
+            promptForAccessibilityTrust: { prompts += 1 }
+        )
 
         let outcome = service.autoPaste(request)
 
@@ -80,6 +86,49 @@ struct AutoPasteServiceTests {
         #expect(clipboard.texts == ["pasted text"])
         #expect(focus.restoreCount == 0)
         #expect(dispatcher.dispatchCount == 0)
+        #expect(prompts == 0)
+    }
+
+    @Test("Without Accessibility permission: the system prompt is shown once per untrusted period")
+    func systemPromptShownOncePerUntrustedPeriod() {
+        var trusted = false
+        var prompts = 0
+        let (service, _, _, dispatcher, _) = makeService(
+            preferences: makePreferences(),
+            isAccessibilityTrusted: { trusted },
+            promptForAccessibilityTrust: { prompts += 1 }
+        )
+
+        // Panel confirm, then a Sequential Paste trigger: one prompt, every attempt falls back.
+        #expect(service.autoPaste(request).notice == .accessibilityNotGranted)
+        var completed: [AutoPasteOutcome] = []
+        service.sequentialPaste(request, destination: .frontmostApplication) { completed.append($0) }
+        #expect(completed.map(\.notice) == [.accessibilityNotGranted])
+        #expect(prompts == 1)
+
+        // Granted in System Settings: the next attempt pastes for real, without a restart.
+        trusted = true
+        #expect(service.autoPaste(request).delivery == .clipboardAndPaste)
+        #expect(prompts == 1)
+
+        // Trust revoked again is a new untrusted period: the prompt may show once more.
+        trusted = false
+        #expect(service.autoPaste(request).notice == .accessibilityNotGranted)
+        #expect(prompts == 2)
+        #expect(dispatcher.dispatchCount == 1)
+    }
+
+    @Test("Only the Accessibility fallback toast offers the「打开系统设置…」action")
+    func accessibilityNoticeToastCarriesSettingsAction() {
+        #expect(
+            AutoPasteNotice.accessibilityNotGranted.toast
+                == ToastMessage("已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴", action: .openAccessibilitySettings)
+        )
+        #expect(AutoPasteNotice.autoPasteDisabled.toast == "已复制到剪贴板")
+        #expect(AutoPasteNotice.noFrontmostApplication.toast == "已复制到剪贴板")
+        #expect(AutoPasteNotice.pasteDispatchFailed.toast == "已复制 — 请按 ⌘V 粘贴")
+        #expect(AutoPasteNotice.missingFiles(count: 2).toast == "有 2 个文件已移动或不存在，已取消粘贴（按 ⌥↵ 可复制路径）")
+        #expect(ToastAction.openAccessibilitySettings.title == "打开系统设置…")
     }
 
     @Test("No application to hand focus back to: clipboard only + notice")

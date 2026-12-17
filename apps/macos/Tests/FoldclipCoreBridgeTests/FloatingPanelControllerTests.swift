@@ -157,7 +157,8 @@ struct FloatingPanelControllerTests {
         mouseLocation: CGPoint = CGPoint(x: 720, y: 500),
         textCursorRect: CGRect? = nil,
         previewContentLoader: PreviewContentLoader = .immediate,
-        openSnippetManagement: @escaping () -> Void = {}
+        openSnippetManagement: @escaping () -> Void = {},
+        openURL: @escaping (URL) -> Void = { _ in }
     ) throws -> (harness: Harness, groups: [SnippetGroup]) {
         let root = try TestFixtures.makeTemporaryDirectory()
         let syncFolder = root.appendingPathComponent("sync", isDirectory: true)
@@ -214,6 +215,7 @@ struct FloatingPanelControllerTests {
         dependencies.textCursor = cursorLocator
         dependencies.scheduleDelay = { delay, action in scheduler.schedule(delay, action: action) }
         dependencies.openSnippetManagement = openSnippetManagement
+        dependencies.openURL = openURL
 
         let controller = FloatingPanelController(
             state: state,
@@ -442,6 +444,17 @@ struct FloatingPanelControllerTests {
         harness.controller.openSnippetManagement()
 
         #expect(opened == 1)
+    }
+
+    @Test("The toast's「打开系统设置…」action opens the Accessibility privacy pane through the injected opener")
+    func accessibilityToastActionOpensSettings() throws {
+        var opened: [URL] = []
+        let (harness, _) = try makeHarness(openURL: { opened.append($0) })
+        defer { harness.cleanUp() }
+
+        harness.controller.perform(.openAccessibilitySettings)
+
+        #expect(opened == [URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")])
     }
 
     @Test("FloatingPanelView footer exposes the 4 core shortcut hints")
