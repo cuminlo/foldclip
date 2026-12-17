@@ -107,6 +107,33 @@ struct FloatingPanelView: View {
         controller.setSearchFocused(true)
     }
 
+    /// Snippet-page-only shortcut to **Snippet Management**; same wording and folder motif as
+    /// the menu bar item. Registered as an interactive rect so a click never drags the panel.
+    private var manageSnippetsButton: some View {
+        Button {
+            controller.openSnippetManagement()
+        } label: {
+            Image(systemName: "folder.badge.gearshape")
+                .font(.system(size: 12))
+                .foregroundStyle(FoldclipTheme.Contrast.iconColor(isSelected: false, for: colorScheme))
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: Self.controlRadius, style: .continuous)
+                        .fill(FoldclipTheme.Surface.controlFillColor(for: colorScheme))
+                )
+                .adaptiveSurfaceOutline(cornerRadius: Self.controlRadius)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("管理片段…")
+        .accessibilityLabel("管理片段…")
+        .background(
+            InteractiveRectTracker(coordinateSpace: Self.coordinateSpaceName) { rect in
+                controller.setInteractiveHeaderRect(rect, for: "manageSnippetsButton")
+            }
+        )
+    }
+
     // MARK: - Header
 
     private var header: some View {
@@ -157,6 +184,9 @@ struct FloatingPanelView: View {
                         controller.setInteractiveHeaderRect(rect, for: "modeCapsule")
                     }
                 )
+            if state.mode == .snippets {
+                manageSnippetsButton
+            }
         }
         .padding(.horizontal, Self.edgeInset)
         .padding(.vertical, FoldclipTheme.Spacing.compact)
@@ -613,9 +643,10 @@ struct PanelRowView: View {
     }
 }
 
+/// Reports the tracked view's frame in `coordinateSpace`; `nil` once it leaves the hierarchy.
 private struct InteractiveRectTracker: View {
     let coordinateSpace: String
-    let onChange: (CGRect) -> Void
+    let onChange: (CGRect?) -> Void
 
     var body: some View {
         GeometryReader { proxy in
@@ -623,6 +654,7 @@ private struct InteractiveRectTracker: View {
             Color.clear
                 .onAppear { onChange(frame) }
                 .onChange(of: frame) { _, newFrame in onChange(newFrame) }
+                .onDisappear { onChange(nil) }
         }
     }
 }

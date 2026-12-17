@@ -293,6 +293,9 @@ public final class FloatingPanelController {
         public var mouseLocation: any MouseLocationProviding = EventMouseLocationProvider()
         public var textCursor: (any TextCursorLocating)? = AccessibilityTextCursorLocator()
         public var scheduleDelay: DelayScheduler = FloatingPanelController.liveDelayScheduler
+        /// Opens **Snippet Management**; the app wires it to the same singleton the menu bar
+        /// 「管理片段…」item opens. Default is a no-op so test fixtures need no change.
+        public var openSnippetManagement: () -> Void = {}
 
         public init(
             store: FoldclipStore,
@@ -338,7 +341,8 @@ public final class FloatingPanelController {
     }
 
     public let state: PanelNavigationState
-    public let dependencies: Dependencies
+    /// Writable so the app can attach window-bound actions after the panel exists.
+    public var dependencies: Dependencies
     /// Text field contents owned by the SwiftUI view (search, Snippet save form).
     public let draft = PanelViewDraft()
     public private(set) var isShown = false
@@ -603,7 +607,8 @@ public final class FloatingPanelController {
         return panel
     }
 
-    func setInteractiveHeaderRect(_ rect: CGRect, for key: String) {
+    /// `nil` clears the rect, so a control that leaves the header stops blocking window drags.
+    func setInteractiveHeaderRect(_ rect: CGRect?, for key: String) {
         interactiveHeaderRects[key] = rect
     }
 
@@ -724,6 +729,11 @@ public final class FloatingPanelController {
             cancelFlyoutTimers()
         }
         syncFlyoutWindow()
+    }
+
+    /// Entry point for the header's「管理片段…」button (Snippet page only).
+    public func openSnippetManagement() {
+        dependencies.openSnippetManagement()
     }
 
     func switchMode(_ mode: PanelMode) {
