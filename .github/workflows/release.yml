@@ -13,15 +13,15 @@ on:
 
 env:
   TAP_REPO: cuminlo/homebrew-tap
-  # While cuminlo/foldclip is private, host public Release archives under cuminlo/homebrew-tap.
-  # Once cuminlo/foldclip is open-sourced, change RELEASE_REPO to cuminlo/foldclip and RELEASE_TAG_PREFIX to v.
-  RELEASE_REPO: cuminlo/homebrew-tap
-  RELEASE_TAG_PREFIX: foldclip-v
+  RELEASE_REPO: cuminlo/foldclip
+  RELEASE_TAG_PREFIX: v
 
 jobs:
   release-macos:
     name: Release macOS Cask
     runs-on: macos-15
+    permissions:
+      contents: write
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
     steps:
@@ -100,15 +100,29 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' build/release/Foldclip.app/Contents/Info.plist)" = "true"
           codesign --verify --deep --strict --verbose=2 build/release/Foldclip.app
 
-      - name: Package archive and compute SHA-256
+      - name: Package archives and compute SHA-256
         id: package
         run: |
           version="${{ steps.version.outputs.version }}"
-          zip_path="build/release/Foldclip-${version}-arm64.zip"
-          ditto -c -k --keepParent build/release/Foldclip.app "$zip_path"
+          release_dir="build/release"
+          zip_path="$release_dir/Foldclip-${version}-arm64.zip"
+          ditto -c -k --keepParent "$release_dir/Foldclip.app" "$zip_path"
           sha256=$(shasum -a 256 "$zip_path" | awk '{print $1}')
+
+          ffi_zip_path="$release_dir/FoldclipFFI.xcframework.zip"
+          release_dir_abs="$(pwd)/$release_dir"
+          (
+            cd build/macos-ffi
+            zip -qr "$release_dir_abs/FoldclipFFI.xcframework.zip" FoldclipFFI.xcframework foldclip_ffi.swift
+          )
+          ffi_sha256=$(shasum -a 256 "$ffi_zip_path" | awk '{print $1}')
+          ffi_checksum_path="${ffi_zip_path}.sha256"
+          printf '%s  FoldclipFFI.xcframework.zip\n' "$ffi_sha256" > "$ffi_checksum_path"
+
           echo "zip_path=$zip_path" >> "$GITHUB_OUTPUT"
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "ffi_zip_path=$ffi_zip_path" >> "$GITHUB_OUTPUT"
+          echo "ffi_checksum_path=$ffi_checksum_path" >> "$GITHUB_OUTPUT"
 
       - name: Render and verify Homebrew Cask
         run: |
@@ -120,20 +134,23 @@ jobs:
             --output build/release/foldclip.rb
           ruby -c build/release/foldclip.rb
 
-      - name: Publish Release archive
+      - name: Publish Release assets
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="${{ steps.version.outputs.version }}"
           release_tag="${RELEASE_TAG_PREFIX}${version}"
           zip_path="${{ steps.package.outputs.zip_path }}"
+          ffi_zip_path="${{ steps.package.outputs.ffi_zip_path }}"
+          ffi_checksum_path="${{ steps.package.outputs.ffi_checksum_path }}"
           if gh release view "$release_tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
-            gh release upload "$release_tag" "$zip_path" --repo "$RELEASE_REPO" --clobber
+            gh release upload "$release_tag" "$zip_path" "$ffi_zip_path" "$ffi_checksum_path" \
+              --repo "$RELEASE_REPO" --clobber
           else
-            gh release create "$release_tag" "$zip_path" \
+            gh release create "$release_tag" "$zip_path" "$ffi_zip_path" "$ffi_checksum_path" \
               --repo "$RELEASE_REPO" \
               --title "Foldclip v${version}" \
-              --notes "Foldclip v${version} (macOS arm64, ad-hoc signed)"
+              --notes "Foldclip v${version} (macOS arm64, ad-hoc signed). Release assets include FoldclipFFI.xcframework.zip and its SHA-256 checksum."
           fi
 
       - name: Checkout Homebrew Tap repository
