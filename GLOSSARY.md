@@ -58,6 +58,10 @@ _Avoid_: 片段管理窗口, 片段编辑器, 片段目录管理
 通过全局快捷键或菜单栏唤出的浮动选择界面，用于浏览、搜索与粘贴 **Clip**，以及浏览和粘贴 **Snippet**；它只负责快速选取，不承担 **Snippet Management** 的维护职责。
 _Avoid_: 弹窗, 浮窗, 历史窗口, Clipboard Window
 
+**Auto-Paste**（自动粘贴）:
+在 **Panel** 中确认 **Clip** 或 **Snippet** 后，将其送入此前使用的前台应用的行为；未开启 **Auto-Paste** 时仅将其复制到系统剪贴板。它不指 macOS 系统级的“自动填充（AutoFill）”。
+_Avoid_: 自动填充, AutoFill, 自动粘贴开关
+
 **Local Cache**（本机缓存）:
 仅存放在当前设备本地、绝不进入 **Sync Folder** 的本地数据（搜索索引、缩略图以及本机 **File Clip**），可随时销毁并重建（重建时同步型内容从 **Sync Folder** 恢复，本机 **File Clip** 一并清空）。
 _Avoid_: database, sync cache
