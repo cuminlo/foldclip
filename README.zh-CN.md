@@ -4,7 +4,16 @@
 
 Foldclip 是一款开源的 macOS 剪贴板管理器：剪贴板历史、置顶条目与常用文本片段都以普通文件的形式保存在你自己的文件夹里。用你惯用的同步工具同步它，用任意文本编辑器编辑片段。
 
-<!-- 截图占位：面板截图将在 #60 中加入 -->
+## 截图
+
+<p align="center">
+  <img src="assets/screenshots/panel-history-search-dark.png" alt="Foldclip 深色历史面板，显示搜索“git”的结果" width="360">
+  <img src="assets/screenshots/panel-history-collapsed-light.png" alt="Foldclip 浅色历史面板默认折叠态，折叠组 11–20 与 21–30 处于收起状态" width="360">
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/snippet-manager-dark.png" alt="Foldclip 深色片段管理器，显示展开的“常用回复”分组及其设置" width="760">
+</p>
 
 ## 为什么选择 Foldclip
 
