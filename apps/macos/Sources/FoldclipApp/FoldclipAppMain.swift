@@ -16,6 +16,7 @@ final class FoldclipServices {
     let monitor: PasteboardMonitor
     let autoPaste: AutoPasteService
     let panel: FloatingPanelController
+    let sequentialPaste: SequentialPasteService
     let hotKeys: GlobalHotKeyManager
     let wakeObserver: SystemWakeReconcileObserver
     /// The Preferences, Snippet Manager and About windows are built on first use so launching stays cheap.
@@ -74,7 +75,19 @@ final class FoldclipServices {
                 focusRestorer: focusRestorer
             )
         )
-        hotKeys = GlobalHotKeyManager(preferences: preferences, handler: Self.handleHotKey(panel: panel))
+        sequentialPaste = SequentialPasteService(
+            store: store,
+            autoPaste: autoPaste,
+            panel: panel,
+            frontmostApplication: WorkspaceFrontmostApplicationProvider(),
+            pasteboard: pasteboard,
+            selfWrites: selfWrites,
+            notify: { [panel] message in panel.showNotice(message) }
+        )
+        hotKeys = GlobalHotKeyManager(
+            preferences: preferences,
+            handler: Self.handleHotKey(panel: panel, sequentialPaste: sequentialPaste)
+        )
         wakeObserver = SystemWakeReconcileObserver { [store] in
             store.requestReconcile()
         }
@@ -99,7 +112,8 @@ final class FoldclipServices {
     }
 
     private static func handleHotKey(
-        panel: FloatingPanelController
+        panel: FloatingPanelController,
+        sequentialPaste: SequentialPasteService
     ) -> @MainActor (HotkeyAction) -> Void {
         { action in
             switch action {
@@ -107,6 +121,8 @@ final class FoldclipServices {
                 panel.show(mode: .history)
             case .openSnippets:
                 panel.show(mode: .snippets)
+            case .sequentialPaste:
+                sequentialPaste.trigger()
             }
         }
     }

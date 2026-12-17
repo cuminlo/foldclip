@@ -353,6 +353,11 @@ public final class FoldclipStore {
         try requireEngine().foldGroupClips(groupIndex: groupIndex)
     }
 
+    /// Every history clip newest first, beyond the visible page (pinned clips and Snippets excluded).
+    public func allHistoryClips() throws -> [ClipSummary] {
+        try requireEngine().allHistoryClips()
+    }
+
     /// Searches clips; Snippets are included only when the preference is on.
     public func search(_ query: String, limit: UInt32 = 50) throws -> SearchResults {
         let scope: SearchScope = preferencesStore.preferences.includeSnippetsInHistorySearch ? .clipsAndSnippets : .clipsOnly

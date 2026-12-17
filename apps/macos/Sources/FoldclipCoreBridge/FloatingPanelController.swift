@@ -859,7 +859,7 @@ public final class FloatingPanelController {
                     showPreview(for: selection)
                 }
             case .showNotice(let message):
-                notify(message)
+                showNotice(message)
             case .closePanel:
                 hide(restoreFocus: true)
             }
@@ -872,7 +872,7 @@ public final class FloatingPanelController {
         do {
             request = try pasteRequest(for: selection)
         } catch {
-            notify(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
             return
         }
         // The panel must be gone before the previous application is reactivated for ⌘V.
@@ -890,7 +890,7 @@ public final class FloatingPanelController {
             isImage: request.imagePNGData != nil,
             isFile: isFile
         ) {
-            notify(message)
+            showNotice(message)
         }
     }
 
@@ -934,16 +934,7 @@ public final class FloatingPanelController {
 
     private func notice(for outcome: AutoPasteOutcome, clipboardOnly: Bool, isImage: Bool, isFile: Bool) -> String? {
         if let notice = outcome.notice {
-            switch notice {
-            case .accessibilityNotGranted:
-                return "已复制 — 请在「系统设置 › 隐私与安全性 › 辅助功能」中允许 Foldclip 以启用自动粘贴"
-            case .autoPasteDisabled, .noFrontmostApplication:
-                return "已复制到剪贴板"
-            case .pasteDispatchFailed:
-                return "已复制 — 请按 ⌘V 粘贴"
-            case .missingFiles(let count):
-                return "有 \(count) 个文件已移动或不存在，已取消粘贴（按 ⌥↵ 可复制路径）"
-            }
+            return notice.message
         }
         guard clipboardOnly else { return nil }
         if isFile { return "已复制文件路径" }
@@ -953,7 +944,7 @@ public final class FloatingPanelController {
     private func togglePin(relativePath: String) {
         guard let clip = state.clip(forRelativePath: relativePath) else { return }
         if clip.kind == .file {
-            notify("文件条目仅存本机，不支持置顶")
+            showNotice("文件条目仅存本机，不支持置顶")
             return
         }
         do {
@@ -961,15 +952,15 @@ public final class FloatingPanelController {
                 try dependencies.store.unpin(relativePath: relativePath)
                 dependencies.store.refresh()
                 syncStore()
-                notify("已取消置顶")
+                showNotice("已取消置顶")
             } else {
                 try dependencies.store.pin(relativePath: relativePath)
                 dependencies.store.refresh()
                 syncStore()
-                notify("已置顶")
+                showNotice("已置顶")
             }
         } catch {
-            notify(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 
@@ -984,9 +975,9 @@ public final class FloatingPanelController {
             dependencies.store.refresh()
             syncStore()
             dismissPreview()
-            notify("已删除")
+            showNotice("已删除")
         } catch {
-            notify(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 
@@ -1014,10 +1005,6 @@ public final class FloatingPanelController {
 
     /// Non-blocking toast under the panel (or at the mouse when the panel is hidden).
     public func showNotice(_ message: String) {
-        notify(message)
-    }
-
-    private func notify(_ message: String) {
         let anchor = panel?.frame
         toast.show(message, anchor: anchor, mouseLocation: dependencies.mouseLocation.mouseLocation, screens: dependencies.screens.panelScreens)
     }
@@ -1036,9 +1023,9 @@ public final class FloatingPanelController {
                 CreateSnippetRequest(groupId: groupId, title: resolvedTitle, body: body, order: nil, enabled: true)
             )
             state.cancelSnippetSave()
-            notify("已转存为片段")
+            showNotice("已转存为片段")
         } catch {
-            notify(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 
@@ -1439,9 +1426,9 @@ public final class FloatingPanelController {
     private func clearHistory() {
         do {
             _ = try dependencies.store.clearHistory()
-            notify("历史已清空")
+            showNotice("历史已清空")
         } catch {
-            notify(FoldclipStore.userFacingErrorMessage(for: error))
+            showNotice(FoldclipStore.userFacingErrorMessage(for: error))
         }
     }
 }

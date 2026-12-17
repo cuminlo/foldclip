@@ -312,6 +312,33 @@ struct PreferencesViewModelTests {
         #expect(notified == 5)
     }
 
+    @Test("Sequential Paste has its own shortcut slot: unbound by default, clears when cleared, restores to nil")
+    func sequentialPasteShortcutEditing() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        var notified = 0
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences, notifyShortcutsChanged: { notified += 1 })
+        #expect(model.shortcut(for: .sequentialPaste) == nil)
+
+        let custom = HotkeyShortcut(keyCode: 0x23, modifiers: [.command, .option, .shift])
+        try model.assignShortcut(custom, to: .sequentialPaste)
+        #expect(model.shortcut(for: .sequentialPaste) == custom)
+        #expect(fixture.preferences.preferences.hotkeys.sequentialPaste == custom)
+        #expect(model.shortcut(for: .openHistory) == HotkeyBindings().openHistory)
+        #expect(notified == 1)
+
+        model.clearShortcut(for: .sequentialPaste)
+        #expect(model.shortcut(for: .sequentialPaste) == nil)
+        #expect(fixture.preferences.preferences.hotkeys.sequentialPaste == nil)
+        #expect(notified == 2)
+
+        try model.assignShortcut(custom, to: .sequentialPaste)
+        model.restoreDefaultShortcuts()
+        #expect(fixture.preferences.preferences.hotkeys == HotkeyBindings())
+        #expect(model.shortcut(for: .sequentialPaste) == nil)
+    }
+
     @Test("Recorder events: modifiers-only keys are ignored, Esc cancels, a valid combination is captured")
     func recorderOutcomes() throws {
         func event(keyCode: UInt16, flags: NSEvent.ModifierFlags, characters: String = "v") throws -> NSEvent {
