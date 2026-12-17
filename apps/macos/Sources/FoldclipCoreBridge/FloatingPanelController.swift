@@ -21,6 +21,13 @@ class NonKeyPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    /// Overlay panels are positioned from `PanelPositioner`'s clamped frames; prevent AppKit
+    /// from re-constraining them against physical screens (also keeps layout tests independent
+    /// of the host display).
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 /// Floating list panel: `.nonactivatingPanel`, so it takes keyboard input without activating
@@ -36,6 +43,9 @@ final class FloatingPanel: NSPanel {
     var interactiveContentRects: () -> [CGRect] = { [] }
 
     private var pendingDragMouseDown: NSEvent?
+    /// Screens used to constrain programmatic frame changes. When set, frames are clamped with
+    /// the injected screens so they match `PanelPositioner` instead of AppKit's physical screens.
+    var screenProvider: (@MainActor () -> [PanelScreen])?
 
     init(contentRect: NSRect) {
         super.init(
@@ -61,6 +71,14 @@ final class FloatingPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        guard let screens = screenProvider?(), !screens.isEmpty else {
+            return super.constrainFrameRect(frameRect, to: screen)
+        }
+        let target = PanelPositioner.screen(forFrame: frameRect, in: screens) ?? screens[0]
+        return PanelPositioner.clamp(frameRect, to: target.visibleFrame)
+    }
 
     override func resignKey() {
         cancelPendingDrag()
@@ -579,6 +597,7 @@ public final class FloatingPanelController {
     private func ensurePanel() -> FloatingPanel {
         if let panel { return panel }
         let panel = FloatingPanel(contentRect: NSRect(origin: .zero, size: Self.panelSize))
+        panel.screenProvider = { [weak self] in self?.dependencies.screens.panelScreens ?? [] }
         let hosting = NSHostingView(rootView: FloatingPanelView(controller: self))
         configureRoundedPanelLayer(hosting)
         panel.contentView = hosting

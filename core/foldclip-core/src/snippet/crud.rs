@@ -320,8 +320,8 @@ pub fn create_snippet(
 ///
 /// The file is renamed (through the same allocator as [`create_snippet`], keeping the original
 /// extension and any explicit order as an `NN_` prefix) when the request carries a title and the
-/// current filename stem is a placeholder (see [`PLACEHOLDER_SNIPPET_TITLE`]), or when the order
-/// is cleared on a filename with a numeric prefix. Files the user named themselves keep their
+/// current filename stem is a placeholder (see [`super::PLACEHOLDER_SNIPPET_TITLE`]), or when
+/// the order is cleared on a filename with a numeric prefix. Files the user named themselves keep their
 /// name and only receive a Frontmatter `title` alias. The returned `summary.relative_path` is
 /// always the path the file ends up at.
 ///
