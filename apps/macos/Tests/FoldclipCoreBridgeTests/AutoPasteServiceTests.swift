@@ -277,7 +277,7 @@ struct AutoPasteServiceTests {
         var completed: [AutoPasteOutcome] = []
         service.sequentialPaste(
             AutoPasteRequest(text: "older", sourceRelativePath: olderClip.relativePath, isHistoryClip: true),
-            dispatch: true
+            destination: .rememberedApplication
         ) { completed.append($0) }
 
         #expect(completed.count == 1)
@@ -298,7 +298,7 @@ struct AutoPasteServiceTests {
         dispatcher.result = false
         var completed: [AutoPasteOutcome] = []
 
-        service.sequentialPaste(request, dispatch: true) { completed.append($0) }
+        service.sequentialPaste(request, destination: .rememberedApplication) { completed.append($0) }
 
         #expect(dispatcher.dispatchCount == 1)
         #expect(completed.count == 1)
@@ -307,12 +307,12 @@ struct AutoPasteServiceTests {
         #expect(completed[0].promotedRelativePath == nil)
     }
 
-    @Test("sequentialPaste with dispatch off fills the clipboard only and never restores focus or sends ⌘V")
+    @Test("sequentialPaste with a clipboardOnly destination fills the clipboard only and never restores focus or sends ⌘V")
     func sequentialPasteWithoutDispatch() {
         let (service, clipboard, focus, dispatcher, selfWrites) = makeService(preferences: makePreferences())
         var completed: [AutoPasteOutcome] = []
 
-        service.sequentialPaste(request, dispatch: false) { completed.append($0) }
+        service.sequentialPaste(request, destination: .clipboardOnly) { completed.append($0) }
 
         #expect(completed.count == 1)
         #expect(completed[0].delivery == .clipboardOnly)
@@ -323,7 +323,7 @@ struct AutoPasteServiceTests {
         #expect(dispatcher.dispatchCount == 0)
     }
 
-    @Test("sequentialPaste with dispatch off keeps File Clip file URLs and plain-text fallback")
+    @Test("sequentialPaste with a clipboardOnly destination keeps File Clip file URLs and plain-text fallback")
     func sequentialPasteFileURLs() throws {
         let root = try TestFixtures.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -334,12 +334,26 @@ struct AutoPasteServiceTests {
 
         service.sequentialPaste(
             AutoPasteRequest(text: fileA.path, sourceRelativePath: "local/file/1", isHistoryClip: true, filePaths: [fileA.path]),
-            dispatch: false
+            destination: .clipboardOnly
         ) { completed.append($0) }
 
         #expect(clipboard.fileURLBatches == [[fileA]])
         #expect(clipboard.fileFallbackTexts == [fileA.path])
         #expect(completed.count == 1)
+    }
+
+    @Test("sequentialPaste to the frontmost application dispatches ⌘V without restoring remembered focus")
+    func sequentialPasteToFrontmostApplication() {
+        let (service, _, focus, dispatcher, _) = makeService(preferences: makePreferences())
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(request, destination: .frontmostApplication) { completed.append($0) }
+
+        #expect(focus.restoreCount == 0)
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardAndPaste)
+        #expect(completed[0].notice == nil)
     }
 
     private func makePreferencesWithStore(_ root: URL, _ configure: (inout LocalPreferences) -> Void = { _ in }) throws -> LocalPreferencesStore {

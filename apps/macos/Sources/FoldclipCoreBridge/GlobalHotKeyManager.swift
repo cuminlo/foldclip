@@ -11,7 +11,7 @@ public enum HotkeyAction: Int, CaseIterable, Hashable, Sendable {
     /// Sequential Paste; unbound by default.
     case sequentialPaste = 3
 
-    /// Title shown in the status bar menu and in Preferences.
+    /// Title shown in Preferences and, for panel actions, in the status bar menu.
     public var title: String {
         switch self {
         case .openHistory: return "打开剪贴板历史"

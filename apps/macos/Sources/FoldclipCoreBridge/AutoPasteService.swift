@@ -95,6 +95,16 @@ public protocol PasteKeystrokeDispatching: AnyObject {
     func dispatchPasteShortcut() -> Bool
 }
 
+/// Where a Sequential Paste delivery sends ⌘V, if anywhere.
+public enum SequentialPasteDestination: Equatable, Sendable {
+    /// No dispatch: fill the clipboard only.
+    case clipboardOnly
+    /// Reactivate the application remembered when the panel opened, then paste.
+    case rememberedApplication
+    /// Send ⌘V to the application that is frontmost now, without restoring a remembered one.
+    case frontmostApplication
+}
+
 @MainActor
 public protocol AutoPasteControlling: AnyObject {
     /// Fills the clipboard and, when enabled and permitted, sends ⌘V to the previous app.
@@ -103,12 +113,12 @@ public protocol AutoPasteControlling: AnyObject {
     /// Fills the clipboard only (plain text); never sends ⌘V. Used for Option+Enter.
     @discardableResult
     func fillClipboardOnly(_ request: AutoPasteRequest) -> AutoPasteOutcome
-    /// Sequential Paste path: fills the clipboard without promoting the clip and, unless
-    /// `dispatch` is off, sends ⌘V to the previous app. `completion` runs exactly once with the
+    /// Sequential Paste path: fills the clipboard without promoting the clip and, when
+    /// `destination` allows it, sends ⌘V to that target. `completion` runs exactly once with the
     /// final outcome (`.clipboardAndPaste` only when ⌘V was actually posted).
     func sequentialPaste(
         _ request: AutoPasteRequest,
-        dispatch: Bool,
+        destination: SequentialPasteDestination,
         completion: @escaping @MainActor (AutoPasteOutcome) -> Void
     )
 }
@@ -233,7 +243,11 @@ public final class AutoPasteService: AutoPasteControlling {
         }
         let changeCount = writeAndRegister(request, asPlainTextPaths: false)
         let promoted = promoteIfNeeded(request)
-        return deliver(changeCount: changeCount, promoted: promoted, dispatch: true) { [weak self] outcome in
+        return deliver(
+            changeCount: changeCount,
+            promoted: promoted,
+            destination: .rememberedApplication
+        ) { [weak self] outcome in
             guard outcome.notice == .pasteDispatchFailed else { return }
             self?.onDispatchFailure?()
         }
@@ -243,7 +257,7 @@ public final class AutoPasteService: AutoPasteControlling {
     /// but the clip is never promoted and the dispatch result is reported to this call only.
     public func sequentialPaste(
         _ request: AutoPasteRequest,
-        dispatch: Bool,
+        destination: SequentialPasteDestination,
         completion: @escaping @MainActor (AutoPasteOutcome) -> Void
     ) {
         if let outcome = blockedOutcome(forMissingFilesIn: request) {
@@ -251,7 +265,12 @@ public final class AutoPasteService: AutoPasteControlling {
             return
         }
         let changeCount = writeAndRegister(request, asPlainTextPaths: false)
-        _ = deliver(changeCount: changeCount, promoted: nil, dispatch: dispatch, completion: completion)
+        _ = deliver(
+            changeCount: changeCount,
+            promoted: nil,
+            destination: destination,
+            completion: completion
+        )
     }
 
     /// Paste is blocked before touching the clipboard when referenced file(s) are missing.
@@ -271,16 +290,16 @@ public final class AutoPasteService: AutoPasteControlling {
         )
     }
 
-    /// Shared tail of both paste paths: checks auto-paste, Accessibility and a restorable target
-    /// in that order, then schedules ⌘V. `dispatch: false` only fills the clipboard.
-    /// `completion` runs exactly once — synchronously when nothing was scheduled, after the
-    /// dispatch attempt otherwise. The returned outcome is the one known at call time
-    /// (`.clipboardAndPaste` while a dispatch is pending).
+    /// Shared tail of both paste paths: checks the destination, auto-paste, Accessibility and,
+    /// for a remembered target, restoration in that order, then schedules ⌘V.
+    /// `.clipboardOnly` only fills the clipboard. `completion` runs exactly once — synchronously
+    /// when nothing was scheduled, after the dispatch attempt otherwise. The returned outcome is
+    /// the one known at call time (`.clipboardAndPaste` while a dispatch is pending).
     @discardableResult
     private func deliver(
         changeCount: Int,
         promoted: String?,
-        dispatch: Bool,
+        destination: SequentialPasteDestination,
         completion: @escaping @MainActor (AutoPasteOutcome) -> Void
     ) -> AutoPasteOutcome {
         let clipboardOnly: (AutoPasteNotice) -> AutoPasteOutcome = { notice in
@@ -288,7 +307,7 @@ public final class AutoPasteService: AutoPasteControlling {
             completion(outcome)
             return outcome
         }
-        guard dispatch else {
+        guard destination != .clipboardOnly else {
             return clipboardOnly(.noFrontmostApplication)
         }
         guard preferences.preferences.autoPasteEnabled else {
@@ -297,8 +316,10 @@ public final class AutoPasteService: AutoPasteControlling {
         guard isAccessibilityTrusted() else {
             return clipboardOnly(.accessibilityNotGranted)
         }
-        guard focusRestorer.restoreFrontmostApplication() else {
-            return clipboardOnly(.noFrontmostApplication)
+        if destination == .rememberedApplication {
+            guard focusRestorer.restoreFrontmostApplication() else {
+                return clipboardOnly(.noFrontmostApplication)
+            }
         }
         scheduler(dispatchDelay) { [dispatcher, weak self] in
             let dispatched = dispatcher.dispatchPasteShortcut()

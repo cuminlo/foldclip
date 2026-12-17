@@ -263,11 +263,11 @@ fn all_history_clips_lists_full_history_newest_first_without_pinned_or_snippets(
     let clips = harness
         .engine
         .all_history_clips()
-        .expect("all history clips");
+        .expect("all History Clips");
     assert_eq!(
         clips.len(),
         29,
-        "every history clip is returned, not one page"
+        "every History Clip is returned, not one page"
     );
     assert!(
         clips.iter().all(|clip| clip.zone == ClipZone::History),

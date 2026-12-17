@@ -4,11 +4,13 @@ import Foundation
 /// Read access Sequential Paste needs from the store.
 @MainActor
 public protocol SequentialPasteStoring: AnyObject {
-    /// Every history clip newest first, in the order the panel lists them.
+    /// Every History Clip newest first, in the order the panel lists them.
     func allHistoryClips() throws -> [ClipSummary]
     func clipText(relativePath: String) throws -> String
     func clipFilePaths(relativePath: String) throws -> [String]
-    func clipImage(relativePath: String) throws -> Data
+    /// Loads an image clip from the Sync Folder, bypassing any preview cache so a deleted or
+    /// moved file fails instead of returning stale bytes.
+    func uncachedClipImage(relativePath: String) throws -> Data
 }
 
 extension FoldclipStore: SequentialPasteStoring {}
@@ -142,7 +144,7 @@ public final class SequentialPasteService {
                     text: "",
                     sourceRelativePath: relativePath,
                     isHistoryClip: clip.zone == .history,
-                    imagePNGData: try store.clipImage(relativePath: relativePath)
+                    imagePNGData: try store.uncachedClipImage(relativePath: relativePath)
                 )
             case .file:
                 let paths = try store.clipFilePaths(relativePath: relativePath)
@@ -166,16 +168,20 @@ public final class SequentialPasteService {
     }
 
     private func deliver(_ request: AutoPasteRequest) {
-        let dispatch: Bool
+        let destination: SequentialPasteDestination
         if panel.isShown {
             // The paste path reactivates the application remembered when the panel opened.
             panel.hide(restoreFocus: false)
-            dispatch = true
+            destination = .rememberedApplication
+        } else if let frontmost = frontmostApplication.frontmostApplication,
+                  frontmost.bundleIdentifier != Bundle.main.bundleIdentifier {
+            // Panel hidden: paste into whichever application is frontmost now.
+            destination = .frontmostApplication
         } else {
-            dispatch = frontmostApplication.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier
+            destination = .clipboardOnly
         }
         isDispatching = true
-        autoPaste.sequentialPaste(request, dispatch: dispatch) { [weak self] outcome in
+        autoPaste.sequentialPaste(request, destination: destination) { [weak self] outcome in
             guard let self else { return }
             self.isDispatching = false
             self.lastOperationDate = self.now()

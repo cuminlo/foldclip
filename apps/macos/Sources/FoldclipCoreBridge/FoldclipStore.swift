@@ -353,7 +353,7 @@ public final class FoldclipStore {
         try requireEngine().foldGroupClips(groupIndex: groupIndex)
     }
 
-    /// Every history clip newest first, beyond the visible page (pinned clips and Snippets excluded).
+    /// Every History Clip newest first, beyond the visible page (Pinned Clips and Snippets excluded).
     public func allHistoryClips() throws -> [ClipSummary] {
         try requireEngine().allHistoryClips()
     }
@@ -385,6 +385,12 @@ public final class FoldclipStore {
         imageCache.store(data, for: relativePath)
         cachedImageCount = imageCache.count
         return data
+    }
+
+    /// Loads an image clip directly from the Sync Folder, bypassing the preview cache so a
+    /// deleted or moved file fails instead of returning stale bytes.
+    public func uncachedClipImage(relativePath: String) throws -> Data {
+        try requireEngine().loadClipImage(relativePath: relativePath)
     }
 
     func engineForBackgroundRead() throws -> CoreEngine {

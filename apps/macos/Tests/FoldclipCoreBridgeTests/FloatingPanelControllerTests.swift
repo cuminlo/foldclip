@@ -19,9 +19,18 @@ private final class RecordingAutoPaste: AutoPasteControlling {
         return AutoPasteOutcome(delivery: .clipboardOnly, notice: nil, promotedRelativePath: nil, changeCount: clipboardOnlyRequests.count)
     }
 
-    func sequentialPaste(_ request: AutoPasteRequest, dispatch: Bool, completion: @escaping @MainActor (AutoPasteOutcome) -> Void) {
+    func sequentialPaste(
+        _ request: AutoPasteRequest,
+        destination: SequentialPasteDestination,
+        completion: @escaping @MainActor (AutoPasteOutcome) -> Void
+    ) {
         sequentialRequests.append(request)
-        completion(AutoPasteOutcome(delivery: dispatch ? .clipboardAndPaste : .clipboardOnly, notice: nil, promotedRelativePath: nil, changeCount: sequentialRequests.count))
+        completion(AutoPasteOutcome(
+            delivery: destination == .clipboardOnly ? .clipboardOnly : .clipboardAndPaste,
+            notice: nil,
+            promotedRelativePath: nil,
+            changeCount: sequentialRequests.count
+        ))
     }
 }
 

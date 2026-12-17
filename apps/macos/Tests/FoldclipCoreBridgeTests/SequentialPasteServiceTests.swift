@@ -32,8 +32,8 @@ private final class FakeSnapshotProvider: PasteboardSnapshotProviding {
 @MainActor
 private final class FakeSequentialAutoPaste: AutoPasteControlling {
     var requests: [AutoPasteRequest] = []
-    var dispatchFlags: [Bool] = []
-    /// Delivery reported when ⌘V was dispatched; `dispatch: false` always reports clipboard-only.
+    var destinations: [SequentialPasteDestination] = []
+    /// Delivery reported when a dispatch destination is used; `.clipboardOnly` always reports clipboard-only.
     var delivery: AutoPasteDelivery = .clipboardAndPaste
     var notice: AutoPasteNotice?
     var holdsCompletions = false
@@ -56,17 +56,18 @@ private final class FakeSequentialAutoPaste: AutoPasteControlling {
 
     func sequentialPaste(
         _ request: AutoPasteRequest,
-        dispatch: Bool,
+        destination: SequentialPasteDestination,
         completion: @escaping @MainActor (AutoPasteOutcome) -> Void
     ) {
         requests.append(request)
-        dispatchFlags.append(dispatch)
+        destinations.append(destination)
         nextChangeCount += 1
         let changeCount = nextChangeCount
         onWrite?(changeCount)
+        let dispatches = destination != .clipboardOnly
         let outcome = AutoPasteOutcome(
-            delivery: dispatch ? delivery : .clipboardOnly,
-            notice: dispatch ? notice : .noFrontmostApplication,
+            delivery: dispatches ? delivery : .clipboardOnly,
+            notice: dispatches ? notice : .noFrontmostApplication,
             promotedRelativePath: nil,
             changeCount: changeCount
         )
@@ -126,7 +127,7 @@ private final class FakePasteStore: SequentialPasteStoring {
     }
 
     func clipFilePaths(relativePath: String) throws -> [String] { [] }
-    func clipImage(relativePath: String) throws -> Data { throw CocoaError(.fileNoSuchFile) }
+    func uncachedClipImage(relativePath: String) throws -> Data { throw CocoaError(.fileNoSuchFile) }
 }
 
 @MainActor
@@ -194,7 +195,7 @@ struct SequentialPasteServiceTests {
         return StoreFixture(root: root, store: store, suiteName: suite.suiteName)
     }
 
-    @Test("Each press pastes the next history clip, newest first across text, image and file clips")
+    @Test("Each press pastes the next History Clip, newest first across text, image and file clips")
     func pastesInHistoryOrder() throws {
         let fixture = try makeStore()
         defer { fixture.cleanUp() }
@@ -333,20 +334,25 @@ struct SequentialPasteServiceTests {
         try store.writeText("oldest")
         let pinned = try store.writeText("pinned")
         let deleted = try store.writeText("deleted")
-        let image = try store.writeImage(pngData: TestFixtures.pngData())
+        let pinnedImage = try store.writeImage(pngData: solidPNG(red: 255, green: 0, blue: 0))
+        let deletedImage = try store.writeImage(pngData: solidPNG(red: 0, green: 255, blue: 0))
         let missingPath = fixture.root.appendingPathComponent("gone.txt")
         try Data("x".utf8).write(to: missingPath)
         let missingFileClip = try store.writeFiles([missingPath.path])
         try store.writeText("newest")
         let harness = Harness(store: store)
+        // Warm the preview cache before the session; later deletions must not serve stale bytes.
+        _ = try store.clipImage(relativePath: clipPath(pinnedImage))
+        _ = try store.clipImage(relativePath: clipPath(deletedImage))
 
         harness.service.trigger()
         #expect(harness.autoPaste.requests.map(\.text) == ["newest"])
 
         // Now invalidate the remaining candidates before the session ends.
         try store.pin(relativePath: clipPath(pinned))
-        try store.pin(relativePath: clipPath(image))
+        try store.pin(relativePath: clipPath(pinnedImage))
         try store.delete(relativePath: clipPath(deleted))
+        try store.delete(relativePath: clipPath(deletedImage))
         let remainingPaths = try store.clipFilePaths(relativePath: clipPath(missingFileClip))
         #expect(remainingPaths == [missingPath.path])
         try FileManager.default.removeItem(at: missingPath)
@@ -447,7 +453,7 @@ struct SequentialPasteServiceTests {
         harness.service.trigger()
 
         #expect(harness.panel.hideCalls == [false])
-        #expect(harness.autoPaste.dispatchFlags == [true])
+        #expect(harness.autoPaste.destinations == [.rememberedApplication])
         #expect(harness.autoPaste.requests.count == 1)
     }
 
@@ -465,7 +471,7 @@ struct SequentialPasteServiceTests {
         harness.service.trigger()
 
         #expect(harness.panel.hideCalls.isEmpty)
-        #expect(harness.autoPaste.dispatchFlags == [false])
+        #expect(harness.autoPaste.destinations == [.clipboardOnly])
         #expect(harness.toasts.messages == ["已复制到剪贴板"])
 
         harness.clock.advance(1)
@@ -484,8 +490,23 @@ struct SequentialPasteServiceTests {
         harness.service.trigger()
 
         #expect(harness.panel.hideCalls.isEmpty)
-        #expect(harness.autoPaste.dispatchFlags == [true])
+        #expect(harness.autoPaste.destinations == [.frontmostApplication])
         #expect(harness.toasts.messages.isEmpty)
+    }
+
+    @Test("A hidden panel with no frontmost application fills the clipboard only")
+    func hiddenPanelWithoutFrontmostApplication() throws {
+        let fixture = try makeStore()
+        defer { fixture.cleanUp() }
+        try fixture.store.writeText("clip")
+        let harness = Harness(store: fixture.store)
+        harness.frontmost.frontmostApplication = nil
+
+        harness.service.trigger()
+
+        #expect(harness.panel.hideCalls.isEmpty)
+        #expect(harness.autoPaste.destinations == [.clipboardOnly])
+        #expect(harness.toasts.messages == ["已复制到剪贴板"])
     }
 
     @Test("A failing history query starts no session, shows the error toast and retries on the next press")
@@ -506,6 +527,33 @@ struct SequentialPasteServiceTests {
         harness.service.trigger()
 
         #expect(harness.autoPaste.requests.map(\.text) == ["clip"])
+    }
+
+    private func solidPNG(red: UInt8, green: UInt8, blue: UInt8) -> Data {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 2,
+            pixelsHigh: 2,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        let color = NSColor(
+            deviceRed: CGFloat(red) / 255,
+            green: CGFloat(green) / 255,
+            blue: CGFloat(blue) / 255,
+            alpha: 1
+        )
+        for x in 0..<2 {
+            for y in 0..<2 {
+                rep.setColor(color, atX: x, y: y)
+            }
+        }
+        return rep.representation(using: .png, properties: [:])!
     }
 
     private func clipPath(_ outcome: ClipWriteOutcome) -> String {
