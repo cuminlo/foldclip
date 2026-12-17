@@ -43,6 +43,13 @@ pub fn core_config_schema() -> u32 {
     foldclip_core::CURRENT_CONFIG_SCHEMA
 }
 
+/// Returns the placeholder title the core gives to snippets created from the App before the user
+/// names them; a file whose name derives from it is renamed once a real title is saved.
+#[uniffi::export]
+pub fn placeholder_snippet_title() -> String {
+    foldclip_core::PLACEHOLDER_SNIPPET_TITLE.to_owned()
+}
+
 /// Resolves the `Sync Folder` path clients should open: `explicit` when given, otherwise the
 /// `FOLDCLIP_SYNC_FOLDER` environment variable, otherwise `~/.config/foldclip`.
 ///

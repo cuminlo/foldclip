@@ -36,6 +36,11 @@ pub const UNCATEGORIZED_GROUP_NAME: &str = "未分组 (Uncategorized)";
 /// Fallback ascending sort weight when neither `_folder.toml` nor a numeric prefix specifies one.
 pub const DEFAULT_SORT_ORDER: i32 = i32::MAX;
 
+/// Title given to a `Snippet` created from the App before the user names it. A file whose
+/// filename stem derives from it (or from the `snippet` fallback stem) yields to the first real
+/// title saved; see `docs/adr/0007-placeholder-snippet-filename-yields-to-title.md`.
+pub const PLACEHOLDER_SNIPPET_TITLE: &str = "未命名片段";
+
 /// Optional `_folder.toml` metadata inside a `Snippet Group` directory.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SnippetGroupMetadata {
