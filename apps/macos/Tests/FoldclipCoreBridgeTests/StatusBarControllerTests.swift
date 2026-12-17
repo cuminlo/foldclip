@@ -26,10 +26,14 @@ struct StatusBarControllerTests {
         defer { cleanUp(suiteName: suiteName) }
 
         var triggeredSettings = 0
+        var triggeredAbout = 0
         let controller = StatusBarController(
             preferences: preferences,
             store: nil,
-            actions: StatusBarController.Actions(openPreferences: { triggeredSettings += 1 })
+            actions: StatusBarController.Actions(
+                openPreferences: { triggeredSettings += 1 },
+                openAbout: { triggeredAbout += 1 }
+            )
         )
         let menu = NSMenu()
         controller.menuNeedsUpdate(menu)
@@ -44,6 +48,7 @@ struct StatusBarControllerTests {
             "管理片段…",
             "---",
             "设置…",
+            "关于 Foldclip",
             "---",
             "退出 Foldclip"
         ])
@@ -56,7 +61,8 @@ struct StatusBarControllerTests {
             "打开片段列表",
             "清空历史…",
             "管理片段…",
-            "设置…"
+            "设置…",
+            "关于 Foldclip"
         ]
         for item in menu.items where expectedTemplatedTitles.contains(item.title) {
             #expect(item.image != nil, "Expected SF Symbol icon for \(item.title)")
@@ -72,6 +78,11 @@ struct StatusBarControllerTests {
         #expect(settingsItem?.keyEquivalentModifierMask == .command)
         trigger(settingsItem)
         #expect(triggeredSettings == 1)
+
+        let aboutItem = menu.items.first { $0.title == "关于 Foldclip" }
+        #expect(aboutItem?.keyEquivalent.isEmpty == true)
+        trigger(aboutItem)
+        #expect(triggeredAbout == 1)
     }
 
     @Test("Status bar icon rendering supports normal and sync-conflict template states")

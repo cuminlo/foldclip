@@ -5,11 +5,13 @@ import AppKit
 /// Paste or Select All. Every item targets the responder chain, so it acts on the first
 /// responder of whichever window is key — the nonactivating panel included.
 public enum AppMainMenu {
-    public static func make(appName: String = "Foldclip") -> NSMenu {
+    /// `about` replaces the standard About panel: this item and the status menu open the same window.
+    @MainActor
+    public static func make(appName: String = "Foldclip", about: @escaping () -> Void) -> NSMenu {
         let mainMenu = NSMenu()
 
         let appMenu = NSMenu(title: appName)
-        appMenu.addItem(withTitle: "关于 \(appName)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(ActionMenuItem("关于 \(appName)", handler: about))
         appMenu.addItem(.separator())
         appMenu.addItem(menuItem("退出 \(appName)", action: #selector(NSApplication.terminate(_:)), key: "q", modifiers: [.command]))
         let appItem = mainMenu.addItem(withTitle: appName, action: nil, keyEquivalent: "")
@@ -32,8 +34,8 @@ public enum AppMainMenu {
 
     /// Installs the menu as `NSApp.mainMenu`; the previous one is replaced.
     @MainActor
-    public static func install(appName: String = "Foldclip") {
-        NSApplication.shared.mainMenu = make(appName: appName)
+    public static func install(appName: String = "Foldclip", about: @escaping () -> Void) {
+        NSApplication.shared.mainMenu = make(appName: appName, about: about)
     }
 
     /// A menu item with no target: the action travels down the responder chain of the key window.
@@ -42,5 +44,26 @@ public enum AppMainMenu {
         item.keyEquivalentModifierMask = modifiers
         item.target = nil
         return item
+    }
+}
+
+/// A menu item that runs a closure; it is its own target, so the responder chain is not consulted.
+@MainActor
+private final class ActionMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    @objc private func run() {
+        handler()
     }
 }

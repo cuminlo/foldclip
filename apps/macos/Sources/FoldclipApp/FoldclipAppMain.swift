@@ -18,13 +18,14 @@ final class FoldclipServices {
     let panel: FloatingPanelController
     let hotKeys: GlobalHotKeyManager
     let wakeObserver: SystemWakeReconcileObserver
-    /// The Preferences and Snippet Manager windows are built on first use so launching stays cheap.
+    /// The Preferences, Snippet Manager and About windows are built on first use so launching stays cheap.
     lazy var preferencesWindow = PreferencesWindowController(
         store: store,
         preferences: preferences,
         notifyShortcutsChanged: { [hotKeys] in hotKeys.refresh() }
     )
     lazy var snippetManagerWindow = SnippetManagerWindowController(store: store, preferencesStore: preferences)
+    lazy var aboutWindow = AboutWindowController()
     lazy var status = StatusBarController(preferences: preferences, store: store, actions: statusActions())
 
     convenience init() throws {
@@ -83,7 +84,7 @@ final class FoldclipServices {
         }
     }
 
-    /// Menu actions; both windows are singletons that are re-shown on every activation.
+    /// Menu actions; every window is a singleton that is re-shown on each activation.
     private func statusActions() -> StatusBarController.Actions {
         StatusBarController.Actions(
             openHistory: { [panel] in panel.show(mode: .history) },
@@ -91,6 +92,7 @@ final class FoldclipServices {
             clearHistory: { [panel] in panel.clearHistoryWithConfirmation() },
             openSnippetManager: { [weak self] in self?.snippetManagerWindow.show() },
             openPreferences: { [weak self] in self?.preferencesWindow.show() },
+            openAbout: { [weak self] in self?.aboutWindow.show() },
             dismissConflicts: { [store] in store.clearSnippetConflicts() },
             quit: { NSApplication.shared.terminate(nil) }
         )
@@ -161,7 +163,7 @@ enum FoldclipAppMain {
         let app = NSApplication.shared
         let delegate = FoldclipAppDelegate()
         app.setActivationPolicy(.accessory)
-        AppMainMenu.install()
+        AppMainMenu.install(about: { [delegate] in delegate.services?.aboutWindow.show() })
         app.delegate = delegate
         withExtendedLifetime(delegate) {
             app.run()
