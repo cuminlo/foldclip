@@ -254,19 +254,26 @@ fn update_snippet_renames_placeholder_filename_to_the_first_real_title() {
 
 #[test]
 fn update_snippet_renames_every_placeholder_variant_but_never_user_named_files() {
-    // (seeded filename under `snippets/`, resulting filename after saving 「理解问题1」)
+    // (seeded filename under `snippets/`, saved title, resulting filename)
     let cases = [
-        ("未命名片段-2.md", "理解问题1.md"),
-        ("未命名片段 (2).md", "理解问题1.md"),
-        ("snippet.md", "理解问题1.md"),
-        ("snippet-3.txt", "理解问题1.txt"),
-        ("03_未命名片段.md", "03_理解问题1.md"),
-        ("未命名片段技巧.md", "未命名片段技巧.md"),
-        ("01_工作邮箱.md", "01_工作邮箱.md"),
-        ("snippet-2final.md", "snippet-2final.md"),
+        ("未命名片段-2.md", "理解问题1", "理解问题1.md"),
+        ("未命名片段 (2).md", "理解问题1", "理解问题1.md"),
+        ("snippet.md", "理解问题1", "理解问题1.md"),
+        ("snippet-3.txt", "理解问题1", "理解问题1.txt"),
+        ("03_未命名片段.md", "理解问题1", "03_理解问题1.md"),
+        ("未命名片段技巧.md", "理解问题1", "未命名片段技巧.md"),
+        ("01_工作邮箱.md", "理解问题1", "01_工作邮箱.md"),
+        ("snippet-2final.md", "理解问题1", "snippet-2final.md"),
+        // A user-named file does not become a placeholder because its title now is one.
+        ("01_工作邮箱.md", "未命名片段", "01_工作邮箱.md"),
+        // A title differing from the placeholder stem only by letter case keeps the file: on a
+        // case-insensitive volume the "renamed" path is the same entry, so deleting the old
+        // name would delete the body.
+        ("snippet.md", "Snippet", "snippet.md"),
+        ("03_snippet.md", "SNIPPET", "03_snippet.md"),
     ];
 
-    for (seed, expected) in cases {
+    for (seed, title, expected) in cases {
         let temp = TempDir::new().expect("create temp dir");
         let folder = SyncFolder::init(temp.path()).expect("init sync folder");
         let rel = format!("snippets/{seed}");
@@ -276,7 +283,7 @@ fn update_snippet_renames_every_placeholder_variant_but_never_user_named_files()
             &folder,
             &rel,
             &UpdateSnippetRequest {
-                title: Some("理解问题1".to_owned()),
+                title: Some(title.to_owned()),
                 ..UpdateSnippetRequest::new()
             },
         )
@@ -284,7 +291,7 @@ fn update_snippet_renames_every_placeholder_variant_but_never_user_named_files()
 
         let expected_rel = format!("snippets/{expected}");
         assert_eq!(updated.summary.relative_path, expected_rel, "{seed}");
-        assert_eq!(updated.summary.title, "理解问题1", "{seed}");
+        assert_eq!(updated.summary.title, title, "{seed}");
         let on_disk = fs::read_to_string(folder.root().join(&expected_rel)).expect("read result");
         assert_eq!(parse_snippet_content(&on_disk).body, "body\n", "{seed}");
 
@@ -293,7 +300,7 @@ fn update_snippet_renames_every_placeholder_variant_but_never_user_named_files()
             .and_then(|fm| fm.title);
         if seed == expected {
             // User-named file: path unchanged, Frontmatter carries the title alias.
-            assert_eq!(title_alias.as_deref(), Some("理解问题1"), "{seed}");
+            assert_eq!(title_alias.as_deref(), Some(title), "{seed}");
             assert!(folder.root().join(&rel).exists(), "{seed}");
         } else {
             // Placeholder yields to the title: no frontmatter needed once the filename says it.

@@ -12,8 +12,9 @@ public final class SnippetManagerViewModel {
     public static let uncategorizedGroupID = PanelNavigationState.defaultGroupID
     public static let uncategorizedGroupDisplayName = PanelNavigationState.uncategorizedGroupDisplayName
     public static let defaultGroupName = PanelNavigationState.defaultCreatedGroupName
-    /// Owned by the core: a file named after it yields to the first real title saved from the editor.
-    public static let defaultSnippetTitle = placeholderSnippetTitle()
+    /// The Placeholder Title (GLOSSARY), owned by the core: a file named after it yields to the
+    /// first title saved from the editor.
+    public static let placeholderTitle = placeholderSnippetTitle()
 
     public enum Selection: Equatable, Hashable, Sendable {
         case group(String)
@@ -495,7 +496,7 @@ public final class SnippetManagerViewModel {
             let defaultGroup = try createGroup(named: Self.defaultGroupName)
             targetGroupID = defaultGroup.id
         }
-        let created = try createSnippet(inGroup: targetGroupID, title: Self.defaultSnippetTitle)
+        let created = try createSnippet(inGroup: targetGroupID, title: Self.placeholderTitle)
         if let preservedSaveError {
             lastError = preservedSaveError
         }

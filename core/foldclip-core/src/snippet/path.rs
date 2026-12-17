@@ -108,10 +108,15 @@ pub(super) fn parse_snippet_filename(filename: &str) -> (Option<i32>, String) {
     (order, title.to_owned())
 }
 
+/// Filesystem stem the filename allocator derives from a snippet title.
+pub(super) fn snippet_filename_stem(title: &str) -> String {
+    sanitize_fs_segment(title, DEFAULT_SNIPPET_FALLBACK_STEM)
+}
+
 /// Returns the placeholder base ([`PLACEHOLDER_SNIPPET_TITLE`] or the `snippet` fallback stem)
-/// when `stem` is that base, optionally followed by a duplicate suffix (`-2`, ` (3)`) as
-/// produced by the filename allocator or by Finder copies. `stem` must already have its `NN_`
-/// order prefix stripped; any other stem is a user-chosen name and returns `None`.
+/// when `stem` is that base, optionally followed by a duplicate suffix (`-2` from the filename
+/// allocator, ` (3)` from external import's title de-duplication). `stem` must already have its
+/// `NN_` order prefix stripped; any other stem is a user-chosen name and returns `None`.
 pub(super) fn placeholder_snippet_base(stem: &str) -> Option<&'static str> {
     [PLACEHOLDER_SNIPPET_TITLE, DEFAULT_SNIPPET_FALLBACK_STEM]
         .into_iter()
@@ -267,7 +272,7 @@ pub(super) fn allocate_unique_snippet_filename_with_ext(
     ext: &str,
     exclude_existing: Option<&str>,
 ) -> Result<String, FoldclipError> {
-    let safe_stem = sanitize_fs_segment(title, DEFAULT_SNIPPET_FALLBACK_STEM);
+    let safe_stem = snippet_filename_stem(title);
     let base_stem = format_prefixed_name(order, &safe_stem);
 
     let mut existing = BTreeSet::new();

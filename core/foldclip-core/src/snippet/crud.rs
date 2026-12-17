@@ -10,7 +10,7 @@ use super::path::{
     build_group_metadata_override, default_group_order_and_name, format_prefixed_name,
     normalize_group_dir_under_snippets, normalize_snippet_relative_path, parse_snippet_filename,
     placeholder_snippet_base, read_bounded_utf8_file, require_non_blank, sanitize_fs_segment,
-    DEFAULT_GROUP_FALLBACK_DIR, DEFAULT_SNIPPET_FALLBACK_STEM, SNIPPET_READ_LIMIT_BYTES,
+    snippet_filename_stem, DEFAULT_GROUP_FALLBACK_DIR, SNIPPET_READ_LIMIT_BYTES,
 };
 use super::scan::{
     build_snippet_from_parsed, count_direct_snippets_in_dir, read_snippet,
@@ -395,13 +395,12 @@ pub fn update_snippet(
 
     // Two reasons to rename, both through the one allocator:
     // - a placeholder filename (`未命名片段.md`, `snippet-2.txt`, `03_未命名片段.md`, …) yields
-    //   to the first real title saved from the App; keeping the placeholder title renames nothing;
+    //   to the first title saved from the App that differs from the file's own placeholder stem
+    //   (ADR 0007: the rule constrains the filename, not the title);
     // - clearing the order on a filename with a numeric prefix (e.g. `01_foo.md`) renames away the
     //   prefix so the cleared order persists across re-scans.
     let placeholder_yields = request.title.is_some()
-        && placeholder_base.is_some_and(|base| {
-            sanitize_fs_segment(&next_title, DEFAULT_SNIPPET_FALLBACK_STEM) != base
-        });
+        && placeholder_base.is_some_and(|base| snippet_filename_stem(&next_title) != base);
     let clears_prefix = matches!(request.order, OrderUpdate::Clear) && filename_order.is_some();
     if placeholder_yields || clears_prefix {
         if let Some(parent_dir) = full_path.parent() {
@@ -416,7 +415,10 @@ pub fn update_snippet(
                 ext,
                 Some(filename),
             )?;
-            if renamed != filename {
+            // A name differing only by letter case (`snippet.md` → `Snippet.md`) is the same
+            // directory entry on a case-insensitive volume: renaming there and deleting the
+            // old name would delete the body, so it stays put and gets a `title:` alias.
+            if !renamed.eq_ignore_ascii_case(filename) {
                 target_rel = match normalized_rel.rsplit_once('/') {
                     Some((prefix, _)) => format!("{prefix}/{renamed}"),
                     None => renamed,
