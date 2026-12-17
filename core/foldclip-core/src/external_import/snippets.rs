@@ -5,11 +5,10 @@ use super::{ExternalImportExecution, ExternalImportSnippet, ExternalImportSnippe
 use crate::error::FoldclipError;
 use crate::snippet::{
     create_snippet, create_unique_snippet_group, scan_snippets, CreateSnippetGroupRequest,
-    CreateSnippetRequest, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID,
+    CreateSnippetRequest, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, PLACEHOLDER_SNIPPET_TITLE,
+    UNCATEGORIZED_GROUP_ID,
 };
 use crate::sync_folder::SyncFolder;
-
-const FALLBACK_SNIPPET_TITLE: &str = "未命名片段";
 
 struct ExistingSnippet {
     title: String,
@@ -157,7 +156,7 @@ fn import_single_snippet(
         return Ok(());
     }
     let base_title = if trimmed_title.is_empty() {
-        FALLBACK_SNIPPET_TITLE
+        PLACEHOLDER_SNIPPET_TITLE
     } else {
         trimmed_title
     };

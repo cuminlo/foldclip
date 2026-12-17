@@ -61,8 +61,8 @@ pub use snippet::{
     CreateSnippetGroupRequest, CreateSnippetRequest, OrderUpdate, ParsedSnippetContent,
     SnippetCatalog, SnippetFrontmatter, SnippetGroupMetadata, SnippetRenderInput,
     SnippetScanWarning, SnippetWarningKind, UpdateSnippetGroupRequest, UpdateSnippetRequest,
-    CURRENT_FOLDER_META_SCHEMA, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID,
-    UNCATEGORIZED_GROUP_NAME,
+    CURRENT_FOLDER_META_SCHEMA, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME,
+    PLACEHOLDER_SNIPPET_TITLE, UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
 };
 pub use sync_folder::{
     atomic_write, default_sync_folder_path, is_syncthing_conflict, resolve_sync_folder_path,

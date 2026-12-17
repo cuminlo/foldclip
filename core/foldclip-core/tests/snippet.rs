@@ -9,7 +9,7 @@ use foldclip_core::{
     CreateSnippetGroupRequest, CreateSnippetRequest, FoldclipError, OrderUpdate,
     SnippetFrontmatter, SnippetGroupMetadata, SnippetRenderInput, SnippetWarningKind, SyncFolder,
     UpdateSnippetGroupRequest, UpdateSnippetRequest, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME,
-    UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
+    PLACEHOLDER_SNIPPET_TITLE, UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
 };
 use tempfile::TempDir;
 
@@ -197,6 +197,247 @@ kubectl apply
     let reparsed = parse_snippet_content(&on_disk);
     let fm = reparsed.frontmatter.expect("frontmatter preserved");
     assert!(fm.foldclip_yaml.is_some());
+}
+
+#[test]
+fn update_snippet_renames_placeholder_filename_to_the_first_real_title() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("ops"))
+        .expect("create group");
+
+    let first = create_snippet(
+        &folder,
+        &CreateSnippetRequest::new(&group.id, PLACEHOLDER_SNIPPET_TITLE, "hello\n"),
+    )
+    .expect("create placeholder snippet");
+    assert_eq!(
+        first.summary.relative_path,
+        format!("{}/未命名片段.md", group.id)
+    );
+    let second = create_snippet(
+        &folder,
+        &CreateSnippetRequest::new(&group.id, PLACEHOLDER_SNIPPET_TITLE, "second\n"),
+    )
+    .expect("create duplicate placeholder snippet");
+    assert_eq!(
+        second.summary.relative_path,
+        format!("{}/未命名片段-2.md", group.id)
+    );
+
+    let updated = update_snippet(
+        &folder,
+        &first.summary.relative_path,
+        &UpdateSnippetRequest {
+            title: Some("理解问题1".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("rename placeholder");
+
+    assert_eq!(
+        updated.summary.relative_path,
+        format!("{}/理解问题1.md", group.id)
+    );
+    assert_eq!(updated.summary.title, "理解问题1");
+    assert_eq!(updated.body, "hello\n");
+    let on_disk = fs::read_to_string(folder.root().join(format!("{}/理解问题1.md", group.id)))
+        .expect("read renamed file");
+    assert_eq!(on_disk, "hello\n");
+    assert!(
+        !folder.root().join(&first.summary.relative_path).exists(),
+        "old placeholder file must be removed"
+    );
+    // The sibling placeholder keeps its file until it gets a real title of its own.
+    assert!(folder.root().join(&second.summary.relative_path).exists());
+}
+
+#[test]
+fn update_snippet_renames_every_placeholder_variant_but_never_user_named_files() {
+    // (seeded filename under `snippets/`, saved title, resulting filename)
+    let cases = [
+        ("未命名片段-2.md", "理解问题1", "理解问题1.md"),
+        ("未命名片段 (2).md", "理解问题1", "理解问题1.md"),
+        ("snippet.md", "理解问题1", "理解问题1.md"),
+        ("snippet-3.txt", "理解问题1", "理解问题1.txt"),
+        ("03_未命名片段.md", "理解问题1", "03_理解问题1.md"),
+        ("未命名片段技巧.md", "理解问题1", "未命名片段技巧.md"),
+        ("01_工作邮箱.md", "理解问题1", "01_工作邮箱.md"),
+        ("snippet-2final.md", "理解问题1", "snippet-2final.md"),
+        // A user-named file does not become a placeholder because its title now is one.
+        ("01_工作邮箱.md", "未命名片段", "01_工作邮箱.md"),
+        // A title differing from the placeholder stem only by letter case keeps the file: on a
+        // case-insensitive volume the "renamed" path is the same entry, so deleting the old
+        // name would delete the body.
+        ("snippet.md", "Snippet", "snippet.md"),
+        ("03_snippet.md", "SNIPPET", "03_snippet.md"),
+    ];
+
+    for (seed, title, expected) in cases {
+        let temp = TempDir::new().expect("create temp dir");
+        let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+        let rel = format!("snippets/{seed}");
+        atomic_write(&folder.root().join(&rel), b"body\n").expect("write seed");
+
+        let updated = update_snippet(
+            &folder,
+            &rel,
+            &UpdateSnippetRequest {
+                title: Some(title.to_owned()),
+                ..UpdateSnippetRequest::new()
+            },
+        )
+        .expect("update snippet");
+
+        let expected_rel = format!("snippets/{expected}");
+        assert_eq!(updated.summary.relative_path, expected_rel, "{seed}");
+        assert_eq!(updated.summary.title, title, "{seed}");
+        let on_disk = fs::read_to_string(folder.root().join(&expected_rel)).expect("read result");
+        assert_eq!(parse_snippet_content(&on_disk).body, "body\n", "{seed}");
+
+        let title_alias = parse_snippet_content(&on_disk)
+            .frontmatter
+            .and_then(|fm| fm.title);
+        if seed == expected {
+            // User-named file: path unchanged, Frontmatter carries the title alias.
+            assert_eq!(title_alias.as_deref(), Some(title), "{seed}");
+            assert!(folder.root().join(&rel).exists(), "{seed}");
+        } else {
+            // Placeholder yields to the title: no frontmatter needed once the filename says it.
+            assert!(title_alias.is_none(), "{seed}: {on_disk}");
+            assert!(!folder.root().join(&rel).exists(), "{seed}");
+        }
+    }
+}
+
+#[test]
+fn update_snippet_placeholder_rename_uses_allocator_for_collisions_and_unsafe_characters() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let dir = folder.snippets_dir();
+    atomic_write(&dir.join("理解问题1.md"), b"existing\n").expect("write collision");
+    atomic_write(&dir.join("未命名片段.md"), b"mine\n").expect("write placeholder");
+    atomic_write(&dir.join("snippet.txt"), b"plain\n").expect("write txt placeholder");
+
+    // A taken name gets the allocator's `-2` suffix and keeps the title as a Frontmatter alias.
+    let collided = update_snippet(
+        &folder,
+        "snippets/未命名片段.md",
+        &UpdateSnippetRequest {
+            title: Some("理解问题1".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("rename into collision");
+    assert_eq!(collided.summary.relative_path, "snippets/理解问题1-2.md");
+    assert_eq!(collided.summary.title, "理解问题1");
+    let on_disk = fs::read_to_string(dir.join("理解问题1-2.md")).expect("read");
+    assert_eq!(
+        parse_snippet_content(&on_disk)
+            .frontmatter
+            .and_then(|fm| fm.title)
+            .as_deref(),
+        Some("理解问题1")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("理解问题1.md")).expect("read existing"),
+        "existing\n"
+    );
+    assert!(!dir.join("未命名片段.md").exists());
+
+    // Characters that cannot live in a filename become `-`; the `.txt` extension survives.
+    let unsafe_title = "a/b\\c:d*e?f\"g<h>i|j";
+    let sanitized = update_snippet(
+        &folder,
+        "snippets/snippet.txt",
+        &UpdateSnippetRequest {
+            title: Some(unsafe_title.to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("rename with unsafe characters");
+    assert_eq!(
+        sanitized.summary.relative_path,
+        "snippets/a-b-c-d-e-f-g-h-i-j.txt"
+    );
+    assert_eq!(sanitized.summary.title, unsafe_title);
+    let on_disk = fs::read_to_string(dir.join("a-b-c-d-e-f-g-h-i-j.txt")).expect("read");
+    let fm = parse_snippet_content(&on_disk)
+        .frontmatter
+        .expect("title alias");
+    assert_eq!(fm.title.as_deref(), Some(unsafe_title));
+    assert_eq!(fm.order, None);
+}
+
+#[test]
+fn update_snippet_placeholder_rename_carries_explicit_order_as_prefix() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let dir = folder.snippets_dir();
+    atomic_write(&dir.join("未命名片段.md"), b"---\norder: 3\n---\nbody\n").expect("write seed");
+
+    let updated = update_snippet(
+        &folder,
+        "snippets/未命名片段.md",
+        &UpdateSnippetRequest {
+            title: Some("理解问题1".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("rename with order");
+    assert_eq!(updated.summary.relative_path, "snippets/03_理解问题1.md");
+    assert_eq!(updated.summary.order, 3);
+    assert_eq!(updated.summary.title, "理解问题1");
+    let on_disk = fs::read_to_string(dir.join("03_理解问题1.md")).expect("read");
+    assert!(
+        parse_snippet_content(&on_disk).frontmatter.is_none(),
+        "{on_disk}"
+    );
+    assert_eq!(parse_snippet_content(&on_disk).body, "body\n");
+}
+
+#[test]
+fn update_snippet_self_heals_legacy_placeholder_on_body_only_save_but_never_without_title() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let dir = folder.snippets_dir();
+
+    // A request without a title (even one that edits the body) never renames.
+    atomic_write(
+        &dir.join("未命名片段.md"),
+        "---\ntitle: 理解问题1\n---\nold\n".as_bytes(),
+    )
+    .expect("write legacy");
+    let untouched = update_snippet(
+        &folder,
+        "snippets/未命名片段.md",
+        &UpdateSnippetRequest {
+            body: Some("edited\n".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("body-only update without title");
+    assert_eq!(untouched.summary.relative_path, "snippets/未命名片段.md");
+    assert!(dir.join("未命名片段.md").exists());
+    assert!(!dir.join("理解问题1.md").exists());
+
+    // Legacy placeholder carrying a `title:` alias heals on the next save that re-sends the
+    // title (the macOS draft does this on every body-only save).
+    let healed = update_snippet(
+        &folder,
+        "snippets/未命名片段.md",
+        &UpdateSnippetRequest {
+            title: Some("理解问题1".to_owned()),
+            body: Some("new\n".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("self-heal rename");
+    assert_eq!(healed.summary.relative_path, "snippets/理解问题1.md");
+    assert_eq!(healed.summary.title, "理解问题1");
+    let on_disk = fs::read_to_string(dir.join("理解问题1.md")).expect("read");
+    assert_eq!(on_disk, "new\n");
+    assert!(!dir.join("未命名片段.md").exists());
 }
 
 #[test]

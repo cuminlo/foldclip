@@ -9,8 +9,8 @@ use super::path::{
     allocate_unique_snippet_filename, allocate_unique_snippet_filename_with_ext,
     build_group_metadata_override, default_group_order_and_name, format_prefixed_name,
     normalize_group_dir_under_snippets, normalize_snippet_relative_path, parse_snippet_filename,
-    read_bounded_utf8_file, require_non_blank, sanitize_fs_segment, DEFAULT_GROUP_FALLBACK_DIR,
-    SNIPPET_READ_LIMIT_BYTES,
+    placeholder_snippet_base, read_bounded_utf8_file, require_non_blank, sanitize_fs_segment,
+    snippet_filename_stem, DEFAULT_GROUP_FALLBACK_DIR, SNIPPET_READ_LIMIT_BYTES,
 };
 use super::scan::{
     build_snippet_from_parsed, count_direct_snippets_in_dir, read_snippet,
@@ -316,7 +316,14 @@ pub fn create_snippet(
     read_snippet(folder, &relative_path)
 }
 
-/// Updates an existing `Snippet` file in place using atomic write and the restraint rule.
+/// Updates an existing `Snippet` file using atomic write and the restraint rule.
+///
+/// The file is renamed (through the same allocator as [`create_snippet`], keeping the original
+/// extension and any explicit order as an `NN_` prefix) when the request carries a title and the
+/// current filename stem is a placeholder (see [`PLACEHOLDER_SNIPPET_TITLE`]), or when the order
+/// is cleared on a filename with a numeric prefix. Files the user named themselves keep their
+/// name and only receive a Frontmatter `title` alias. The returned `summary.relative_path` is
+/// always the path the file ends up at.
 ///
 /// # Errors
 ///
@@ -349,6 +356,7 @@ pub fn update_snippet(
         .and_then(|n| n.to_str())
         .ok_or_else(|| FoldclipError::InvalidPath(format!("invalid filename: {normalized_rel}")))?;
     let (filename_order, filename_title) = parse_snippet_filename(filename);
+    let placeholder_base = placeholder_snippet_base(&filename_title);
 
     let next_title = match &request.title {
         Some(title) => require_non_blank(title, "snippet title")?.to_owned(),
@@ -385,25 +393,35 @@ pub fn update_snippet(
     let mut target_rel = normalized_rel.clone();
     let mut target_full_path = full_path.clone();
 
-    // If the user clears the order on a file whose filename has a numeric prefix (e.g. `01_foo.md`),
-    // rename away the numeric prefix when possible so the cleared order persists across re-scans.
-    if matches!(request.order, OrderUpdate::Clear) && filename_order.is_some() {
+    // Two reasons to rename, both through the one allocator:
+    // - a placeholder filename (`未命名片段.md`, `snippet-2.txt`, `03_未命名片段.md`, …) yields
+    //   to the first title saved from the App that differs from the file's own placeholder stem
+    //   (ADR 0007: the rule constrains the filename, not the title);
+    // - clearing the order on a filename with a numeric prefix (e.g. `01_foo.md`) renames away the
+    //   prefix so the cleared order persists across re-scans.
+    let placeholder_yields = request.title.is_some()
+        && placeholder_base.is_some_and(|base| snippet_filename_stem(&next_title) != base);
+    let clears_prefix = matches!(request.order, OrderUpdate::Clear) && filename_order.is_some();
+    if placeholder_yields || clears_prefix {
         if let Some(parent_dir) = full_path.parent() {
             let ext = Path::new(filename)
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("md");
-            let unprefixed_name = allocate_unique_snippet_filename_with_ext(
+            let renamed = allocate_unique_snippet_filename_with_ext(
                 parent_dir,
                 &next_title,
-                None,
+                next_order,
                 ext,
                 Some(filename),
             )?;
-            if unprefixed_name != filename {
+            // A name differing only by letter case (`snippet.md` → `Snippet.md`) is the same
+            // directory entry on a case-insensitive volume: renaming there and deleting the
+            // old name would delete the body, so it stays put and gets a `title:` alias.
+            if !renamed.eq_ignore_ascii_case(filename) {
                 target_rel = match normalized_rel.rsplit_once('/') {
-                    Some((prefix, _)) => format!("{prefix}/{unprefixed_name}"),
-                    None => unprefixed_name,
+                    Some((prefix, _)) => format!("{prefix}/{renamed}"),
+                    None => renamed,
                 };
                 target_full_path = folder.root().join(&target_rel);
             }
