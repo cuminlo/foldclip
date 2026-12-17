@@ -5,7 +5,7 @@
 ## Crate 边界
 
 - `core/foldclip-core`：全部业务逻辑（文件命名、去重、解析、搜索、文件监听、Reconcile 与事件分发）。
-- `core/foldclip-ffi`：Mozilla UniFFI 桥接层，不包含业务逻辑；以 `CoreEngine` 对象 + `CoreEventListener` 外部 trait 向 macOS / Android 客户端导出能力。
+- `core/foldclip-ffi`：Mozilla UniFFI 桥接层，不包含业务逻辑；以 `CoreEngine` 对象 + `CoreEventListener` 外部 trait 向 macOS 客户端（以及规划中的 Android 客户端）导出能力。
 - `core/foldclip-cli`：本地端到端验证 CLI，仅组合调用 `foldclip-core` 的公共 API。
 
 ## `foldclip-core` 模块职责
@@ -51,14 +51,14 @@
 - `ClipSummary.thumbnail_path` 在 core 中相对 `Local Cache`（`thumbnails/<hash>.webp`）；FFI 对图片条目输出基于绝对 `cache_dir` 的目标绝对路径，不等待缩略图异步生成完成。完整文本与原始图片分别通过 `load_clip_text` / `load_clip_image` 从 `Sync Folder` 按需读取（不持有缓存锁），后者校验图片魔数、扩展名与 `history.max_image_size_mb`。
 - `config()` 返回 `ConfigSnapshot`（有效配置、`existed`、逐字段回退警告）；`update_config` 校验并写回整个 `config.toml` 后返回重新加载的快照；`close()` 幂等地停止并 join 监听线程（引擎仍可用于查询与写入）；`Drop` 也会停止监听线程。
 - 绑定生成：`scripts/gen-bindings.sh <swift|kotlin> [out-dir]`（CI 的 `ffi-bindings` job 会生成并上传两种绑定）。
-- 预算基准：`core/foldclip-core/tests/benchmarks.rs` 用单个顺序测试守卫 1000 文件无变更 Reconcile < 50 ms 与查询 RSS < 200 MB（避免并行测试污染时间与 RSS 读数），并在 CI 中打印实测数据。
+- 性能基准：`core/foldclip-core/tests/benchmarks.rs` 用单个顺序测试记录无变更 Reconcile 耗时与查询 RSS 护栏（避免并行测试污染时间与 RSS 读数），并在 CI 中打印实测数据。
 
 ## 主要链路
 
 1. **主动写入**：调用 `clip` / `snippet` / `config` 的写入 API → `atomic_write` 落盘 → 更新 `LocalCache` → 通过 `FileWatcher::record_self_write` 登记自写，避免监听回环。
 2. **外部变更与后台对账**：`FileWatcher` 捕获文件系统事件（300 ms 滑动窗口防抖）、外部调用 `CoreEngine::request_reconcile()`（单飞合并重复触发）或 5 分钟空闲兜底计时器（过去 5 分钟内已完成过任意对账则跳过） → 锁外 `stat` 与解析 + 分批提交（带 `mutation_generation` 并发写保护） → 通过 `CoreEventListener` 发出 `CoreEvent`。
 3. **自动清理**：首次 Reconcile 完成后延迟 15 秒、累计新增 20 条 History Clip 时或手动调用 `FileWatcher::run_gc` / CLI `gc` 触发 `LocalCache::run_gc`，只清理 `history/`。
-4. **读取与搜索**：列表查询只读 `LocalCache` 的轻量摘要（图片条目附带 `thumbnail_path`）；缩略图由后台队列异步生成到 `Local Cache`，完整文本与图片从 `Sync Folder` 按需惰性加载，Snippet 正文按需读取。
+4. **读取与搜索**：列表查询只读 `LocalCache` 的轻量摘要（图片条目附带 `thumbnail_path`）；缩略图由后台队列异步生成到 `Local Cache`，完整文本与图片从 `Sync Folder` 按需惰性加载；Snippet 列表在扫描 `snippets/` 时逐文件急切读取正文并随条目返回（`list_snippets`；单条可用 `read_snippet` 读取）。
 5. **内存回收**：客户端非活跃超过 15 秒或收到 `onTrimMemory` 时调用 `LocalCache::trim_memory` 执行 `PRAGMA shrink_memory` 并释放预编译语句缓存。
 6. **客户端边界**：原生 UI 只通过 `foldclip-ffi` 的 `CoreEngine` / `CoreEventListener` 与事件流交互，不直接扫描或解析 Sync Folder；`CoreError::InvalidUtf8.path` 与 `WriteVerificationFailed.path` 均为相对 Sync Folder 的 POSIX 路径。
 
@@ -67,4 +67,4 @@
 - 磁盘布局、文件命名、去重、冲突文件与原子写入规则以 `docs/storage-protocol.md` 为唯一依据。
 - 所有 Sync Folder 相对路径必须持久化为 POSIX `/`；传给 `should_ignore_path` 的路径必须相对于 Sync Folder 根目录。
 - Local Cache（`index.db` 等）与设备偏好绝不能写入 Sync Folder。
-- 大载荷与批量 Reconcile 必须流式处理；实现约束见 `CODING_STANDARDS.md` 与 `AGENTS.md` 的内存预算。
+- 大载荷与批量 Reconcile 必须流式处理；实现约束见 `CODING_STANDARDS.md` 与 `AGENTS.md` 的内存与流式 I/O 约定。

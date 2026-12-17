@@ -1,6 +1,6 @@
 # 开发与构建工作流
 
-本文档补充 `AGENTS.md` 中的低频分支流程，仅在改动依赖锁、生成 FFI 绑定、检查基准测试或获取 Android/macOS 产物时查阅。
+本文档补充 `AGENTS.md` 中的低频分支流程，仅在改动依赖锁、生成 FFI 绑定、检查基准测试或获取 macOS 产物时查阅。
 
 ## 1. Lockfile 同步（修改 `Cargo.toml` 后）
 
@@ -16,9 +16,9 @@ gh workflow run update-lockfile.yml --ref <branch>
 gh workflow run ci.yml --ref <branch>
 ```
 
-## 2. 性能与内存预算基准
+## 2. 性能与内存基准
 
-预算基准（1000 文件无变更 Reconcile < 50 ms、查询 RSS < 200 MB）位于 `core/foldclip-core/tests/benchmarks.rs`，随 GitHub Actions `rust-test` job 运行并以 `--nocapture` 打印实测数据。
+性能基准（无变更 Reconcile 耗时与查询 RSS 护栏）位于 `core/foldclip-core/tests/benchmarks.rs`，随 GitHub Actions `rust-test` job 运行并以 `--nocapture` 打印实测数据。
 
 ## 3. macOS FFI 产物、SwiftPM 构建与 `.app` 打包
 
@@ -36,11 +36,7 @@ gh workflow run ci.yml --ref <branch>
 - `apps/macos/` 测试统一使用 Swift `Testing`（`import Testing`），不使用 `XCTest`，确保仅安装 Command Line Tools（无完整 Xcode）的本机可直接运行 `swift test`。
 - `apps/macos/Package.swift` 保持 `// swift-tools-version: 5.10`（勿升至 `6.0`，否则本机 Swift 6.4 CLT 无法加载 `TestingMacros` 插件，且 UniFFI 生成代码需在 Swift 5 语言模式下编译）。
 
-## 4. Android 云端构建与真机测试
-
-完整的 Android 构建（`cargo-ndk` 编译 `arm64-v8a` `.so` + `uniffi-bindgen` + `./gradlew assembleDebug`）在 GitHub Actions 上运行并上传 APK 产物。不要在本地安装 Android Studio、NDK、Gradle 或模拟器；通过 `gh run download` 下载产物并配合 `adb install -r` 在真机上测试。
-
-## 5. Homebrew 发布与安装（Tap 仓库）
+## 4. Homebrew 发布与安装（Tap 仓库）
 
 Foldclip 通过个人 Tap 仓库 [`cuminlo/homebrew-tap`](https://github.com/cuminlo/homebrew-tap) 分发 Apple Silicon（`arm64`）版 `Foldclip.app`（Homebrew Cask）。
 

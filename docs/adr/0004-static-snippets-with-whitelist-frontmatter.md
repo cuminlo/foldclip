@@ -1,5 +1,7 @@
 # 纯静态片段与白名单 Frontmatter 解析
 
+Status: Accepted
+
 **Snippet** 正文坚持 100% 纯静态原样粘贴，不解析任何动态占位符（如 `{{date}}`）；当且仅当文件首行与闭合行均为 `---` 且中间 YAML Mapping 的全部顶层键均属于 Foldclip 白名单（`title`、`order`、`enabled`、`foldclip`）时，才剥离元数据头，否则整篇文件作为粘贴正文。
 
 ## Considered Options

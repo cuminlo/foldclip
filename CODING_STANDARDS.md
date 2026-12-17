@@ -14,7 +14,7 @@ Foldclip 的审查期标准。工具链（`cargo fmt`、`cargo clippy -- -D warn
 
 ## 需人工判断的标准
 
-### 内存与流式 I/O（< 200 MB 预算）
+### 内存与流式 I/O
 
 - **大载荷必须流式处理**：哈希校验、去重扫描与 **Reconcile**（对账）读取必须通过固定大小缓冲区流式读取文件（`File::open` + 分块读取），不得用 `fs::read` 将整个 Clip 文件载入内存。
 - **批量变更必须流式处理**：不得在开启 SQLite 事务前把无限量文件载荷缓冲进 `Vec`；同步 **Reconcile** 在事务内逐条解析并持久化以保持 O(1) 个载荷峰值，后台分阶段 **Reconcile** 在锁外读取解析时必须按条数与有界字节上限（`RECONCILE_BATCH_MAX_INDEXED_BYTES`）分批并在入批前校验上限，使单批内存受严格常数约束。
@@ -41,7 +41,7 @@ Foldclip 的审查期标准。工具链（`cargo fmt`、`cargo clippy -- -D warn
 ### 领域一致性
 
 - **统一语言**：在符号、错误消息与文档中使用 [`GLOSSARY.md`](GLOSSARY.md) 定义的精确术语（`Sync Folder`、`Clip`、`History Clip`、`Pinned Clip`、`Sidecar`、`Local Cache`、`Reconcile`、`Snippet`、`Snippet Group`）。即使磁盘协议文件名使用其他措辞（如 `_folder.toml`），Rust 公共类型、错误变体与错误消息仍必须使用 `SnippetGroup`，不得使用被禁止的术语 `Folder`。
-- **领域逻辑仅限核心**：存储协议解析、去重与搜索逻辑必须留在 `foldclip-core` 内，原生客户端（`apps/macos/`、`apps/android/`）只负责展示。
+- **领域逻辑仅限核心**：存储协议解析、去重与搜索逻辑必须留在 `foldclip-core` 内，原生客户端（`apps/macos/`；规划中的 `apps/android/`）只负责展示。
 
 ### 模块规模与测试分层
 

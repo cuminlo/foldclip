@@ -1,5 +1,9 @@
 # Android 侧载优先分发与混合剪贴板采集
 
+Status: Accepted
+
+> **实现状态**：Android 客户端目前处于规划中，尚未实现；本 ADR 记录后续 Android 客户端的设计决策。
+
 Android 端优先通过 GitHub Releases APK 与 F-Droid 分发，申请 `MANAGE_EXTERNAL_STORAGE` 权限让 Rust 核心直接以原生 POSIX 路径读写并监听 **Sync Folder**；剪贴板采集采用“前台自动捕获 + 快捷磁贴 + 系统分享 + 可选悬浮窗 + 可选 Shizuku 后台监听”的混合方案。
 
 ## Considered Options

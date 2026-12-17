@@ -2155,8 +2155,8 @@ struct PreferencesViewModelTests {
         #expect(store.lastMemoryTrimDate != nil)
     }
 
-    @Test("Streaming multi-format Maccy import stays well below the 200 MB memory budget")
-    func streamingExternalImportStaysWithinMemoryBudget() async throws {
+    @Test("Streaming multi-format Maccy import stays within the memory guard")
+    func streamingExternalImportStaysWithinMemoryGuard() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }

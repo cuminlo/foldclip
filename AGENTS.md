@@ -2,11 +2,11 @@
 
 ## 项目概览
 
-Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** + **Android**），围绕**文件夹即数据库**（Folder-as-Database）模型构建。
+Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** 已实现，**Android** 规划中），围绕**文件夹即数据库**（Folder-as-Database）模型构建。
 
 - **共享核心**：Rust（`core/`：`foldclip-core`、`foldclip-ffi`、`foldclip-cli`），使用 Mozilla UniFFI 绑定
 - **macOS 客户端**：原生 Swift / SwiftUI / AppKit（`apps/macos/`）
-- **Android 客户端**：原生 Kotlin / Jetpack Compose（`apps/android/`）
+- **Android 客户端（规划中）**：原生 Kotlin / Jetpack Compose（`apps/android/`，尚未实现）
 
 ## 架构不变量
 
@@ -14,9 +14,9 @@ Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** + **
 2. **同步文件夹必须纯净**：**本机缓存**（Local Cache，包括 `index.db`、WAL/SHM 文件、缓存缩略图）与设备本地偏好（快捷键、应用黑名单、窗口位置）绝不能写入**同步文件夹**。
 3. **单向事件流**：所有变更（本地剪贴板捕获、UI 编辑或外部文件变更）都经过 `foldclip-core` 流转，由它更新磁盘与**本机缓存**，并通过 `CoreEventListener` 通知 UI。
 
-## 性能与内存预算（< 200 MB）
+## 性能与内存预算
 
-- **目标占用**：空闲 40–80 MB，峰值 ≤ 150 MB（硬上限：200 MB）。
+- **定性目标**：保持常驻轻量与受控的内存峰值，不设写死的数值承诺；通过下文的惰性加载、索引截断、缩略图与内存回收约束控制占用。
 - **强制约束**：
   1. 列表查询只返回轻量摘要（`preview_text`）；完整文本载荷与原始图片按需惰性加载。
   2. 超过 2 MB 的文本**剪贴条目**（Clip）会完整保存到磁盘，但 FTS5 只索引前 64 KB。
@@ -28,7 +28,7 @@ Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** + **
 
 1. **CI 优先与本地轻量检查**：所有完整编译、测试、`clippy` 与基准测试都在 GitHub Actions 上运行（`.github/workflows/ci.yml`）。**不要**在本地运行 `cargo build`、`cargo test` 或 `cargo clippy`，也**不要**在本地保留 `core/target/`。提交前在本地运行 `rustfmt --edition 2021 <files>` 格式化，推送前运行 `scripts/check-rust.sh` 在临时目录做一次类型检查。
 2. **Git 分支与 CI 检查**：功能分支可以直接推送（`git push`）以触发 CI，并通过 `scripts/ci-failure.sh [run-id]` 等待当前 `HEAD` 结果与各 Job 摘要（不要手写 `gh run list --limit 1` 或 `gh run watch`，以免拿到上一次运行）。合并到 `main` 以及关闭 GitHub Issues 需用户明确确认。
-3. **按需查阅构建细节**：改动 `Cargo.toml` 依赖锁、生成 Swift / Kotlin FFI 绑定、查看预算基准位置，或获取/验证 Android / macOS 产物时，见 [`docs/dev-workflow.md`](docs/dev-workflow.md)。
+3. **按需查阅构建细节**：改动 `Cargo.toml` 依赖锁、生成 Swift / Kotlin FFI 绑定、查看预算基准位置，或获取/验证 macOS 产物时，见 [`docs/dev-workflow.md`](docs/dev-workflow.md)。
 
 ## 关键文档
 

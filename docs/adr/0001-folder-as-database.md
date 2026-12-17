@@ -1,5 +1,7 @@
 # 文件夹即数据库（Folder-as-Database）
 
+Status: Accepted
+
 Foldclip 将用户指定的 **Sync Folder** 作为唯一的持久数据源，**Clip**、**Snippet** 与跨端配置均以可读的纯文件落盘；**Local Cache**（SQLite FTS5 搜索索引与缩略图）和本机偏好设置则严格隔离在本机应用目录中，绝不写入 **Sync Folder**。
 
 ## Considered Options
