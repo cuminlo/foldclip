@@ -7,7 +7,7 @@ import FoldclipCoreBridge
 struct AppMainMenuTests {
     @Test("The Edit menu supplies the standard text key equivalents through the responder chain")
     func editMenuKeyEquivalents() throws {
-        let menu = AppMainMenu.make(appName: "Foldclip")
+        let menu = AppMainMenu.make(appName: "Foldclip", about: {})
 
         let appMenu = try #require(menu.items.first { $0.title == "Foldclip" }?.submenu)
         let quit = try #require(appMenu.items.first { $0.title == "退出 Foldclip" })
@@ -30,5 +30,20 @@ struct AppMainMenuTests {
         ])
         // No target: each action travels down the responder chain of the key window.
         #expect(items.allSatisfy { $0.target == nil })
+    }
+
+    @Test("The app menu's About item runs the injected action instead of the standard About panel")
+    func aboutMenuItem() throws {
+        var opened = 0
+        let menu = AppMainMenu.make(appName: "Foldclip", about: { opened += 1 })
+
+        let appMenu = try #require(menu.items.first { $0.title == "Foldclip" }?.submenu)
+        let about = try #require(appMenu.items.first { $0.title == "关于 Foldclip" })
+        #expect(about.keyEquivalent.isEmpty)
+        #expect(about.action != #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+
+        let action = try #require(about.action)
+        _ = about.target?.perform(action, with: about)
+        #expect(opened == 1)
     }
 }

@@ -12,6 +12,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         public var clearHistory: () -> Void
         public var openSnippetManager: () -> Void
         public var openPreferences: () -> Void
+        public var openAbout: () -> Void
         public var dismissConflicts: () -> Void
         public var quit: () -> Void
 
@@ -21,6 +22,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             clearHistory: @escaping () -> Void = {},
             openSnippetManager: @escaping () -> Void = {},
             openPreferences: @escaping () -> Void = {},
+            openAbout: @escaping () -> Void = {},
             dismissConflicts: @escaping () -> Void = {},
             quit: @escaping () -> Void = {}
         ) {
@@ -29,6 +31,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             self.clearHistory = clearHistory
             self.openSnippetManager = openSnippetManager
             self.openPreferences = openPreferences
+            self.openAbout = openAbout
             self.dismissConflicts = dismissConflicts
             self.quit = quit
         }
@@ -50,8 +53,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     private var actions: Actions
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
-    /// Closure per menu item, indexed by `NSMenuItem.tag`.
-    private var handlers: [() -> Void] = []
     private var renderedState: IconState?
 
     public private(set) var isInstalled = false
@@ -128,7 +129,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
         menu.items.forEach { menu.removeItem($0) }
-        handlers = []
         let hotkeys = preferences?.preferences.hotkeys
         let conflicts = store?.snippetConflicts ?? []
 
@@ -157,6 +157,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             modifierMask: .command,
             systemImage: "gearshape"
         ))
+        menu.addItem(item(actions.openAbout, "关于 Foldclip", nil, systemImage: "info.circle"))
         menu.addItem(.separator())
         menu.addItem(item(actions.quit, "退出 Foldclip", nil, keyEquivalent: "q", modifierMask: .command))
     }
@@ -169,25 +170,14 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         modifierMask: NSEvent.ModifierFlags = [],
         systemImage: String? = nil
     ) -> NSMenuItem {
-        let menuItem = NSMenuItem(
-            title: title,
-            action: #selector(runAction(_:)),
-            keyEquivalent: shortcut?.keyEquivalent ?? keyEquivalent
-        )
+        let menuItem = ActionMenuItem(title, handler: action)
+        menuItem.keyEquivalent = shortcut?.keyEquivalent ?? keyEquivalent
         menuItem.keyEquivalentModifierMask = shortcut.map { $0.keyEquivalentModifierMask } ?? modifierMask
         if let systemImage, let symbol = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
             symbol.isTemplate = true
             menuItem.image = symbol
         }
-        menuItem.target = self
-        menuItem.tag = handlers.count
-        handlers.append(action)
         return menuItem
-    }
-
-    @objc private func runAction(_ sender: NSMenuItem) {
-        guard handlers.indices.contains(sender.tag) else { return }
-        handlers[sender.tag]()
     }
 
     // MARK: - Icon drawing
