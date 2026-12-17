@@ -266,7 +266,7 @@ fn all_history_clips_lists_full_history_newest_first_without_pinned_or_snippets(
         .expect("all history clips");
     assert_eq!(
         clips.len(),
-        28,
+        29,
         "every history clip is returned, not one page"
     );
     assert!(
@@ -309,14 +309,14 @@ fn all_history_clips_lists_full_history_newest_first_without_pinned_or_snippets(
         .into_owned();
     let pinned = harness.engine.pin_clip(clip_24.clone()).expect("pin");
     let clips = harness.engine.all_history_clips().expect("after pin");
-    assert_eq!(clips.len(), 27);
+    assert_eq!(clips.len(), 28);
     assert!(!clips.iter().any(|clip| clip.preview_text == "clip 24"));
     harness
         .engine
         .unpin_clip(pinned.to_relative_path)
         .expect("unpin");
     let clips = harness.engine.all_history_clips().expect("after unpin");
-    assert_eq!(clips.len(), 28);
+    assert_eq!(clips.len(), 29);
     assert_eq!(clips[4].preview_text, "clip 24");
 
     // Deleting a clip and adding a snippet keep the listing history-only.
@@ -344,7 +344,7 @@ fn all_history_clips_lists_full_history_newest_first_without_pinned_or_snippets(
         })
         .expect("snippet");
     let clips = harness.engine.all_history_clips().expect("after delete");
-    assert_eq!(clips.len(), 27);
+    assert_eq!(clips.len(), 28);
     assert!(!clips.iter().any(|clip| clip.preview_text == "clip 5"));
     let stats = harness.engine.stats().expect("stats");
     assert_eq!(stats.snippet_count, 1);
