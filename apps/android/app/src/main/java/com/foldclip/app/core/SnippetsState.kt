@@ -1,26 +1,37 @@
 package com.foldclip.app.core
 
-import uniffi.foldclip_ffi.Snippet
 import uniffi.foldclip_ffi.SnippetGroup
+import uniffi.foldclip_ffi.SnippetSummary
+
+/** Virtual group id owned by the core for snippets stored directly under `snippets/`. */
+const val UNCATEGORIZED_GROUP_ID: String = "__uncategorized__"
 
 sealed interface SnippetRow {
     data class Group(val group: SnippetGroup, val collapsed: Boolean, val count: Int) : SnippetRow
+
     /** [position] is -1 while a search filter is active, which disables the move actions. */
     data class Item(
-        val snippet: Snippet,
+        val snippet: SnippetSummary,
         val hasConflict: Boolean,
         val groupId: String = "",
         val position: Int = -1,
         val groupSize: Int = 0,
     ) : SnippetRow
+
     data class Message(val text: String) : SnippetRow
 }
 
-/** Snippets tab state over the full group catalog plus every snippet (enabled or not). */
+/**
+ * Snippets tab state over lightweight summaries plus the full group catalog.
+ *
+ * Search filtering is owned by the core (`search` with `SearchScope.SnippetsOnly`); the view
+ * model stores the returned summaries in [searchResults] and the UI only groups them for display.
+ */
 data class SnippetsUiState(
     val query: String = "",
     val groups: List<SnippetGroup> = emptyList(),
-    val snippets: List<Snippet> = emptyList(),
+    val snippets: List<SnippetSummary> = emptyList(),
+    val searchResults: List<SnippetSummary>? = null,
     val collapsedGroups: Set<String> = emptySet(),
     val loading: Boolean = false,
     val error: String? = null,
@@ -32,7 +43,7 @@ data class SnippetsUiState(
     fun toggleGroup(groupId: String): SnippetsUiState =
         copy(collapsedGroups = if (groupId in collapsedGroups) collapsedGroups - groupId else collapsedGroups + groupId)
 
-    fun withCatalog(groups: List<SnippetGroup>, snippets: List<Snippet>): SnippetsUiState = copy(
+    fun withCatalog(groups: List<SnippetGroup>, snippets: List<SnippetSummary>): SnippetsUiState = copy(
         groups = groups,
         snippets = snippets,
         loading = false,
@@ -40,39 +51,61 @@ data class SnippetsUiState(
         collapsedGroups = collapsedGroups.intersect(groups.map { it.id }.toSet()),
     )
 
-    fun snippetsIn(groupId: String): List<Snippet> = snippets.filter { it.summary.groupId == groupId }
+    fun withSearchResults(query: String, results: List<SnippetSummary>): SnippetsUiState =
+        if (this.query == query) copy(searchResults = results) else this
 
-    private fun matches(snippet: Snippet, needle: String): Boolean =
-        snippet.summary.title.contains(needle, ignoreCase = true) || snippet.body.contains(needle, ignoreCase = true)
+    fun snippetsIn(groupId: String): List<SnippetSummary> = snippets.filter { it.groupId == groupId }
 
     val conflictCount: Int
-        get() = (snippets.filter { it.summary.hasConflict }.map { it.summary.relativePath } + conflictPaths).toSet().size
+        get() = (snippets.filter { it.hasConflict }.map { it.relativePath } + conflictPaths).toSet().size
 
     fun rows(): List<SnippetRow> {
         if (groups.isEmpty()) return listOf(SnippetRow.Message(if (loading) "正在加载…" else "尚未创建 Snippet Group"))
         val needle = query.trim()
         return buildList<SnippetRow> {
-            for (group in groups) {
-                val items = snippetsIn(group.id)
-                val shown = if (needle.isEmpty()) items else items.filter { matches(it, needle) }
-                if (needle.isNotEmpty() && shown.isEmpty()) continue
-                val collapsed = group.id in collapsedGroups && needle.isEmpty()
-                add(SnippetRow.Group(group, collapsed, shown.size))
-                if (!collapsed) {
-                    shown.forEachIndexed { index, item ->
+            if (needle.isNotEmpty()) {
+                val results = searchResults
+                if (results == null) {
+                    add(SnippetRow.Message("正在搜索…"))
+                    return@buildList
+                }
+                val byGroup = results.groupBy { it.groupId }
+                for (group in groups) {
+                    val shown = byGroup[group.id] ?: continue
+                    add(SnippetRow.Group(group, collapsed = false, count = shown.size))
+                    shown.forEach { item ->
                         add(
                             SnippetRow.Item(
                                 snippet = item,
-                                hasConflict = item.summary.hasConflict || item.summary.relativePath in conflictPaths,
+                                hasConflict = item.hasConflict || item.relativePath in conflictPaths,
                                 groupId = group.id,
-                                position = if (needle.isEmpty()) index else -1,
+                                position = -1,
                                 groupSize = shown.size,
                             ),
                         )
                     }
                 }
+                if (isEmpty()) add(SnippetRow.Message("没有匹配的片段"))
+                return@buildList
             }
-            if (isEmpty()) add(SnippetRow.Message("没有匹配的片段"))
+            for (group in groups) {
+                val items = snippetsIn(group.id)
+                val collapsed = group.id in collapsedGroups
+                add(SnippetRow.Group(group, collapsed, items.size))
+                if (!collapsed) {
+                    items.forEachIndexed { index, item ->
+                        add(
+                            SnippetRow.Item(
+                                snippet = item,
+                                hasConflict = item.hasConflict || item.relativePath in conflictPaths,
+                                groupId = group.id,
+                                position = index,
+                                groupSize = items.size,
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 }

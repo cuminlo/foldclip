@@ -57,12 +57,13 @@ pub use self_write_guard::{SelfWriteGuard, SELF_WRITE_TTL};
 pub use sidecar::{is_sidecar_path, read_sidecar, sidecar_path_for, write_sidecar, SIDECAR_SUFFIX};
 pub use snippet::{
     create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
-    is_supported_snippet_extension, list_snippet_groups, list_snippets, parse_order_prefix,
-    parse_snippet_content, read_folder_metadata, read_snippet, render_snippet_content,
-    scan_snippets, update_snippet, update_snippet_group, write_folder_metadata,
-    CreateSnippetGroupRequest, CreateSnippetRequest, OrderUpdate, ParsedSnippetContent,
-    SnippetCatalog, SnippetFrontmatter, SnippetGroupMetadata, SnippetRenderInput,
-    SnippetScanWarning, SnippetWarningKind, UpdateSnippetGroupRequest, UpdateSnippetRequest,
+    is_supported_snippet_extension, list_snippet_groups, list_snippets, move_snippet,
+    move_snippet_group, parse_order_prefix, parse_snippet_content, read_folder_metadata,
+    read_snippet, render_snippet_content, scan_snippets, update_snippet, update_snippet_group,
+    write_folder_metadata, CreateSnippetGroupRequest, CreateSnippetRequest, OrderUpdate,
+    ParsedSnippetContent, SnippetCatalog, SnippetFrontmatter, SnippetGroupMetadata,
+    SnippetGroupMove, SnippetMove, SnippetMoveOutcome, SnippetRenderInput, SnippetScanWarning,
+    SnippetWarningKind, UpdateSnippetGroupRequest, UpdateSnippetRequest,
     CURRENT_FOLDER_META_SCHEMA, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME,
     PLACEHOLDER_SNIPPET_TITLE, UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
 };

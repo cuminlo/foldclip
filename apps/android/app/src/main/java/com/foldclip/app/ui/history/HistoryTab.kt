@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.foldclip.app.R
 import com.foldclip.app.core.ClipFormatting
+import com.foldclip.app.core.Formats
 import com.foldclip.app.core.HistoryRow
 import com.foldclip.app.core.HistoryUiState
 import com.foldclip.app.platform.ThumbnailCache
@@ -291,8 +292,8 @@ private fun SnippetResultRow(snippet: SnippetSummary, onClick: () -> Unit) {
 }
 
 private fun clipMetadata(clip: ClipSummary): List<String> = buildList {
-    add(ClipFormatting.timeLabel(clip.createdAtMs))
-    add(ClipFormatting.byteLabel(clip.byteSize))
+    add(Formats.timestamp(clip.createdAtMs))
+    add(Formats.fileSize(clip.byteSize))
     if (clip.imageWidth != null && clip.imageHeight != null) add("${clip.imageWidth}×${clip.imageHeight}")
     clip.sourceAppName?.takeIf { it.isNotBlank() }?.let { add(it) }
 }

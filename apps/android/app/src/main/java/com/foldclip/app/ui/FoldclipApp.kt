@@ -159,7 +159,7 @@ private fun MainScaffold(
         onDelete = viewModel::requestDeleteClip,
     )
     val snippetActions = SnippetActions(
-        onCopy = { viewModel.copySnippetText(it.summary) },
+        onCopy = viewModel::copySnippetText,
         onEdit = viewModel::openSnippetEditorBySummary,
         onToggleEnabled = { summary, enabled -> viewModel.setSnippetEnabled(summary.relativePath, enabled) },
         onMove = { summary, up -> viewModel.moveSnippet(summary.relativePath, up) },
@@ -208,7 +208,7 @@ private fun MainScaffold(
                     thumbnails = viewModel.thumbnails,
                     onQueryChange = viewModel::onHistoryQueryChanged,
                     onToggleGroup = viewModel::toggleFoldGroup,
-                    onCopySnippet = viewModel::copySnippetText,
+                    onCopySnippet = { summary -> viewModel.copySnippetText(summary) },
                     actions = clipActions,
                 )
 

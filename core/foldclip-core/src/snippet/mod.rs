@@ -3,6 +3,7 @@
 mod crud;
 mod format;
 mod path;
+mod reorder;
 mod scan;
 
 pub(crate) use crud::create_unique_snippet_group;
@@ -13,6 +14,9 @@ pub use crud::{
 pub use format::{
     is_supported_snippet_extension, parse_order_prefix, parse_snippet_content,
     read_folder_metadata, render_snippet_content, write_folder_metadata,
+};
+pub use reorder::{
+    move_snippet, move_snippet_group, SnippetGroupMove, SnippetMove, SnippetMoveOutcome,
 };
 pub(crate) use scan::is_folder_meta_conflict;
 pub use scan::{list_snippet_groups, list_snippets, read_snippet, scan_snippets};

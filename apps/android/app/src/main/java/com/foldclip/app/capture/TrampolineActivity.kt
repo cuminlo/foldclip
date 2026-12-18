@@ -11,8 +11,6 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import com.foldclip.app.R
 import com.foldclip.app.platform.AndroidClipboardReader
-import com.foldclip.app.platform.CaptureSessionResult
-import com.foldclip.app.platform.ClipboardCaptureOutcome
 import com.foldclip.app.platform.ClipboardCapturePipeline
 import com.foldclip.app.platform.ClipboardContent
 import com.foldclip.app.platform.withCaptureSession
@@ -63,14 +61,7 @@ class TrampolineActivity : ComponentActivity() {
         val appContext = applicationContext
         val content = AndroidClipboardReader.read(appContext)
         if (content !is ClipboardContent.Text && content !is ClipboardContent.Image) {
-            val message = when (content) {
-                ClipboardContent.Empty -> R.string.capture_empty
-                ClipboardContent.Sensitive -> R.string.capture_sensitive_ignored
-                ClipboardContent.Unsupported -> R.string.capture_unsupported
-                is ClipboardContent.Failed -> R.string.capture_read_failed
-                else -> null
-            }
-            if (message != null) Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+            showCaptureContentNotice(appContext, content)
             finish()
             return
         }
@@ -83,33 +74,10 @@ class TrampolineActivity : ComponentActivity() {
 
     private suspend fun handleCaptured(context: Context, content: ClipboardContent) {
         try {
-            when (val session = withCaptureSession(context) { repository ->
+            val result = withCaptureSession(context) { repository ->
                 ClipboardCapturePipeline.captureClipboardContent(context, content, repository)
-            }) {
-                is CaptureSessionResult.Completed -> Toast.makeText(
-                    context,
-                    captureOutcomeMessage(context, session.value),
-                    Toast.LENGTH_SHORT,
-                ).show()
-
-                CaptureSessionResult.PermissionMissing -> Toast.makeText(
-                    context,
-                    R.string.capture_permission_missing,
-                    Toast.LENGTH_SHORT,
-                ).show()
-
-                CaptureSessionResult.NotInitialized -> Toast.makeText(
-                    context,
-                    R.string.capture_not_initialized,
-                    Toast.LENGTH_SHORT,
-                ).show()
-
-                is CaptureSessionResult.EngineFailed -> Toast.makeText(
-                    context,
-                    context.getString(R.string.capture_engine_failed, session.message),
-                    Toast.LENGTH_SHORT,
-                ).show()
             }
+            showCaptureResultNotice(context, result)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -125,28 +93,6 @@ class TrampolineActivity : ComponentActivity() {
     private companion object {
         const val FINISH_DEADLINE_MS = 150L
     }
-}
-
-internal fun captureOutcomeMessage(context: Context, outcome: ClipboardCaptureOutcome): String = when (outcome) {
-    ClipboardCaptureOutcome.Empty -> context.getString(R.string.capture_empty)
-    ClipboardCaptureOutcome.Sensitive -> context.getString(R.string.capture_sensitive_ignored)
-    ClipboardCaptureOutcome.SelfWrite -> context.getString(R.string.capture_self_write)
-    ClipboardCaptureOutcome.Duplicate -> context.getString(R.string.capture_duplicate)
-    ClipboardCaptureOutcome.UnsupportedContent -> context.getString(R.string.capture_unsupported)
-    is ClipboardCaptureOutcome.Written -> context.getString(
-        if (outcome.image) R.string.capture_saved_image else R.string.capture_saved_text,
-    )
-
-    is ClipboardCaptureOutcome.SkippedPinned -> context.getString(R.string.capture_skipped_pinned)
-    is ClipboardCaptureOutcome.TooLarge -> {
-        val limitMb = outcome.maxBytes / (1024L * 1024L)
-        context.getString(
-            if (outcome.image) R.string.capture_image_too_large else R.string.capture_text_too_large,
-            limitMb,
-        )
-    }
-
-    is ClipboardCaptureOutcome.Failed -> context.getString(R.string.capture_failed, outcome.message)
 }
 
 /** Redirects to the trampoline; kept here so the tile service has no activity-lifecycle code. */

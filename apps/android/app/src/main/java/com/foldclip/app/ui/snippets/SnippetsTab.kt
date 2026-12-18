@@ -49,17 +49,15 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.foldclip.app.R
-import com.foldclip.app.core.ClipFormatting
-import com.foldclip.app.core.Reordering
 import com.foldclip.app.core.SnippetRow
 import com.foldclip.app.core.SnippetsUiState
-import uniffi.foldclip_ffi.Snippet
+import com.foldclip.app.core.UNCATEGORIZED_GROUP_ID
 import uniffi.foldclip_ffi.SnippetGroup
 import uniffi.foldclip_ffi.SnippetSummary
 
 /** Everything the Snippets tab can trigger. */
 class SnippetActions(
-    val onCopy: (Snippet) -> Unit,
+    val onCopy: (SnippetSummary) -> Unit,
     val onEdit: (SnippetSummary) -> Unit,
     val onToggleEnabled: (SnippetSummary, Boolean) -> Unit,
     val onMove: (SnippetSummary, up: Boolean) -> Unit,
@@ -165,7 +163,7 @@ private fun MessageRow(text: String) {
 @Composable
 private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: SnippetActions) {
     val group = row.group
-    val uncategorized = group.id == Reordering.UNCATEGORIZED_GROUP_ID
+    val uncategorized = group.id == UNCATEGORIZED_GROUP_ID
     var menuExpanded by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier
@@ -243,13 +241,12 @@ private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: Sn
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SnippetItemRow(row: SnippetRow.Item, actions: SnippetActions, modifier: Modifier = Modifier) {
-    val snippet = row.snippet
-    val summary = snippet.summary
+    val summary = row.snippet
     var menuExpanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         ListItem(
             modifier = Modifier.combinedClickable(
-                onClick = { actions.onCopy(snippet) },
+                onClick = { actions.onCopy(summary) },
                 onLongClick = { menuExpanded = true },
                 onLongClickLabel = stringResource(R.string.history_more_actions),
             ),
@@ -263,8 +260,8 @@ private fun SnippetItemRow(row: SnippetRow.Item, actions: SnippetActions, modifi
             },
             supportingContent = {
                 Text(
-                    text = ClipFormatting.firstLine(snippet.body, 140).ifEmpty { stringResource(R.string.snippets_empty_body) },
-                    maxLines = 2,
+                    text = summary.relativePath,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             },

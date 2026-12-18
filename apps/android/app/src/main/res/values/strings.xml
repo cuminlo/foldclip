@@ -25,7 +25,6 @@
     <string name="tile_label">存入历史</string>
     <string name="capture_focus_unavailable">无法读取剪贴板：未获得窗口焦点</string>
     <string name="capture_empty">剪贴板没有可保存的内容</string>
-    <string name="capture_sensitive_ignored">已忽略敏感剪贴板内容</string>
     <string name="capture_unsupported">剪贴板内容暂不支持</string>
     <string name="capture_read_failed">读取剪贴板失败</string>
     <string name="capture_permission_missing">需要授予所有文件访问权限后才能保存到 Sync Folder</string>

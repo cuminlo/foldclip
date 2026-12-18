@@ -192,7 +192,7 @@ fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
 1. **写入 → File Watcher 防回环**：核心引擎维护近期自写路径缓存 `SelfWriteGuard`（相对路径 → BLAKE3 哈希 + 时间戳，TTL 3 秒）。完成原子写入并更新 **Local Cache** 后登记该记录；Watcher 收到 `FSEvents` / `inotify` 事件时，若路径与当前文件内容哈希命中缓存，直接跳过。
 2. **主动粘贴 → 系统剪贴板监听器防回环**：
    - **macOS**：写回系统剪贴板时附加自定义类型标记 `org.foldclip.internal` 并记录最新的 `NSPasteboard.changeCount`，轮询器命中该标记或 `changeCount` 时直接忽略。
-   - **Android**：记录内部写回的内容/图片指纹（BLAKE3 内容哈希）+ 3 秒抑制窗口，遇到同指纹回声直接跳过。
+   - **Android**：记录内部写回的内容/图片指纹（SHA-256 内容哈希，带 `text:` / `image:` / `uri:` 类型前缀）+ 3 秒抑制窗口（`SelfWriteFingerprintWindow.DEFAULT_TTL_MS = 3000`），遇到同指纹回声直接跳过。
 
 ### 6.3 去重与自动清理（GC）
 

@@ -17,14 +17,13 @@ import com.foldclip.app.core.HistoryUiState
 import com.foldclip.app.core.LocalCache
 import com.foldclip.app.core.LocalPaths
 import com.foldclip.app.core.MemoryTrimmer
-import com.foldclip.app.core.OrderChange
-import com.foldclip.app.core.Reordering
 import com.foldclip.app.core.ShizukuClipboardBlacklist
 import com.foldclip.app.core.ShizukuClipboardEvent
 import com.foldclip.app.core.ShizukuClipboardFilter
 import com.foldclip.app.core.ShizukuFilterDecision
 import com.foldclip.app.core.ShizukuRuntimeState
 import com.foldclip.app.core.SnippetsUiState
+import com.foldclip.app.core.UNCATEGORIZED_GROUP_ID
 import com.foldclip.app.data.FoldclipPreferences
 import com.foldclip.app.overlay.OverlayBubbleService
 import com.foldclip.app.overlay.OverlayBubbleState
@@ -62,7 +61,7 @@ import uniffi.foldclip_ffi.ClipSummary
 import uniffi.foldclip_ffi.ClipZone
 import uniffi.foldclip_ffi.ConfigSnapshot
 import uniffi.foldclip_ffi.CoreEvent
-import uniffi.foldclip_ffi.Snippet
+import uniffi.foldclip_ffi.SearchScope
 import uniffi.foldclip_ffi.SnippetGroup
 import uniffi.foldclip_ffi.SnippetSummary
 import uniffi.foldclip_ffi.SyncFolderStats
@@ -192,6 +191,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     val effects: SharedFlow<UiEffect> = _effects.asSharedFlow()
 
     private var searchJob: Job? = null
+    private var snippetSearchJob: Job? = null
     private var reconcileJob: Job? = null
     private var captureJob: Job? = null
     private var overlayEnablePending = false
@@ -625,13 +625,15 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun refreshSnippets() {
         val groups = repository.listSnippetGroups()
-        val snippets = repository.listSnippets()
+        val snippets = repository.listSnippetSummaries()
         if (groups is CoreResult.Ok && snippets is CoreResult.Ok) {
             _uiState.update { it.copy(snippets = it.snippets.withCatalog(groups.value, snippets.value)) }
         } else {
             val failure = groups as? CoreResult.Failed ?: snippets as? CoreResult.Failed
             _uiState.update { it.copy(snippets = it.snippets.copy(loading = false, error = failure?.message)) }
         }
+        val query = _uiState.value.snippets.query
+        if (query.isNotBlank()) runSnippetSearch(query)
     }
 
     private suspend fun refreshSettings() {
@@ -987,7 +989,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveAsSnippet(clip: ClipSummary) {
-        val firstGroup = _uiState.value.snippets.groups.firstOrNull { it.id != Reordering.UNCATEGORIZED_GROUP_ID }
+        val firstGroup = _uiState.value.snippets.groups.firstOrNull { it.id != UNCATEGORIZED_GROUP_ID }
             ?: _uiState.value.snippets.groups.firstOrNull()
         if (firstGroup == null) {
             showNotice("请先在「片段」页创建一个 Snippet Group")
@@ -1024,7 +1026,26 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     // ---- Snippets ------------------------------------------------------------------------------
 
     fun onSnippetQueryChanged(query: String) {
-        _uiState.update { it.copy(snippets = it.snippets.copy(query = query)) }
+        snippetSearchJob?.cancel()
+        _uiState.update {
+            it.copy(snippets = it.snippets.copy(query = query, searchResults = null))
+        }
+        if (query.isBlank()) return
+        snippetSearchJob = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            runSnippetSearch(query)
+        }
+    }
+
+    private suspend fun runSnippetSearch(query: String) {
+        if (query.isBlank()) return
+        when (val result = repository.search(query, SearchScope.SNIPPETS_ONLY, SNIPPET_SEARCH_LIMIT)) {
+            is CoreResult.Ok -> _uiState.update { it.copy(snippets = it.snippets.withSearchResults(query, result.value.snippets)) }
+            is CoreResult.Failed -> _uiState.update {
+                it.copy(snippets = it.snippets.withSearchResults(query, emptyList()).copy(error = result.message))
+            }
+            CoreResult.Unavailable -> Unit
+        }
     }
 
     fun toggleSnippetGroupCollapsed(groupId: String) {
@@ -1039,13 +1060,13 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
 
     fun moveSnippet(path: String, up: Boolean) {
         val snippets = _uiState.value.snippets
-        val snippet = snippets.snippets.firstOrNull { it.summary.relativePath == path } ?: return
-        val items = snippets.snippetsIn(snippet.summary.groupId).map { it.summary }.sortedWith(Reordering.snippetDisplayOrder)
+        val snippet = snippets.snippets.firstOrNull { it.relativePath == path } ?: return
+        val items = snippets.snippetsIn(snippet.groupId)
         val from = items.indexOfFirst { it.relativePath == path }
         val to = if (up) from - 1 else from + 1
         if (from < 0 || to !in items.indices) return
         viewModelScope.launch {
-            reportMutation(repository.applySnippetOrders(Reordering.snippets(items, from, to)), null)
+            reportMutation(repository.moveSnippet(snippet.groupId, path, from.toUInt(), to.toUInt()), null)
         }
     }
 
@@ -1053,23 +1074,27 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(snippetEditor = SnippetEditorState(groupId = groupId)) }
     }
 
-    fun openSnippetEditor(snippet: Snippet) {
-        _uiState.update {
-            it.copy(
-                snippetEditor = SnippetEditorState(
-                    groupId = snippet.summary.groupId,
-                    title = snippet.summary.title,
-                    body = snippet.body,
-                    enabled = snippet.summary.enabled,
-                    relativePath = snippet.summary.relativePath,
-                ),
-            )
-        }
-    }
-
     fun openSnippetEditorBySummary(summary: SnippetSummary) {
-        val snippet = _uiState.value.snippets.snippets.firstOrNull { it.summary.relativePath == summary.relativePath }
-        if (snippet != null) openSnippetEditor(snippet)
+        viewModelScope.launch {
+            when (val result = repository.readSnippet(summary.relativePath)) {
+                is CoreResult.Ok -> {
+                    val snippet = result.value
+                    _uiState.update {
+                        it.copy(
+                            snippetEditor = SnippetEditorState(
+                                groupId = snippet.summary.groupId,
+                                title = snippet.summary.title,
+                                body = snippet.body,
+                                enabled = snippet.summary.enabled,
+                                relativePath = snippet.summary.relativePath,
+                            ),
+                        )
+                    }
+                }
+                is CoreResult.Failed -> showNotice("打开片段失败：${result.message}")
+                CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+            }
+        }
     }
 
     fun onSnippetEditorTitleChanged(title: String) {
@@ -1156,13 +1181,12 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun moveGroup(groupId: String, up: Boolean) {
-        val snippets = _uiState.value.snippets
-        val items = snippets.groups.filter { it.id != Reordering.UNCATEGORIZED_GROUP_ID }.sortedWith(Reordering.groupDisplayOrder)
+        val items = _uiState.value.snippets.groups.filter { it.id != UNCATEGORIZED_GROUP_ID }
         val from = items.indexOfFirst { it.id == groupId }
         val to = if (up) from - 1 else from + 1
         if (from < 0 || to !in items.indices) return
         viewModelScope.launch {
-            reportMutation(repository.applyGroupOrders(Reordering.groups(items, from, to)), null)
+            reportMutation(repository.moveSnippetGroup(groupId, from.toUInt(), to.toUInt()), null)
         }
     }
 
@@ -1295,6 +1319,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     private companion object {
         const val MAX_RECENT_EVENTS = 12
         const val SEARCH_DEBOUNCE_MS = 250L
+        const val SNIPPET_SEARCH_LIMIT = 100u
         const val EVENT_REFRESH_DEBOUNCE_MS = 150L
     }
 }

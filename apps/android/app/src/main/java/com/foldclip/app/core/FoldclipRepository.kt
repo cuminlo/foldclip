@@ -9,6 +9,8 @@ import uniffi.foldclip_ffi.SearchScope
 import uniffi.foldclip_ffi.SidecarOption
 import uniffi.foldclip_ffi.Snippet
 import uniffi.foldclip_ffi.SnippetGroup
+import uniffi.foldclip_ffi.SnippetGroupMove
+import uniffi.foldclip_ffi.SnippetMove
 import uniffi.foldclip_ffi.SnippetSummary
 import uniffi.foldclip_ffi.SyncConfig
 import uniffi.foldclip_ffi.UpdateSnippetGroupRequest
@@ -77,7 +79,7 @@ class FoldclipRepository(
     }
 
     suspend fun listSnippetGroups() = runner.call { it.listSnippetGroups() }
-    suspend fun listSnippets() = runner.call { it.listSnippets() }
+    suspend fun listSnippetSummaries() = runner.call { it.listSnippetSummaries() }
     suspend fun listEnabledSnippetSummaries() = runner.call { it.listEnabledSnippetSummaries() }
 
     suspend fun saveTextAsSnippet(path: String, groupId: String, title: String): CoreResult<Snippet> = runner.call { session ->
@@ -99,11 +101,8 @@ class FoldclipRepository(
 
     suspend fun deleteSnippet(path: String): CoreResult<Unit> = runner.call { it.deleteSnippet(path) }
 
-    suspend fun applySnippetOrders(changes: List<OrderChange<SnippetSummary>>): CoreResult<Unit> = runner.call { session ->
-        for (change in changes) {
-            session.updateSnippet(change.item.relativePath, UpdateSnippetRequest(null, null, OrderUpdate.Set(change.order), null))
-        }
-    }
+    suspend fun moveSnippet(groupId: String, relativePath: String, fromIndex: UInt, toIndex: UInt): CoreResult<Unit> =
+        runner.call { it.moveSnippet(SnippetMove(groupId, relativePath, fromIndex, toIndex)) }
 
     suspend fun createSnippetGroup(name: String): CoreResult<SnippetGroup> = runner.call {
         it.createSnippetGroup(CreateSnippetGroupRequest(name, null, true))
@@ -117,11 +116,8 @@ class FoldclipRepository(
         it.updateSnippetGroup(groupId, UpdateSnippetGroupRequest(null, OrderUpdate.Keep, enabled))
     }
 
-    suspend fun applyGroupOrders(changes: List<OrderChange<SnippetGroup>>): CoreResult<Unit> = runner.call { session ->
-        for (change in changes) {
-            session.updateSnippetGroup(change.item.id, UpdateSnippetGroupRequest(null, OrderUpdate.Set(change.order), null))
-        }
-    }
+    suspend fun moveSnippetGroup(groupId: String, fromIndex: UInt, toIndex: UInt): CoreResult<Unit> =
+        runner.call { it.moveSnippetGroup(SnippetGroupMove(groupId, fromIndex, toIndex)) }
 
     suspend fun deleteSnippetGroup(groupId: String): CoreResult<Unit> = runner.call { it.deleteSnippetGroup(groupId) }
 

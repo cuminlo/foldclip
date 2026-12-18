@@ -16,7 +16,7 @@ use foldclip_core::{
     FoldGroup, FoldclipError, LocalCache, OrderUpdate, ReconcileWarningKind, SearchOptions,
     SearchScope, SidecarMetadata, SidecarOption, SyncConfig, SyncFolder, UpdateSnippetGroupRequest,
     UpdateSnippetRequest, WriteClipOptions, INDEX_DB_FILE_NAME, LARGE_TEXT_INDEX_THRESHOLD_BYTES,
-    MAX_LARGE_TEXT_INDEX_BYTES,
+    MAX_LARGE_TEXT_INDEX_BYTES, UNCATEGORIZED_GROUP_ID,
 };
 use tempfile::TempDir;
 
@@ -991,6 +991,27 @@ fn query_enabled_snippets_filters_disabled_groups_and_items_and_counts_accuratel
             .collect::<Vec<_>>(),
         vec!["Active"]
     );
+
+    fs::write(folder.root().join("snippets/Loose.md"), "loose body").expect("write loose snippet");
+    cache.reconcile(&folder, &config).expect("reconcile loose");
+    let all_summaries = cache
+        .query_snippet_summaries()
+        .expect("query all summaries");
+    assert_eq!(
+        all_summaries
+            .iter()
+            .map(|s| (s.title.as_str(), s.enabled))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Active", true),
+            ("ChildOfDisabled", true),
+            ("Muted", false),
+            ("Loose", true),
+        ]
+    );
+    assert!(all_summaries
+        .iter()
+        .any(|s| s.group_id == UNCATEGORIZED_GROUP_ID));
 }
 
 #[test]

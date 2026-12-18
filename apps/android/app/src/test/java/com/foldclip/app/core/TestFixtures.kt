@@ -18,6 +18,8 @@ import uniffi.foldclip_ffi.SearchResults
 import uniffi.foldclip_ffi.SearchScope
 import uniffi.foldclip_ffi.Snippet
 import uniffi.foldclip_ffi.SnippetGroup
+import uniffi.foldclip_ffi.SnippetGroupMove
+import uniffi.foldclip_ffi.SnippetMove
 import uniffi.foldclip_ffi.SnippetSummary
 import uniffi.foldclip_ffi.SyncConfig
 import uniffi.foldclip_ffi.SyncFolderStats
@@ -56,6 +58,7 @@ object TestFixtures {
         groupId: String = "work",
         title: String = "title $id",
         order: Int = Int.MAX_VALUE,
+        enabled: Boolean = true,
         hasConflict: Boolean = false,
     ): SnippetSummary = SnippetSummary(
         id = id,
@@ -63,7 +66,7 @@ object TestFixtures {
         groupName = "Work",
         title = title,
         order = order,
-        enabled = true,
+        enabled = enabled,
         relativePath = "snippets/$id.md",
         hasConflict = hasConflict,
     )
@@ -131,25 +134,28 @@ open class StubCoreSession(
     override fun stats(): SyncFolderStats = unused()
     override fun config(): ConfigSnapshot = unused()
     override fun updateConfig(config: SyncConfig): ConfigSnapshot = unused()
-    override fun reconcile() = unused()
-    override fun requestReconcile() = unused()
-    override fun trimMemory() = unused()
+    override fun reconcile(): Unit = unused()
+    override fun requestReconcile(): Unit = unused()
+    override fun trimMemory(): Unit = unused()
     override fun pinClip(path: String): MovedClip = unused()
     override fun unpinClip(path: String): MovedClip = unused()
-    override fun deleteClip(path: String) = unused()
+    override fun deleteClip(path: String): Unit = unused()
     override fun promoteHistoryClip(path: String): PromoteClipOutcome = unused()
     override fun writeTextClip(text: String, options: WriteClipOptions): ClipWriteOutcome = unused()
     override fun writeImageClip(bytes: ByteArray, options: WriteClipOptions): ClipWriteOutcome = unused()
     override fun listSnippetGroups(): List<SnippetGroup> = unused()
     override fun listSnippets(): List<Snippet> = unused()
+    override fun listSnippetSummaries(): List<SnippetSummary> = unused()
     override fun listEnabledSnippetSummaries(): List<SnippetSummary> = unused()
     override fun readSnippet(path: String): Snippet = unused()
     override fun createSnippetGroup(request: CreateSnippetGroupRequest): SnippetGroup = unused()
     override fun updateSnippetGroup(groupId: String, request: UpdateSnippetGroupRequest): SnippetGroup = unused()
-    override fun deleteSnippetGroup(groupId: String) = unused()
+    override fun deleteSnippetGroup(groupId: String): Unit = unused()
     override fun createSnippet(request: CreateSnippetRequest): Snippet = unused()
     override fun updateSnippet(path: String, request: UpdateSnippetRequest): Snippet = unused()
-    override fun deleteSnippet(path: String) = unused()
+    override fun deleteSnippet(path: String): Unit = unused()
+    override fun moveSnippet(request: SnippetMove): Unit = unused()
+    override fun moveSnippetGroup(request: SnippetGroupMove): Unit = unused()
 
     private fun unused(): Nothing = error("not exercised by this test")
 }
@@ -160,6 +166,8 @@ class FakeCoreSession : StubCoreSession() {
     val createSnippetRequests = mutableListOf<CreateSnippetRequest>()
     val updateSnippetRequests = mutableListOf<Pair<String, UpdateSnippetRequest>>()
     val updateGroupRequests = mutableListOf<Pair<String, UpdateSnippetGroupRequest>>()
+    val snippetMoves = mutableListOf<SnippetMove>()
+    val groupMoves = mutableListOf<SnippetGroupMove>()
     var promoteOutcome: (String) -> PromoteClipOutcome = { PromoteClipOutcome.Skipped(it, PromoteSkipReason.ALREADY_CURRENT) }
     val textByPath = mutableMapOf<String, String>()
     val snippetsByPath = mutableMapOf<String, Snippet>()
@@ -196,5 +204,13 @@ class FakeCoreSession : StubCoreSession() {
     override fun updateSnippetGroup(groupId: String, request: UpdateSnippetGroupRequest): SnippetGroup {
         updateGroupRequests += groupId to request
         return TestFixtures.group(groupId, request.name ?: groupId)
+    }
+
+    override fun moveSnippet(request: SnippetMove) {
+        snippetMoves += request
+    }
+
+    override fun moveSnippetGroup(request: SnippetGroupMove) {
+        groupMoves += request
     }
 }
