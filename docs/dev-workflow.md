@@ -29,7 +29,7 @@ gh workflow run ci.yml --ref <branch>
 ## 3. macOS FFI 产物、SwiftPM 构建与 `.app` 打包
 
 - `foldclip-ffi` `aarch64-apple-darwin` 静态库（`FoldclipFFI.xcframework`）、Swift 绑定与 `Foldclip.app` 由 GitHub Actions `macos-build` job 构建，分别产出 `macos-ffi-arm64` 与 `macos-app-arm64` 两个 CI Artifact；Release 工作流也会为每个 `v<version>` 发布附带 `FoldclipFFI.xcframework.zip` 及其 `.sha256`。
-- `macos-build` job 按 `core/foldclip-core/**`、`core/foldclip-ffi/**`、`core/Cargo.toml`、`core/Cargo.lock`、`scripts/build-macos-xcframework.sh` 与 rustc/Xcode 版本精确缓存 `FoldclipFFI.xcframework` 及已安装的 Swift bindings；命中时跳过 `build-macos-xcframework.sh`。缓存键不做前缀恢复，避免旧 FFI 被当成新产物测试。SwiftPM `.build` 目前只报告体积与构建/测试分段耗时，未缓存。
+- `macos-build` job 按 `core/foldclip-core/src/**`、`core/foldclip-core/Cargo.toml`、`core/foldclip-ffi/src/**`、`core/foldclip-ffi/Cargo.toml`、`core/foldclip-ffi/uniffi-bindgen.rs`、`core/Cargo.toml`、`core/Cargo.lock`、`scripts/build-macos-xcframework.sh` 与 rustc/Xcode 版本精确缓存 `FoldclipFFI.xcframework` 及已安装的 Swift bindings（排除 `tests/**`）；命中时跳过 `build-macos-xcframework.sh`。缓存键不做前缀恢复，避免旧 FFI 被当成新产物测试。SwiftPM `.build` 目前只报告体积与构建/测试分段耗时，未缓存。
 - CI 与 Release 工作流先运行 `scripts/import-macos-signing-identity.sh`，把仓库 Secrets `MACOS_SIGNING_CERT_P12`（base64 编码的 `.p12`）与 `MACOS_SIGNING_CERT_PASSWORD` 导入临时钥匙串，再以 `CODESIGN_IDENTITY` 传给 `scripts/bundle-macos-app.sh`，用固定的自签名证书签名（见 [ADR 0009](adr/0009-stable-self-signed-macos-identity.md)），job 结束时删除钥匙串；fork PR 没有 Secrets 时 CI 回退为 ad-hoc 签名。本地打包不设置 `CODESIGN_IDENTITY`，保持 ad-hoc 签名。更新证书：`base64 -i foldclip-signing.p12 | pbcopy`，然后 `gh secret set MACOS_SIGNING_CERT_P12 --repo cuminlo/foldclip` 与 `gh secret set MACOS_SIGNING_CERT_PASSWORD --repo cuminlo/foldclip`；注意更换证书会改变指定需求（certificate leaf），所有用户需要重新授权一次辅助功能。
 - 本地开发无需编译 Rust，先拉取预编译产物，即可直接执行 SwiftPM 测试与 `.app` 打包：
   ```bash
@@ -61,5 +61,6 @@ Foldclip 通过个人 Tap 仓库 [`cuminlo/homebrew-tap`](https://github.com/cum
 - **Token 权限要求**：
   - 发布流程依赖 `cuminlo/foldclip` 仓库 Actions Secret `HOMEBREW_TAP_TOKEN`（Fine-grained PAT，Repository access 仅需授权 `cuminlo/homebrew-tap`，Permissions 仅需 `Contents: Read and write`），仅用于提交 Tap cask；GitHub Release 资产由工作流内置 `GITHUB_TOKEN`（`contents: write`）上传。
   - 签名依赖同一仓库的 Actions Secrets `MACOS_SIGNING_CERT_P12` 与 `MACOS_SIGNING_CERT_PASSWORD`（见第 3 节），Release 工作流缺少任一项会直接失败。
+- **Cask 校验**：校验配方 DSL 合法性需对已 tap 名称执行只读 `brew audit --cask --strict cuminlo/tap/foldclip`（Homebrew 7+ 禁止直接对本地 `.rb` 文件路径运行 `brew audit`）。
 - **公开 Release 的 FFI 产物**：
   - 贡献者可用 `scripts/fetch-macos-ffi.sh --release v0.1.0` 从公开 GitHub Release 下载 `FoldclipFFI.xcframework.zip`、校验其 sha256 并解压到 `apps/macos/Vendor`，无需 `gh` 认证，也不会过期。
