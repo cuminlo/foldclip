@@ -1,22 +1,57 @@
 package com.foldclip.app
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.foldclip.app.core.ConfigDraft
 import com.foldclip.app.core.CoreEngineRunner
 import com.foldclip.app.core.CoreEventDispatcher
 import com.foldclip.app.core.CoreEventFormatter
 import com.foldclip.app.core.CoreOpenResult
+import com.foldclip.app.core.CoreResult
+import com.foldclip.app.core.FoldclipRepository
+import com.foldclip.app.core.HistoryUiState
+import com.foldclip.app.core.LocalCache
 import com.foldclip.app.core.LocalPaths
+import com.foldclip.app.core.MemoryTrimmer
+import com.foldclip.app.core.OrderChange
+import com.foldclip.app.core.Reordering
+import com.foldclip.app.core.SnippetsUiState
 import com.foldclip.app.data.FoldclipPreferences
 import com.foldclip.app.platform.AllFilesAccess
 import com.foldclip.app.platform.AndroidStoragePaths
+import com.foldclip.app.platform.ClipboardWriter
+import com.foldclip.app.platform.ShareFiles
+import com.foldclip.app.platform.ThumbnailCache
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.foldclip_ffi.ClipKind
+import uniffi.foldclip_ffi.ClipSummary
+import uniffi.foldclip_ffi.ConfigSnapshot
+import uniffi.foldclip_ffi.CoreEvent
+import uniffi.foldclip_ffi.Snippet
+import uniffi.foldclip_ffi.SnippetGroup
+import uniffi.foldclip_ffi.SnippetSummary
+import uniffi.foldclip_ffi.SyncFolderStats
+import java.io.File
+
+enum class AppTab(val label: String) {
+    History("历史"),
+    Snippets("片段"),
+    Settings("设置"),
+}
 
 sealed interface OpenStatus {
     data object Idle : OpenStatus
@@ -30,6 +65,42 @@ sealed interface OpenStatus {
     data class Failed(val message: String) : OpenStatus
 }
 
+data class SettingsUiState(
+    val config: ConfigSnapshot? = null,
+    val draft: ConfigDraft? = null,
+    val stats: SyncFolderStats? = null,
+    val reconciling: Boolean = false,
+    val rebuildingCache: Boolean = false,
+    val configMessage: String? = null,
+)
+
+sealed interface ConfirmDialog {
+    data class DeleteClip(val clip: ClipSummary) : ConfirmDialog
+    data class DeleteSnippet(val path: String, val title: String) : ConfirmDialog
+    data class DeleteGroup(val groupId: String, val name: String) : ConfirmDialog
+    data object RebuildLocalCache : ConfirmDialog
+}
+
+/** Snippet create/edit form; [relativePath] is null while creating. */
+data class SnippetEditorState(
+    val groupId: String,
+    val title: String = "",
+    val body: String = "",
+    val enabled: Boolean = true,
+    val relativePath: String? = null,
+    val error: String? = null,
+)
+
+/** Group create/rename form; [groupId] is null while creating. */
+data class GroupEditorState(
+    val groupId: String? = null,
+    val name: String = "",
+    val enabled: Boolean = true,
+    val error: String? = null,
+)
+
+data class SaveAsSnippetState(val clip: ClipSummary, val groupId: String, val title: String = "")
+
 data class FoldclipUiState(
     val hasPermission: Boolean = false,
     val permissionRequested: Boolean = false,
@@ -42,14 +113,35 @@ data class FoldclipUiState(
     val openStatus: OpenStatus = OpenStatus.Idle,
     val coreVersion: String? = null,
     val recentEvents: List<String> = emptyList(),
+    val tab: AppTab = AppTab.History,
+    val history: HistoryUiState = HistoryUiState(),
+    val snippets: SnippetsUiState = SnippetsUiState(),
+    val settings: SettingsUiState = SettingsUiState(),
+    val notice: String? = null,
+    val dialog: ConfirmDialog? = null,
+    val previewClip: ClipSummary? = null,
+    val saveAsSnippet: SaveAsSnippetState? = null,
+    val snippetEditor: SnippetEditorState? = null,
+    val groupEditor: GroupEditorState? = null,
 )
+
+/** One-shot side effects the UI cannot perform from state alone. */
+sealed interface UiEffect {
+    data class ShareText(val text: String) : UiEffect
+    data class ShareImage(val uri: Uri, val mime: String) : UiEffect
+}
 
 class FoldclipViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = FoldclipPreferences(application)
     private val eventDispatcher = CoreEventDispatcher()
     private val runner = CoreEngineRunner(eventDispatcher)
+    val repository = FoldclipRepository(runner)
     private val defaultSyncFolder = AndroidStoragePaths.defaultSyncFolderPath()
     private val localCacheDir = AndroidStoragePaths.localCacheDir(application)
+    private val shareFiles = ShareFiles(application)
+
+    val thumbnails = ThumbnailCache()
+    private val memoryTrimmer = MemoryTrimmer(viewModelScope, onTrim = ::trimMemory)
 
     private val _uiState = MutableStateFlow(
         FoldclipUiState(
@@ -60,12 +152,20 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     )
     val uiState: StateFlow<FoldclipUiState> = _uiState.asStateFlow()
 
+    private val _effects = MutableSharedFlow<UiEffect>(extraBufferCapacity = 4)
+    val effects: SharedFlow<UiEffect> = _effects.asSharedFlow()
+
+    private var searchJob: Job? = null
+    private var reconcileJob: Job? = null
+
     init {
         refreshPermission()
         observeEvents()
         loadSavedSyncFolder()
         loadCoreVersion()
     }
+
+    // ---- Session -------------------------------------------------------------------------------
 
     fun refreshPermission() {
         val granted = try {
@@ -103,6 +203,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Switching keeps every file in the old folder; only the Local Cache is rebuilt for the new one. */
     fun startEditingSyncFolder() {
         _uiState.update { state ->
             if (state.openStatus is OpenStatus.Opening) return@update state
@@ -147,49 +248,577 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
+        val switching = state.openStatus is OpenStatus.Open
         viewModelScope.launch {
-            when (val result = runner.open(normalizedPath, localCacheDir)) {
-                is CoreOpenResult.Opened -> {
+            openSession(normalizedPath, rebuildCache = switching, persist = true)
+        }
+    }
+
+    private suspend fun openSession(syncFolderPath: String, rebuildCache: Boolean, persist: Boolean) {
+        when (val result = runner.open(syncFolderPath, localCacheDir, beforeOpen = { if (rebuildCache) rebuildCacheDir() })) {
+            is CoreOpenResult.Opened -> {
+                if (persist) {
                     try {
                         preferences.setSyncFolderPath(result.syncFolderPath)
                     } catch (_: Throwable) {
                         // Persistence is best effort; the session is already open and usable.
                     }
-                    _uiState.update { current ->
-                        current.copy(
-                            isEditingSyncFolder = false,
-                            openStatus = OpenStatus.Open(
-                                syncFolderPath = result.syncFolderPath,
-                                cacheDirPath = result.cacheDirPath,
-                                coreVersion = result.coreVersion,
-                            ),
-                            coreVersion = result.coreVersion,
-                        )
-                    }
                 }
+                _uiState.update { current ->
+                    current.copy(
+                        isEditingSyncFolder = false,
+                        openStatus = OpenStatus.Open(
+                            syncFolderPath = result.syncFolderPath,
+                            cacheDirPath = result.cacheDirPath,
+                            coreVersion = result.coreVersion,
+                        ),
+                        coreVersion = result.coreVersion,
+                        history = current.history.reset(),
+                    )
+                }
+                reconcileNow()
+                refreshAll()
+            }
 
-                is CoreOpenResult.Failed -> {
-                    _uiState.update { current ->
-                        current.copy(
-                            isEditingSyncFolder = true,
-                            openStatus = OpenStatus.Failed(result.message),
-                        )
+            is CoreOpenResult.Failed -> {
+                _uiState.update { current ->
+                    current.copy(
+                        isEditingSyncFolder = true,
+                        openStatus = OpenStatus.Failed(result.message),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun rebuildCacheDir() {
+        LocalCache.rebuild(File(localCacheDir))
+    }
+
+    // ---- Lifecycle -----------------------------------------------------------------------------
+
+    /** ON_RESUME: permission may have changed and the Sync Folder may have moved on while away. */
+    fun onResume() {
+        refreshPermission()
+        if (_uiState.value.openStatus is OpenStatus.Open) reconcileNow()
+    }
+
+    fun onForeground() = memoryTrimmer.onAppForegrounded()
+
+    fun onBackground() = memoryTrimmer.onAppBackgrounded()
+
+    fun onTrimMemory() {
+        thumbnails.clear()
+        memoryTrimmer.trimNow()
+    }
+
+    private suspend fun trimMemory() {
+        thumbnails.trimIdle()
+        repository.trimMemory()
+    }
+
+    /** Manual reconcile from Settings; coalesces with the ON_RESUME request. */
+    fun reconcileNow() {
+        if (reconcileJob?.isActive == true) return
+        if (_uiState.value.openStatus !is OpenStatus.Open) return
+        reconcileJob = viewModelScope.launch {
+            _uiState.update { it.copy(settings = it.settings.copy(reconciling = true)) }
+            try {
+                when (val result = repository.reconcile()) {
+                    is CoreResult.Failed -> showNotice("Reconcile 失败：${result.message}")
+                    is CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+                    is CoreResult.Ok -> Unit
+                }
+            } finally {
+                _uiState.update { it.copy(settings = it.settings.copy(reconciling = false)) }
+            }
+            refreshAll()
+        }
+    }
+
+    // ---- Tabs ----------------------------------------------------------------------------------
+
+    fun selectTab(tab: AppTab) {
+        _uiState.update { it.copy(tab = tab) }
+        when (tab) {
+            AppTab.Snippets -> refreshSnippets()
+            AppTab.Settings -> refreshSettings()
+            AppTab.History -> Unit
+        }
+    }
+
+    fun consumeNotice() {
+        _uiState.update { it.copy(notice = null) }
+    }
+
+    private fun showNotice(message: String) {
+        _uiState.update { it.copy(notice = message) }
+    }
+
+    // ---- Data refresh --------------------------------------------------------------------------
+
+    private suspend fun refreshAll() {
+        refreshHistory()
+        refreshSnippets()
+        refreshSettings()
+    }
+
+    private suspend fun refreshHistory() {
+        _uiState.update { it.copy(history = it.history.copy(loading = it.history.overview == null)) }
+        when (val result = repository.historyOverview()) {
+            is CoreResult.Ok -> _uiState.update { it.copy(history = it.history.withOverview(result.value)) }
+            is CoreResult.Failed -> _uiState.update { it.copy(history = it.history.copy(loading = false, error = result.message)) }
+            CoreResult.Unavailable -> _uiState.update { it.copy(history = HistoryUiState()) }
+        }
+        val state = _uiState.value.history
+        if (state.isSearching) runSearch(state.query)
+    }
+
+    private suspend fun refreshSnippets() {
+        val groups = repository.listSnippetGroups()
+        val snippets = repository.listSnippets()
+        if (groups is CoreResult.Ok && snippets is CoreResult.Ok) {
+            _uiState.update { it.copy(snippets = it.snippets.withCatalog(groups.value, snippets.value)) }
+        } else {
+            val failure = groups as? CoreResult.Failed ?: snippets as? CoreResult.Failed
+            _uiState.update { it.copy(snippets = it.snippets.copy(loading = false, error = failure?.message)) }
+        }
+    }
+
+    private suspend fun refreshSettings() {
+        val config = repository.config()
+        val stats = repository.stats()
+        _uiState.update { current ->
+            current.copy(
+                settings = current.settings.copy(
+                    config = (config as? CoreResult.Ok)?.value,
+                    draft = if (config is CoreResult.Ok) ConfigDraft.from(config.value.config) else current.settings.draft,
+                    stats = (stats as? CoreResult.Ok)?.value,
+                ),
+            )
+        }
+    }
+
+    private fun observeEvents() {
+        viewModelScope.launch {
+            runner.events.collectLatest { event ->
+                recordEvent(event)
+                // The core emits while it is still mutating; a short delay coalesces bursts.
+                delay(EVENT_REFRESH_DEBOUNCE_MS)
+                refreshAll()
+            }
+        }
+    }
+
+    private fun recordEvent(event: CoreEvent) {
+        val description = CoreEventFormatter.describe(event)
+        _uiState.update { state ->
+            state.copy(
+                recentEvents = (listOf(description) + state.recentEvents).take(MAX_RECENT_EVENTS),
+                snippets = if (event is CoreEvent.ConflictDetected) {
+                    state.snippets.copy(conflictPaths = state.snippets.conflictPaths + event.relativePath)
+                } else {
+                    state.snippets
+                },
+            )
+        }
+    }
+
+    // ---- History -------------------------------------------------------------------------------
+
+    fun onHistoryQueryChanged(query: String) {
+        searchJob?.cancel()
+        _uiState.update { it.copy(history = it.history.copy(query = query, searching = query.isNotBlank())) }
+        if (query.isBlank()) {
+            _uiState.update { it.copy(history = it.history.copy(searchResults = null, searching = false)) }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            runSearch(query)
+        }
+    }
+
+    private suspend fun runSearch(query: String) {
+        if (query.isBlank()) return
+        when (val result = repository.search(query)) {
+            is CoreResult.Ok -> _uiState.update {
+                if (it.history.query == query) it.copy(history = it.history.copy(searchResults = result.value, searching = false)) else it
+            }
+            is CoreResult.Failed -> _uiState.update {
+                if (it.history.query == query) it.copy(history = it.history.copy(searching = false, error = result.message)) else it
+            }
+            CoreResult.Unavailable -> Unit
+        }
+    }
+
+    fun toggleFoldGroup(index: UInt) {
+        val history = _uiState.value.history
+        val expanding = index !in history.expandedGroups
+        _uiState.update { it.copy(history = it.history.toggleGroup(index)) }
+        if (expanding && index !in history.groupClips && index !in history.loadingGroups) {
+            viewModelScope.launch {
+                _uiState.update { it.copy(history = it.history.copy(loadingGroups = it.history.loadingGroups + index)) }
+                when (val result = repository.foldGroupClips(index)) {
+                    is CoreResult.Ok -> _uiState.update {
+                        it.copy(history = it.history.copy(groupClips = it.history.groupClips + (index to result.value), loadingGroups = it.history.loadingGroups - index))
+                    }
+                    else -> _uiState.update {
+                        it.copy(history = it.history.copy(loadingGroups = it.history.loadingGroups - index, error = (result as? CoreResult.Failed)?.message))
                     }
                 }
             }
         }
     }
 
-    private fun observeEvents() {
+    fun copyClipText(clip: ClipSummary) {
         viewModelScope.launch {
-            runner.events.collect { event ->
-                val description = CoreEventFormatter.describe(event)
-                _uiState.update { state ->
-                    state.copy(
-                        recentEvents = (listOf(description) + state.recentEvents)
-                            .take(MAX_RECENT_EVENTS),
-                    )
+            val moveToTop = _uiState.value.settings.config?.config?.history?.moveToTopOnPaste ?: true
+            when (val result = repository.textForCopy(clip.relativePath, moveToTop)) {
+                is CoreResult.Ok -> {
+                    ClipboardWriter.copyText(getApplication(), result.value.text)
+                    showNotice("已复制")
                 }
+                is CoreResult.Failed -> showNotice("复制失败：${result.message}")
+                CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+            }
+        }
+    }
+
+    fun copyClipImage(clip: ClipSummary) {
+        viewModelScope.launch {
+            val moveToTop = _uiState.value.settings.config?.config?.history?.moveToTopOnPaste ?: true
+            when (val result = repository.imageForCopy(clip.relativePath, moveToTop)) {
+                is CoreResult.Ok -> when (val shared = runCatching { shareFiles.writeImage(result.value.second, result.value.first) }) {
+                    is kotlin.Result.Success -> {
+                        ClipboardWriter.copyImage(getApplication(), shared.value.uri)
+                        showNotice("已复制图片")
+                    }
+                    is kotlin.Result.Failure -> showNotice("复制图片失败：${shared.exception.message ?: "未知错误"}")
+                }
+                is CoreResult.Failed -> showNotice("复制图片失败：${result.message}")
+                CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+            }
+        }
+    }
+
+    fun copySnippetText(summary: SnippetSummary) {
+        viewModelScope.launch {
+            when (val result = repository.loadClipText(summary.relativePath)) {
+                is CoreResult.Ok -> {
+                    ClipboardWriter.copyText(getApplication(), result.value)
+                    showNotice("已复制片段")
+                }
+
+                is CoreResult.Failed -> showNotice("复制失败：${result.message}")
+                CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+            }
+        }
+    }
+
+    fun togglePin(clip: ClipSummary) {
+        viewModelScope.launch {
+            val result = if (clip.zone == ClipZone.PINNED) repository.unpinClip(clip.relativePath) else repository.pinClip(clip.relativePath)
+            reportMutation(result, if (clip.zone == ClipZone.PINNED) "已取消固定" else "已固定")
+        }
+    }
+
+    fun shareClip(clip: ClipSummary) {
+        viewModelScope.launch {
+            if (clip.kind == ClipKind.IMAGE) {
+                when (val result = repository.imageForCopy(clip.relativePath, moveToTopOnPaste = false)) {
+                    is CoreResult.Ok -> emitImageShare(result.value.first, result.value.second)
+                    is CoreResult.Failed -> showNotice("分享失败：${result.message}")
+                    CoreResult.Unavailable -> Unit
+                }
+            } else {
+                when (val result = repository.loadClipText(clip.relativePath)) {
+                    is CoreResult.Ok -> _effects.emit(UiEffect.ShareText(result.value))
+                    is CoreResult.Failed -> showNotice("分享失败：${result.message}")
+                    CoreResult.Unavailable -> Unit
+                }
+            }
+        }
+    }
+
+    private suspend fun emitImageShare(bytes: ByteArray, relativePath: String) {
+        when (val shared = runCatching { shareFiles.writeImage(relativePath, bytes) }) {
+            is kotlin.Result.Success -> _effects.emit(UiEffect.ShareImage(shared.value.uri, shared.value.mime))
+            is kotlin.Result.Failure -> showNotice("分享失败：${shared.exception.message ?: "未知错误"}")
+        }
+    }
+
+    fun openPreview(clip: ClipSummary) {
+        _uiState.update { it.copy(previewClip = clip) }
+    }
+
+    fun dismissPreview() {
+        _uiState.update { it.copy(previewClip = null) }
+    }
+
+    fun saveAsSnippet(clip: ClipSummary) {
+        val firstGroup = _uiState.value.snippets.groups.firstOrNull { it.id != Reordering.UNCATEGORIZED_GROUP_ID }
+            ?: _uiState.value.snippets.groups.firstOrNull()
+        if (firstGroup == null) {
+            showNotice("请先在「片段」页创建一个 Snippet Group")
+            return
+        }
+        _uiState.update { it.copy(saveAsSnippet = SaveAsSnippetState(clip, firstGroup.id)) }
+    }
+
+    fun onSaveAsSnippetGroupChanged(groupId: String) {
+        _uiState.update { state ->
+            state.copy(saveAsSnippet = state.saveAsSnippet?.copy(groupId = groupId))
+        }
+    }
+
+    fun onSaveAsSnippetTitleChanged(title: String) {
+        _uiState.update { state ->
+            state.copy(saveAsSnippet = state.saveAsSnippet?.copy(title = title))
+        }
+    }
+
+    fun dismissSaveAsSnippet() {
+        _uiState.update { it.copy(saveAsSnippet = null) }
+    }
+
+    fun confirmSaveAsSnippet() {
+        val draft = _uiState.value.saveAsSnippet ?: return
+        _uiState.update { it.copy(saveAsSnippet = null) }
+        viewModelScope.launch {
+            reportMutation(repository.saveTextAsSnippet(draft.clip.relativePath, draft.groupId, draft.title), "已保存为片段")
+            if (_uiState.value.tab == AppTab.Snippets) refreshSnippets()
+        }
+    }
+
+    // ---- Snippets ------------------------------------------------------------------------------
+
+    fun onSnippetQueryChanged(query: String) {
+        _uiState.update { it.copy(snippets = it.snippets.copy(query = query)) }
+    }
+
+    fun toggleSnippetGroupCollapsed(groupId: String) {
+        _uiState.update { it.copy(snippets = it.snippets.toggleGroup(groupId)) }
+    }
+
+    fun setSnippetEnabled(path: String, enabled: Boolean) {
+        viewModelScope.launch {
+            reportMutation(repository.updateSnippet(path, title = null, body = null, enabled = enabled), null)
+        }
+    }
+
+    fun moveSnippet(path: String, up: Boolean) {
+        val snippets = _uiState.value.snippets
+        val snippet = snippets.snippets.firstOrNull { it.summary.relativePath == path } ?: return
+        val items = snippets.snippetsIn(snippet.summary.groupId).map { it.summary }.sortedWith(Reordering.snippetDisplayOrder)
+        val from = items.indexOfFirst { it.relativePath == path }
+        val to = if (up) from - 1 else from + 1
+        if (from < 0 || to !in items.indices) return
+        viewModelScope.launch {
+            reportMutation(repository.applySnippetOrders(Reordering.snippets(items, from, to)), null)
+        }
+    }
+
+    fun openNewSnippet(groupId: String) {
+        _uiState.update { it.copy(snippetEditor = SnippetEditorState(groupId = groupId)) }
+    }
+
+    fun openSnippetEditor(snippet: Snippet) {
+        _uiState.update {
+            it.copy(
+                snippetEditor = SnippetEditorState(
+                    groupId = snippet.summary.groupId,
+                    title = snippet.summary.title,
+                    body = snippet.body,
+                    enabled = snippet.summary.enabled,
+                    relativePath = snippet.summary.relativePath,
+                ),
+            )
+        }
+    }
+
+    fun openSnippetEditorBySummary(summary: SnippetSummary) {
+        val snippet = _uiState.value.snippets.snippets.firstOrNull { it.summary.relativePath == summary.relativePath }
+        if (snippet != null) openSnippetEditor(snippet)
+    }
+
+    fun onSnippetEditorTitleChanged(title: String) {
+        _uiState.update { it.copy(snippetEditor = it.snippetEditor?.copy(title = title, error = null)) }
+    }
+
+    fun onSnippetEditorBodyChanged(body: String) {
+        _uiState.update { it.copy(snippetEditor = it.snippetEditor?.copy(body = body, error = null)) }
+    }
+
+    fun onSnippetEditorEnabledChanged(enabled: Boolean) {
+        _uiState.update { it.copy(snippetEditor = it.snippetEditor?.copy(enabled = enabled, error = null)) }
+    }
+
+    fun dismissSnippetEditor() {
+        _uiState.update { it.copy(snippetEditor = null) }
+    }
+
+    fun saveSnippetEditor() {
+        val editor = _uiState.value.snippetEditor ?: return
+        if (editor.body.isBlank()) {
+            _uiState.update { it.copy(snippetEditor = editor.copy(error = "片段内容不能为空")) }
+            return
+        }
+        _uiState.update { it.copy(snippetEditor = null) }
+        viewModelScope.launch {
+            val result = if (editor.relativePath == null) {
+                repository.createSnippet(editor.groupId, editor.title, editor.body)
+            } else {
+                repository.updateSnippet(editor.relativePath!!, editor.title.trim(), editor.body, editor.enabled)
+            }
+            reportMutation(result, "已保存片段")
+        }
+    }
+
+    fun openNewGroup() {
+        _uiState.update { it.copy(groupEditor = GroupEditorState()) }
+    }
+
+    fun openGroupEditor(group: SnippetGroup) {
+        _uiState.update {
+            it.copy(groupEditor = GroupEditorState(groupId = group.id, name = group.name, enabled = group.enabled))
+        }
+    }
+
+    fun onGroupNameChanged(name: String) {
+        _uiState.update { it.copy(groupEditor = it.groupEditor?.copy(name = name, error = null)) }
+    }
+
+    fun onGroupEnabledChanged(enabled: Boolean) {
+        _uiState.update { it.copy(groupEditor = it.groupEditor?.copy(enabled = enabled, error = null)) }
+    }
+
+    fun dismissGroupEditor() {
+        _uiState.update { it.copy(groupEditor = null) }
+    }
+
+    fun saveGroupEditor() {
+        val editor = _uiState.value.groupEditor ?: return
+        val name = editor.name.trim()
+        if (name.isEmpty()) {
+            _uiState.update { it.copy(groupEditor = editor.copy(error = "分组名称不能为空")) }
+            return
+        }
+        _uiState.update { it.copy(groupEditor = null) }
+        viewModelScope.launch {
+            val result = if (editor.groupId == null) {
+                repository.createSnippetGroup(name)
+            } else {
+                repository.renameSnippetGroup(editor.groupId!!, name).also { setSnippetGroupEnabledSync(editor.groupId!!, editor.enabled) }
+            }
+            reportMutation(result, "已保存分组")
+        }
+    }
+
+    private suspend fun setSnippetGroupEnabledSync(groupId: String, enabled: Boolean) {
+        repository.setSnippetGroupEnabled(groupId, enabled)
+    }
+
+    fun setSnippetGroupEnabled(groupId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            reportMutation(repository.setSnippetGroupEnabled(groupId, enabled), null)
+        }
+    }
+
+    fun moveGroup(groupId: String, up: Boolean) {
+        val snippets = _uiState.value.snippets
+        val items = snippets.groups.filter { it.id != Reordering.UNCATEGORIZED_GROUP_ID }.sortedWith(Reordering.groupDisplayOrder)
+        val from = items.indexOfFirst { it.id == groupId }
+        val to = if (up) from - 1 else from + 1
+        if (from < 0 || to !in items.indices) return
+        viewModelScope.launch {
+            reportMutation(repository.applyGroupOrders(Reordering.groups(items, from, to)), null)
+        }
+    }
+
+    // ---- Deletions & confirmations -------------------------------------------------------------
+
+    fun requestDeleteClip(clip: ClipSummary) {
+        _uiState.update { it.copy(dialog = ConfirmDialog.DeleteClip(clip)) }
+    }
+
+    fun requestDeleteSnippet(snippet: SnippetSummary) {
+        _uiState.update { it.copy(dialog = ConfirmDialog.DeleteSnippet(snippet.relativePath, snippet.title)) }
+    }
+
+    fun requestDeleteGroup(group: SnippetGroup) {
+        _uiState.update { it.copy(dialog = ConfirmDialog.DeleteGroup(group.id, group.name)) }
+    }
+
+    fun requestRebuildCache() {
+        _uiState.update { it.copy(dialog = ConfirmDialog.RebuildLocalCache) }
+    }
+
+    fun dismissDialog() {
+        _uiState.update { it.copy(dialog = null) }
+    }
+
+    fun confirmDialog() {
+        val dialog = _uiState.value.dialog ?: return
+        _uiState.update { it.copy(dialog = null) }
+        when (dialog) {
+            is ConfirmDialog.DeleteClip -> viewModelScope.launch {
+                reportMutation(repository.deleteClip(dialog.clip.relativePath), "已删除")
+            }
+            is ConfirmDialog.DeleteSnippet -> viewModelScope.launch {
+                reportMutation(repository.deleteSnippet(dialog.path), "已删除片段")
+            }
+            is ConfirmDialog.DeleteGroup -> viewModelScope.launch {
+                reportMutation(repository.deleteSnippetGroup(dialog.groupId), "已删除分组")
+            }
+            ConfirmDialog.RebuildLocalCache -> rebuildLocalCache()
+        }
+    }
+
+    private fun rebuildLocalCache() {
+        val open = _uiState.value.openStatus as? OpenStatus.Open ?: return
+        _uiState.update { it.copy(settings = it.settings.copy(rebuildingCache = true)) }
+        viewModelScope.launch {
+            try {
+                openSession(open.syncFolderPath, rebuildCache = true, persist = false)
+            } finally {
+                _uiState.update { it.copy(settings = it.settings.copy(rebuildingCache = false)) }
+            }
+        }
+    }
+
+    // ---- Settings / config ---------------------------------------------------------------------
+
+    fun onDraftChanged(draft: ConfigDraft) {
+        _uiState.update { it.copy(settings = it.settings.copy(draft = draft, configMessage = null)) }
+    }
+
+    fun toggleMoveToTopOnPaste(enabled: Boolean) {
+        _uiState.update { state ->
+            state.copy(settings = state.settings.copy(draft = state.settings.draft?.copy(moveToTopOnPaste = enabled), configMessage = null))
+        }
+    }
+
+    fun saveConfig() {
+        val settings = _uiState.value.settings
+        val schema = settings.config?.config?.schema ?: return
+        val validation = settings.draft?.validation(schema) ?: return
+        if (!validation.isValid) {
+            _uiState.update { it.copy(settings = it.settings.copy(configMessage = "请先修正标出的字段")) }
+            return
+        }
+        viewModelScope.launch {
+            when (val result = repository.updateConfig(validation.config!!)) {
+                is CoreResult.Ok -> {
+                    _uiState.update {
+                        it.copy(
+                            settings = it.settings.copy(config = result.value, draft = ConfigDraft.from(result.value.config), configMessage = "已保存 config.toml"),
+                        )
+                    }
+                    refreshHistory()
+                }
+                is CoreResult.Failed -> _uiState.update { it.copy(settings = it.settings.copy(configMessage = "保存失败：${result.message}")) }
+                CoreResult.Unavailable -> _uiState.update { it.copy(settings = it.settings.copy(configMessage = "Sync Folder 尚未打开")) }
             }
         }
     }
@@ -224,7 +853,17 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
     }
 
+    private fun reportMutation(result: CoreResult<*>, successMessage: String?) {
+        when (result) {
+            is CoreResult.Ok -> if (successMessage != null) showNotice(successMessage)
+            is CoreResult.Failed -> showNotice("操作失败：${result.message}")
+            CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+        }
+    }
+
     private companion object {
         const val MAX_RECENT_EVENTS = 12
+        const val SEARCH_DEBOUNCE_MS = 250L
+        const val EVENT_REFRESH_DEBOUNCE_MS = 150L
     }
 }

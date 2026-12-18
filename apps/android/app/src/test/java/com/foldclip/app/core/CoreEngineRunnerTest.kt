@@ -22,7 +22,7 @@ class CoreEngineRunnerTest {
         override val syncFolderPath: String,
         override val cacheDirPath: String,
         val onClose: () -> Unit = {},
-    ) : CoreSession {
+    ) : StubCoreSession() {
         var closeCount = 0
             private set
 
@@ -88,7 +88,7 @@ class CoreEngineRunnerTest {
         val runner = CoreEngineRunner(
             eventDispatcher = CoreEventDispatcher(),
             opener = CoreSessionOpener { _, _, _ ->
-                object : CoreSession {
+                object : StubCoreSession() {
                     override val syncFolderPath: String
                         get() = throw CoreExceptionProxy.ioFailure("permission denied")
                     override val cacheDirPath: String = "/cache/foldclip"
@@ -197,6 +197,68 @@ class CoreEngineRunnerTest {
         val opened = runner.open("/sync", "/cache/foldclip")
         assertTrue(opened is CoreOpenResult.Opened)
         assertEquals("未知", (opened as CoreOpenResult.Opened).coreVersion)
+    }
+
+    @Test
+    fun callReportsUnavailableWithoutSessionAndFailedForEngineErrors() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runner = CoreEngineRunner(
+            eventDispatcher = CoreEventDispatcher(),
+            opener = CoreSessionOpener { _, _, _ -> FakeCoreSession() },
+            versionReader = { "0.2.1" },
+            ioDispatcher = dispatcher,
+        )
+        assertEquals(CoreResult.Unavailable, runner.call { it.trimMemory() })
+
+        runner.open("/sync", "/cache")
+        assertEquals(CoreResult.Ok(Unit), runner.call { it.trimMemory() })
+        val failure = runner.call { it.loadClipText("missing.md") }
+        assertTrue(failure is CoreResult.Failed)
+
+        runner.close()
+        assertEquals(CoreResult.Unavailable, runner.call { it.trimMemory() })
+    }
+
+    @Test
+    fun openRunsBeforeOpenAfterClosingPreviousSessionAndSkipsOpenerWhenItFails() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val timeline = mutableListOf<String>()
+        var openerCalls = 0
+        val runner = CoreEngineRunner(
+            eventDispatcher = CoreEventDispatcher(),
+            opener = CoreSessionOpener { sync, _, _ ->
+                openerCalls += 1
+                FakeCoreSession().also { timeline += "open:$sync" }
+            },
+            versionReader = { "0.2.1" },
+            ioDispatcher = dispatcher,
+        )
+        runner.open("/a", "/cache")
+        timeline.clear()
+
+        val result = runner.open("/b", "/cache", beforeOpen = { timeline += "beforeOpen" })
+        assertTrue(result is CoreOpenResult.Opened)
+        assertEquals(listOf("beforeOpen", "open:/b"), timeline)
+
+        timeline.clear()
+        val failed = runner.open("/c", "/cache", beforeOpen = { throw IllegalStateException("cache busy") })
+        assertTrue(failed is CoreOpenResult.Failed)
+        assertEquals(listOf("beforeOpen"), timeline)
+        assertEquals(2, openerCalls)
+    }
+
+    @Test
+    fun failedBeforeOpenLeavesNoSessionBehind() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runner = CoreEngineRunner(
+            eventDispatcher = CoreEventDispatcher(),
+            opener = CoreSessionOpener { _, _, _ -> FakeCoreSession() },
+            versionReader = { "0.2.1" },
+            ioDispatcher = dispatcher,
+        )
+        runner.open("/a", "/cache")
+        runner.open("/b", "/cache") { throw IllegalStateException("boom") }
+        assertEquals(CoreResult.Unavailable, runner.call { it.stats() })
     }
 
     private object CoreExceptionProxy {
