@@ -70,6 +70,10 @@ _Avoid_: database, sync cache
 与 **Clip** 配对的可选辅助元数据文件，用于记录来源应用和写入设备等非正文信息，删除不影响 **Clip** 本身。
 _Avoid_: metadata file, frontmatter
 
+**Conflict Copy**（冲突副本）:
+同步工具（如 Syncthing）在并发修改同一文件时生成的、文件名含 `.sync-conflict-` 的副本，本身不是 **Clip** 或 **Snippet**。`snippets/` 中的 **Conflict Copy** 保留供用户比对合并并触发冲突提醒；`history/` 中的 **Conflict Copy** 不出现在列表中，由自动清理与 **Clear History** 删除。
+_Avoid_: 冲突文件, 同步冲突, conflict file
+
 **Clear History**（清空历史）:
 删除全部 **History Clip**（含 **File Clip**）及其 **Sidecar** 的操作，保留 **Pinned Clip** 与 **Snippet**。
 _Avoid_: 清空历史记录, 清空文件夹, 清空全部
