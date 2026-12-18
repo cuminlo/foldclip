@@ -28,10 +28,13 @@ apps/macos/dist/
 
 # Android / Gradle
 .gradle/
+.kotlin/
 build/
 **/build/
 local.properties
 *.iml
+*.apk
+*.aab
 .cxx/
 captures/
 

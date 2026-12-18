@@ -275,3 +275,168 @@ jobs:
             security delete-keychain "$KEYCHAIN_PATH"
           fi
 
+  android-build:
+    name: Android Build & Unit Tests
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
+      ANDROID_NDK_VERSION: "28.2.13676358"
+      CARGO_NDK_VERSION: "3.5.7"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
+
+      - name: Configure Android NDK
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          ndk_dir="$sdk_root/ndk/$ANDROID_NDK_VERSION"
+          test -d "$ndk_dir"
+          echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_dir" >> "$GITHUB_ENV"
+
+      - name: Record toolchain versions
+        id: versions
+        run: |
+          echo "rust=$(rustc --version | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "ndk=$(printf '%s' "$ANDROID_NDK_VERSION" | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "cargo_ndk=$(printf '%s' "$CARGO_NDK_VERSION" | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      # Cache the final arm64 .so and Kotlin bindings, not just Cargo's target dir.
+      # Exact key only (no restore-keys): never restore binaries built from different inputs or toolchains.
+      - name: Cache Android FFI .so and Kotlin bindings
+        id: android-ffi-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/android-ffi
+            build/android-bindings
+          key: android-ffi-arm64-api30-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/foldclip-core/src/**', 'core/foldclip-core/Cargo.toml', 'core/foldclip-ffi/src/**', 'core/foldclip-ffi/Cargo.toml', 'core/foldclip-ffi/uniffi.toml', 'core/foldclip-ffi/uniffi-bindgen.rs', 'core/Cargo.toml', 'core/Cargo.lock', 'scripts/gen-bindings.sh') }}-${{ steps.versions.outputs.rust }}-${{ steps.versions.outputs.ndk }}-${{ steps.versions.outputs.cargo_ndk }}
+
+      - name: Cache Rust dependencies and target
+        if: steps.android-ffi-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "core -> target"
+          shared-key: android-arm64-api30
+
+      - name: Install pinned cargo-ndk
+        if: steps.android-ffi-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+
+      - name: Build Android arm64 FFI and Kotlin bindings
+        if: steps.android-ffi-cache.outputs.cache-hit != 'true'
+        working-directory: core
+        run: |
+          set -euo pipefail
+          cargo ndk --version | grep -q "$CARGO_NDK_VERSION"
+          mkdir -p "$GITHUB_WORKSPACE/build/android-ffi" "$GITHUB_WORKSPACE/build/android-bindings/kotlin"
+          CARGO_PROFILE_RELEASE_STRIP=none cargo ndk -t arm64-v8a -p 30 \
+            -o "$GITHUB_WORKSPACE/build/android-ffi" \
+            build --locked --release -p foldclip-ffi --lib
+          "$GITHUB_WORKSPACE/scripts/gen-bindings.sh" kotlin "$GITHUB_WORKSPACE/build/android-bindings/kotlin"
+
+      # Also runs on cache hit so stale or partially restored cache entries cannot proceed silently.
+      - name: Verify Android FFI artifacts
+        run: |
+          set -euo pipefail
+          library="build/android-ffi/arm64-v8a/libfoldclip_ffi.so"
+          bindings="build/android-bindings/kotlin/uniffi/foldclip_ffi/foldclip_ffi.kt"
+          test -s "$library"
+          test -s "$bindings"
+          file "$library" | grep -q "ARM aarch64"
+
+      - name: Prepare Android signing
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::warning::Android signing secrets are not fully configured; falling back to debug signing."
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keystore_path="$RUNNER_TEMP/foldclip-android.keystore"
+          # Publish the path before decoding so the always() cleanup can remove a partial file.
+          echo "keystore_path=$keystore_path" >> "$GITHUB_OUTPUT"
+          rm -f "$keystore_path"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          test -s "$keystore_path"
+
+      - name: Run Android unit tests and build debug APK
+        working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Verify debug APK signer
+        working-directory: apps/android
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          apksigner="$sdk_root/build-tools/36.0.0/apksigner"
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -x "$apksigner"
+          test -s "$apk"
+          certs=$("$apksigner" verify --verbose --print-certs "$apk")
+          printf '%s\n' "$certs"
+          actual=$(printf '%s\n' "$certs" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[:[:space:]]/, "", $2); print tolower($2); exit}')
+          test -n "$actual"
+          if [ -n "$KEYSTORE_PATH" ]; then
+            expected=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | awk -F': ' '/SHA256:/ {gsub(/[:[:space:]]/, "", $2); print tolower($2); exit}')
+            test -n "$expected"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::APK is not signed with the configured Android keystore"
+              exit 1
+            fi
+            echo "APK signer matches configured Android keystore"
+          else
+            echo "APK uses default debug signer (no Android signing secrets configured)"
+          fi
+
+      - name: Upload Android debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-apk-arm64
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Remove Android keystore
+        if: always()
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+        run: |
+          if [ -n "$KEYSTORE_PATH" ] && [ -e "$KEYSTORE_PATH" ]; then
+            rm -f "$KEYSTORE_PATH"
+          fi
+

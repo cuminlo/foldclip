@@ -1,0 +1,14 @@
+# UniFFI 0.33's Kotlin generator emits error variants with a `message` field verbatim, which
+# conflicts with `kotlin.Exception.message` and fails Kotlin compilation. Rename those fields in
+# the Kotlin bindings only; Swift and the Rust API are unchanged.
+[bindings.kotlin.rename]
+"CoreError.Io.message" = "detail"
+"CoreError.InvalidPath.message" = "detail"
+"CoreError.InvalidConfig.message" = "detail"
+"CoreError.InvalidImage.message" = "detail"
+"CoreError.NotFound.message" = "detail"
+"CoreError.AlreadyExists.message" = "detail"
+"CoreError.InvalidInput.message" = "detail"
+"CoreError.InvalidUtf8.message" = "detail"
+"CoreError.LocalCache.message" = "detail"
+"CoreError.Serialization.message" = "detail"
