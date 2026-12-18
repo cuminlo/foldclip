@@ -43,7 +43,7 @@ _Avoid_: 分段, 历史分组
 _Avoid_: 代码片段, 模板
 
 **Placeholder Title**（占位标题）:
-通过 App 新建 **Snippet** 时自动赋予的临时标题，表示用户尚未命名；一旦被真实标题取代，由它派生的文件名随之让位。
+通过 App 新建 **Snippet** 时自动赋予的临时标题，表示用户尚未命名；它与其他标题一样，保存后被文件名跟随。
 _Avoid_: 默认标题, untitled snippet
 
 **Snippet Group**（片段分组）:

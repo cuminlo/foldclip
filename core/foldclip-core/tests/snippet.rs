@@ -253,27 +253,45 @@ fn update_snippet_renames_placeholder_filename_to_the_first_real_title() {
 }
 
 #[test]
-fn update_snippet_renames_every_placeholder_variant_but_never_user_named_files() {
-    // (seeded filename under `snippets/`, saved title, resulting filename)
+fn update_snippet_renames_the_file_to_follow_every_title_change() {
+    // (seeded filename under `snippets/`, saved title, resulting filename, `title:` alias)
     let cases = [
-        ("未命名片段-2.md", "理解问题1", "理解问题1.md"),
-        ("未命名片段 (2).md", "理解问题1", "理解问题1.md"),
-        ("snippet.md", "理解问题1", "理解问题1.md"),
-        ("snippet-3.txt", "理解问题1", "理解问题1.txt"),
-        ("03_未命名片段.md", "理解问题1", "03_理解问题1.md"),
-        ("未命名片段技巧.md", "理解问题1", "未命名片段技巧.md"),
-        ("01_工作邮箱.md", "理解问题1", "01_工作邮箱.md"),
-        ("snippet-2final.md", "理解问题1", "snippet-2final.md"),
-        // A user-named file does not become a placeholder because its title now is one.
-        ("01_工作邮箱.md", "未命名片段", "01_工作邮箱.md"),
-        // A title differing from the placeholder stem only by letter case keeps the file: on a
+        // Placeholder filenames are the first instance of the rule, not a special case.
+        ("未命名片段-2.md", "理解问题1", "理解问题1.md", None),
+        ("未命名片段 (2).md", "理解问题1", "理解问题1.md", None),
+        ("snippet.md", "理解问题1", "理解问题1.md", None),
+        ("snippet-3.txt", "理解问题1", "理解问题1.txt", None),
+        ("03_未命名片段.md", "理解问题1", "03_理解问题1.md", None),
+        // A file the user named follows its title too (ADR 0007, revised): the explicit order
+        // rides along as the `NN_` prefix and the extension is kept.
+        ("未命名片段技巧.md", "理解问题1", "理解问题1.md", None),
+        (
+            "01_工作邮箱.md",
+            "工作邮箱（公司）",
+            "01_工作邮箱（公司）.md",
+            None,
+        ),
+        ("notes.txt", "Hello", "Hello.txt", None),
+        // Renaming to the placeholder title is just another title change.
+        ("01_工作邮箱.md", "未命名片段", "01_未命名片段.md", None),
+        // Characters a filename cannot carry become `-`; the alias keeps the real title.
+        ("notes.md", "a/b", "a-b.md", Some("a/b")),
+        // An unchanged title whose filename already expresses it never renames, with or without
+        // an explicit order prefix; a stale collision suffix heals once the plain name is free.
+        ("01_工作邮箱.md", "工作邮箱", "01_工作邮箱.md", None),
+        ("工作邮箱.md", "工作邮箱", "工作邮箱.md", None),
+        ("查询-2.md", "查询", "查询.md", None),
+        // A target differing from the current name only by letter case keeps the file: on a
         // case-insensitive volume the "renamed" path is the same entry, so deleting the old
-        // name would delete the body.
-        ("snippet.md", "Snippet", "snippet.md"),
-        ("03_snippet.md", "SNIPPET", "03_snippet.md"),
+        // name would delete the body. Any script, not just ASCII.
+        ("snippet.md", "Snippet", "snippet.md", Some("Snippet")),
+        ("03_snippet.md", "SNIPPET", "03_snippet.md", Some("SNIPPET")),
+        ("Work.md", "work", "Work.md", Some("work")),
+        ("Дома.md", "дома", "Дома.md", Some("дома")),
+        ("Éclair.md", "éclair", "Éclair.md", Some("éclair")),
     ];
 
-    for (seed, title, expected) in cases {
+    for (seed, title, expected, alias) in cases {
         let temp = TempDir::new().expect("create temp dir");
         let folder = SyncFolder::init(temp.path()).expect("init sync folder");
         let rel = format!("snippets/{seed}");
@@ -294,35 +312,34 @@ fn update_snippet_renames_every_placeholder_variant_but_never_user_named_files()
         assert_eq!(updated.summary.title, title, "{seed}");
         let on_disk = fs::read_to_string(folder.root().join(&expected_rel)).expect("read result");
         assert_eq!(parse_snippet_content(&on_disk).body, "body\n", "{seed}");
-
-        let title_alias = parse_snippet_content(&on_disk)
-            .frontmatter
-            .and_then(|fm| fm.title);
+        assert_eq!(
+            parse_snippet_content(&on_disk)
+                .frontmatter
+                .and_then(|fm| fm.title)
+                .as_deref(),
+            alias,
+            "{seed}: {on_disk}"
+        );
         if seed == expected {
-            // User-named file: path unchanged, Frontmatter carries the title alias.
-            assert_eq!(title_alias.as_deref(), Some(title), "{seed}");
             assert!(folder.root().join(&rel).exists(), "{seed}");
         } else {
-            // Placeholder yields to the title: no frontmatter needed once the filename says it.
-            assert!(title_alias.is_none(), "{seed}: {on_disk}");
             assert!(!folder.root().join(&rel).exists(), "{seed}");
         }
     }
 }
 
 #[test]
-fn update_snippet_placeholder_rename_uses_allocator_for_collisions_and_unsafe_characters() {
+fn update_snippet_rename_uses_allocator_for_collisions() {
     let temp = TempDir::new().expect("create temp dir");
     let folder = SyncFolder::init(temp.path()).expect("init sync folder");
     let dir = folder.snippets_dir();
     atomic_write(&dir.join("理解问题1.md"), b"existing\n").expect("write collision");
-    atomic_write(&dir.join("未命名片段.md"), b"mine\n").expect("write placeholder");
-    atomic_write(&dir.join("snippet.txt"), b"plain\n").expect("write txt placeholder");
+    atomic_write(&dir.join("查询.md"), b"mine\n").expect("write seed");
 
     // A taken name gets the allocator's `-2` suffix and keeps the title as a Frontmatter alias.
     let collided = update_snippet(
         &folder,
-        "snippets/未命名片段.md",
+        "snippets/查询.md",
         &UpdateSnippetRequest {
             title: Some("理解问题1".to_owned()),
             ..UpdateSnippetRequest::new()
@@ -339,17 +356,43 @@ fn update_snippet_placeholder_rename_uses_allocator_for_collisions_and_unsafe_ch
             .as_deref(),
         Some("理解问题1")
     );
+    assert_eq!(parse_snippet_content(&on_disk).body, "mine\n");
     assert_eq!(
         fs::read_to_string(dir.join("理解问题1.md")).expect("read existing"),
         "existing\n"
     );
-    assert!(!dir.join("未命名片段.md").exists());
+    assert!(!dir.join("查询.md").exists());
+
+    // Re-saving the same title while the collision stands keeps the suffixed name: no churn.
+    let again = update_snippet(
+        &folder,
+        "snippets/理解问题1-2.md",
+        &UpdateSnippetRequest {
+            title: Some("理解问题1".to_owned()),
+            body: Some("edited\n".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("re-save collided");
+    assert_eq!(again.summary.relative_path, "snippets/理解问题1-2.md");
+    assert_eq!(
+        fs::read_to_string(dir.join("理解问题1-2.md")).expect("read"),
+        "---\ntitle: 理解问题1\n---\nedited\n"
+    );
+}
+
+#[test]
+fn update_snippet_rename_sanitizes_unsafe_characters_and_keeps_the_extension() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let dir = folder.snippets_dir();
+    atomic_write(&dir.join("notes.txt"), b"plain\n").expect("write seed");
 
     // Characters that cannot live in a filename become `-`; the `.txt` extension survives.
     let unsafe_title = "a/b\\c:d*e?f\"g<h>i|j";
     let sanitized = update_snippet(
         &folder,
-        "snippets/snippet.txt",
+        "snippets/notes.txt",
         &UpdateSnippetRequest {
             title: Some(unsafe_title.to_owned()),
             ..UpdateSnippetRequest::new()
@@ -367,18 +410,19 @@ fn update_snippet_placeholder_rename_uses_allocator_for_collisions_and_unsafe_ch
         .expect("title alias");
     assert_eq!(fm.title.as_deref(), Some(unsafe_title));
     assert_eq!(fm.order, None);
+    assert!(!dir.join("notes.txt").exists());
 }
 
 #[test]
-fn update_snippet_placeholder_rename_carries_explicit_order_as_prefix() {
+fn update_snippet_rename_carries_explicit_order_as_prefix() {
     let temp = TempDir::new().expect("create temp dir");
     let folder = SyncFolder::init(temp.path()).expect("init sync folder");
     let dir = folder.snippets_dir();
-    atomic_write(&dir.join("未命名片段.md"), b"---\norder: 3\n---\nbody\n").expect("write seed");
+    atomic_write(&dir.join("查询.md"), b"---\norder: 3\n---\nbody\n").expect("write seed");
 
     let updated = update_snippet(
         &folder,
-        "snippets/未命名片段.md",
+        "snippets/查询.md",
         &UpdateSnippetRequest {
             title: Some("理解问题1".to_owned()),
             ..UpdateSnippetRequest::new()
@@ -394,6 +438,7 @@ fn update_snippet_placeholder_rename_carries_explicit_order_as_prefix() {
         "{on_disk}"
     );
     assert_eq!(parse_snippet_content(&on_disk).body, "body\n");
+    assert!(!dir.join("查询.md").exists());
 }
 
 #[test]
@@ -438,6 +483,126 @@ fn update_snippet_self_heals_legacy_placeholder_on_body_only_save_but_never_with
     let on_disk = fs::read_to_string(dir.join("理解问题1.md")).expect("read");
     assert_eq!(on_disk, "new\n");
     assert!(!dir.join("未命名片段.md").exists());
+}
+
+#[test]
+fn update_snippet_follows_every_title_change_of_an_app_created_snippet() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Mihomo"))
+        .expect("create group");
+    let created = create_snippet(
+        &folder,
+        &CreateSnippetRequest::new(&group.id, "查询", "hello\n"),
+    )
+    .expect("create snippet");
+    assert_eq!(
+        created.summary.relative_path,
+        format!("{}/查询.md", group.id)
+    );
+
+    let renamed = update_snippet(
+        &folder,
+        &created.summary.relative_path,
+        &UpdateSnippetRequest {
+            title: Some("查询并优化".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("rename to the second title");
+    assert_eq!(
+        renamed.summary.relative_path,
+        format!("{}/查询并优化.md", group.id)
+    );
+    assert_eq!(renamed.body, "hello\n");
+    assert_eq!(
+        fs::read_to_string(folder.root().join(&renamed.summary.relative_path))
+            .expect("read renamed"),
+        "hello\n",
+        "no title alias once the filename says it"
+    );
+    assert!(!folder.root().join(&created.summary.relative_path).exists());
+
+    let again = update_snippet(
+        &folder,
+        &renamed.summary.relative_path,
+        &UpdateSnippetRequest {
+            title: Some("查询并优化 DNS".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("rename to the third title");
+    assert_eq!(
+        again.summary.relative_path,
+        format!("{}/查询并优化 DNS.md", group.id)
+    );
+    assert!(!folder.root().join(&renamed.summary.relative_path).exists());
+}
+
+#[test]
+fn update_snippet_self_heals_a_legacy_title_alias_on_the_next_save_that_carries_the_title() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let dir = folder.snippets_dir();
+    // What earlier builds wrote for a user-named file whose title changed: the filename
+    // stays, the title lives in Frontmatter.
+    atomic_write(
+        &dir.join("查询.md"),
+        "---\ntitle: 查询并优化\n---\nold\n".as_bytes(),
+    )
+    .expect("write legacy");
+
+    // A save without a title never renames: the alias stays as it is.
+    let body_only = update_snippet(
+        &folder,
+        "snippets/查询.md",
+        &UpdateSnippetRequest {
+            body: Some("edited\n".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("body-only save");
+    assert_eq!(body_only.summary.relative_path, "snippets/查询.md");
+    assert_eq!(
+        fs::read_to_string(dir.join("查询.md")).expect("read"),
+        "---\ntitle: 查询并优化\n---\nedited\n"
+    );
+
+    // The next save that carries the title (even unchanged, as the App re-sends it) makes the
+    // filename follow it; the alias disappears with the old name.
+    let healed = update_snippet(
+        &folder,
+        "snippets/查询.md",
+        &UpdateSnippetRequest {
+            title: Some("查询并优化".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("heal legacy alias");
+    assert_eq!(healed.summary.relative_path, "snippets/查询并优化.md");
+    assert_eq!(healed.summary.title, "查询并优化");
+    assert_eq!(
+        fs::read_to_string(dir.join("查询并优化.md")).expect("read"),
+        "edited\n"
+    );
+    assert!(!dir.join("查询.md").exists());
+
+    // From then on the name expresses the title and the same save is a plain write.
+    let settled = update_snippet(
+        &folder,
+        "snippets/查询并优化.md",
+        &UpdateSnippetRequest {
+            title: Some("查询并优化".to_owned()),
+            body: Some("again\n".to_owned()),
+            ..UpdateSnippetRequest::new()
+        },
+    )
+    .expect("settled save");
+    assert_eq!(settled.summary.relative_path, "snippets/查询并优化.md");
+    assert_eq!(
+        fs::read_to_string(dir.join("查询并优化.md")).expect("read"),
+        "again\n"
+    );
 }
 
 #[test]

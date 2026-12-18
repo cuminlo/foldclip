@@ -642,6 +642,11 @@ fn snippet_crud_round_trip_emits_snippets_changed() {
         .expect("update snippet");
     assert_eq!(updated.summary.title, "Closing");
     assert_eq!(updated.body, "Cheers");
+    assert!(
+        updated.summary.relative_path.ends_with("/Closing.md"),
+        "a title change renames the file: {}",
+        updated.summary.relative_path
+    );
 
     let groups = harness.engine.list_snippet_groups().expect("groups");
     assert_eq!(groups.len(), 1);
@@ -655,7 +660,11 @@ fn snippet_crud_round_trip_emits_snippets_changed() {
     assert_eq!(
         count_matches(&events, |e| matches!(
             e,
-            CoreEvent::SnippetsChanged { added: 1, .. }
+            CoreEvent::SnippetsChanged {
+                added: 1,
+                updated: 0,
+                removed: 0
+            }
         )),
         1,
         "snippet creation reports one addition; an empty group has no snippet rows to count"
@@ -663,19 +672,20 @@ fn snippet_crud_round_trip_emits_snippets_changed() {
     assert_eq!(
         count_matches(&events, |e| matches!(
             e,
-            CoreEvent::SnippetsChanged { updated: 1, .. }
+            CoreEvent::SnippetsChanged { added: 1, updated: 0, removed: 1 }
         )),
-        1
+        1,
+        "a title change renames the file; the reconcile diff keys snippets by path, so it reports one addition and one removal"
     );
 
     harness
         .engine
-        .delete_snippet(snippet.summary.relative_path.clone())
+        .delete_snippet(updated.summary.relative_path.clone())
         .expect("delete snippet");
     assert!(matches!(
         harness
             .engine
-            .read_snippet(snippet.summary.relative_path.clone()),
+            .read_snippet(updated.summary.relative_path.clone()),
         Err(CoreError::NotFound { .. })
     ));
     harness
@@ -699,7 +709,7 @@ fn snippet_crud_round_trip_emits_snippets_changed() {
 }
 
 #[test]
-fn placeholder_snippet_title_yields_to_the_first_real_title_through_ffi() {
+fn snippet_filename_follows_the_title_through_ffi() {
     let harness = open_engine();
     harness.listener.take();
 
@@ -754,6 +764,27 @@ fn placeholder_snippet_title_yields_to_the_first_real_title_through_ffi() {
     assert_eq!(hits.snippets.len(), 1);
     assert_eq!(hits.snippets[0].title, "理解问题1");
     assert_eq!(hits.snippets[0].relative_path, "snippets/理解问题1.md");
+
+    // A second title change renames again: the file follows every title, not just the first.
+    let renamed_again = harness
+        .engine
+        .update_snippet(
+            updated.summary.relative_path.clone(),
+            UpdateSnippetRequest {
+                title: Some("理解问题2".into()),
+                body: None,
+                order: OrderUpdate::Keep,
+                enabled: None,
+            },
+        )
+        .expect("rename again");
+    assert_eq!(renamed_again.summary.relative_path, "snippets/理解问题2.md");
+    assert!(matches!(
+        harness
+            .engine
+            .read_snippet(updated.summary.relative_path.clone()),
+        Err(CoreError::NotFound { .. })
+    ));
 }
 
 #[test]

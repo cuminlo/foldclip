@@ -19,7 +19,7 @@ English index of Foldclip's technical documentation. The technical documents the
 - [ADR 0004 — Static snippets with whitelist frontmatter](adr/0004-static-snippets-with-whitelist-frontmatter.md)
 - [ADR 0005 — Android sideload and hybrid capture](adr/0005-android-sideload-and-hybrid-capture.md)
 - [ADR 0006 — Local-only file clip](adr/0006-local-only-file-clip.md)
-- [ADR 0007 — Placeholder snippet filename yields to title](adr/0007-placeholder-snippet-filename-yields-to-title.md)
+- [ADR 0007 — Snippet filename follows title](adr/0007-placeholder-snippet-filename-yields-to-title.md)
 
 ## Product and development
 

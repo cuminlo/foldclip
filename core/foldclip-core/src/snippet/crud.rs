@@ -9,8 +9,8 @@ use super::path::{
     allocate_unique_snippet_filename, allocate_unique_snippet_filename_with_ext,
     build_group_metadata_override, default_group_order_and_name, format_prefixed_name,
     normalize_group_dir_under_snippets, normalize_snippet_relative_path, parse_snippet_filename,
-    placeholder_snippet_base, read_bounded_utf8_file, require_non_blank, sanitize_fs_segment,
-    snippet_filename_stem, DEFAULT_GROUP_FALLBACK_DIR, SNIPPET_READ_LIMIT_BYTES,
+    read_bounded_utf8_file, require_non_blank, sanitize_fs_segment, snippet_filename_stem,
+    DEFAULT_GROUP_FALLBACK_DIR, SNIPPET_READ_LIMIT_BYTES,
 };
 use super::scan::{
     build_snippet_from_parsed, count_direct_snippets_in_dir, read_snippet,
@@ -319,11 +319,13 @@ pub fn create_snippet(
 /// Updates an existing `Snippet` file using atomic write and the restraint rule.
 ///
 /// The file is renamed (through the same allocator as [`create_snippet`], keeping the original
-/// extension and any explicit order as an `NN_` prefix) when the request carries a title and the
-/// current filename stem is a placeholder (see [`super::PLACEHOLDER_SNIPPET_TITLE`]), or when
-/// the order is cleared on a filename with a numeric prefix. Files the user named themselves keep their
-/// name and only receive a Frontmatter `title` alias. The returned `summary.relative_path` is
-/// always the path the file ends up at.
+/// extension and any explicit order as an `NN_` prefix) whenever the request carries a title
+/// that the current filename does not express, placeholder-named or user-named alike (ADR
+/// 0007, revised): a legacy Frontmatter `title:` alias therefore heals on the next save that
+/// re-sends it, while a save without a title never renames. The order being cleared on a
+/// filename with a numeric prefix renames too. A name that differs from the target only by
+/// letter case is kept, and a `-N` suffix from a collision leaves the title as a Frontmatter
+/// alias. The returned `summary.relative_path` is always the path the file ends up at.
 ///
 /// # Errors
 ///
@@ -356,16 +358,18 @@ pub fn update_snippet(
         .and_then(|n| n.to_str())
         .ok_or_else(|| FoldclipError::InvalidPath(format!("invalid filename: {normalized_rel}")))?;
     let (filename_order, filename_title) = parse_snippet_filename(filename);
-    let placeholder_base = placeholder_snippet_base(&filename_title);
+    let current_title = parsed
+        .frontmatter
+        .as_ref()
+        .and_then(|fm| fm.title.as_deref())
+        .unwrap_or(filename_title.as_str());
 
-    let next_title = match &request.title {
-        Some(title) => require_non_blank(title, "snippet title")?.to_owned(),
-        None => parsed
-            .frontmatter
-            .as_ref()
-            .and_then(|fm| fm.title.clone())
-            .unwrap_or(filename_title),
-    };
+    let requested_title = request
+        .title
+        .as_deref()
+        .map(|title| require_non_blank(title, "snippet title"))
+        .transpose()?;
+    let next_title = requested_title.unwrap_or(current_title).to_owned();
 
     let existing_explicit_order = parsed
         .frontmatter
@@ -394,15 +398,16 @@ pub fn update_snippet(
     let mut target_full_path = full_path.clone();
 
     // Two reasons to rename, both through the one allocator:
-    // - a placeholder filename (`未命名片段.md`, `snippet-2.txt`, `03_未命名片段.md`, …) yields
-    //   to the first title saved from the App that differs from the file's own placeholder stem
-    //   (ADR 0007: the rule constrains the filename, not the title);
+    // - the request carries a title the filename does not express (ADR 0007, revised): the
+    //   filename follows every title, so a placeholder filename (`未命名片段.md`,
+    //   `snippet-2.txt`, `03_未命名片段.md`, …) is merely the first instance of the rule and
+    //   a legacy `title:` alias heals on the next save that re-sends its title;
     // - clearing the order on a filename with a numeric prefix (e.g. `01_foo.md`) renames away the
     //   prefix so the cleared order persists across re-scans.
-    let placeholder_yields = request.title.is_some()
-        && placeholder_base.is_some_and(|base| snippet_filename_stem(&next_title) != base);
+    let title_changed =
+        requested_title.is_some_and(|title| snippet_filename_stem(title) != filename_title);
     let clears_prefix = matches!(request.order, OrderUpdate::Clear) && filename_order.is_some();
-    if placeholder_yields || clears_prefix {
+    if title_changed || clears_prefix {
         if let Some(parent_dir) = full_path.parent() {
             let ext = Path::new(filename)
                 .extension()
@@ -415,10 +420,15 @@ pub fn update_snippet(
                 ext,
                 Some(filename),
             )?;
-            // A name differing only by letter case (`snippet.md` → `Snippet.md`) is the same
-            // directory entry on a case-insensitive volume: renaming there and deleting the
-            // old name would delete the body, so it stays put and gets a `title:` alias.
-            if !renamed.eq_ignore_ascii_case(filename) {
+            // A name differing from the current one only by letter case (any script:
+            // `snippet.md` → `Snippet.md`, `Дома.md` → `дома.md`) is the same directory entry
+            // on a case-insensitive volume, and so is any name that already resolves there
+            // (a Unicode-normalization variant, a case variant of another file). Renaming
+            // there and deleting the old name would delete a body, so the file stays put and
+            // gets a `title:` alias.
+            let same_entry = renamed.to_lowercase() == filename.to_lowercase()
+                || fs::symlink_metadata(parent_dir.join(&renamed)).is_ok();
+            if !same_entry {
                 target_rel = match normalized_rel.rsplit_once('/') {
                     Some((prefix, _)) => format!("{prefix}/{renamed}"),
                     None => renamed,
