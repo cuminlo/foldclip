@@ -14,6 +14,16 @@ import com.foldclip.app.R
 import uniffi.foldclip_ffi.ClipKind
 import kotlin.math.roundToInt
 
+/** Resolves a theme color attribute without tying raw views to Compose. */
+internal fun themeColor(context: Context, attr: Int, fallback: Int): Int {
+    val values = context.obtainStyledAttributes(intArrayOf(attr))
+    return try {
+        values.getColor(0, fallback)
+    } finally {
+        values.recycle()
+    }
+}
+
 /** Builds section headers and rows for the overlay mini panel. */
 internal class OverlayPanelRenderer(
     private val context: Context,
@@ -93,7 +103,7 @@ internal class OverlayPanelRenderer(
         textSize = 14f
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
-        setTextColor(0xFF1F1B16.toInt())
+        setTextColor(themeColor(context, android.R.attr.textColorPrimary, 0xFF1F1B16.toInt()))
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
