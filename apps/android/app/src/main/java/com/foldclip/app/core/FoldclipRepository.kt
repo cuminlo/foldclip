@@ -1,16 +1,19 @@
 package com.foldclip.app.core
 
+import uniffi.foldclip_ffi.ClipWriteOutcome
 import uniffi.foldclip_ffi.CreateSnippetGroupRequest
 import uniffi.foldclip_ffi.CreateSnippetRequest
 import uniffi.foldclip_ffi.OrderUpdate
 import uniffi.foldclip_ffi.PromoteClipOutcome
 import uniffi.foldclip_ffi.SearchScope
+import uniffi.foldclip_ffi.SidecarOption
 import uniffi.foldclip_ffi.Snippet
 import uniffi.foldclip_ffi.SnippetGroup
 import uniffi.foldclip_ffi.SnippetSummary
 import uniffi.foldclip_ffi.SyncConfig
 import uniffi.foldclip_ffi.UpdateSnippetGroupRequest
 import uniffi.foldclip_ffi.UpdateSnippetRequest
+import uniffi.foldclip_ffi.WriteClipOptions
 import uniffi.foldclip_ffi.placeholderSnippetTitle
 
 /** Text to put on the clipboard plus the path it was read from (which may have moved after promotion). */
@@ -38,6 +41,19 @@ class FoldclipRepository(
     suspend fun pinClip(path: String) = runner.call { it.pinClip(path) }
     suspend fun unpinClip(path: String) = runner.call { it.unpinClip(path) }
     suspend fun deleteClip(path: String): CoreResult<Unit> = runner.call { it.deleteClip(path) }
+
+    /** Captures [text] through the core, which owns naming, dedup and replacement rules. */
+    suspend fun writeTextClip(text: String): CoreResult<ClipWriteOutcome> = runner.call {
+        it.writeTextClip(text, clipWriteOptions())
+    }
+
+    /** Captures encoded image [bytes] through the core, which owns naming, validation and dedup. */
+    suspend fun writeImageClip(bytes: ByteArray): CoreResult<ClipWriteOutcome> = runner.call {
+        it.writeImageClip(bytes, clipWriteOptions())
+    }
+
+    private fun clipWriteOptions(): WriteClipOptions =
+        WriteClipOptions(createdAtMs = null, sidecar = SidecarOption.Disabled)
 
     /** Promotes the clip when [moveToTopOnPaste] is on, then reads the text from wherever it landed. */
     suspend fun textForCopy(path: String, moveToTopOnPaste: Boolean): CoreResult<TextForCopy> = runner.call { session ->

@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.foldclip.app.core.ClipboardCaptureRegistry
+import com.foldclip.app.core.ClipboardFingerprint
 import com.foldclip.app.core.ImageFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,10 +17,16 @@ import java.io.File
 object ClipboardWriter {
     fun copyText(context: Context, text: String) {
         clipboard(context).setPrimaryClip(ClipData.newPlainText(LABEL, text))
+        ClipboardCaptureRegistry.guard.recordSelfWrite(ClipboardFingerprint.text(text))
     }
 
-    fun copyImage(context: Context, uri: Uri) {
+    fun copyImage(context: Context, uri: Uri, bytes: ByteArray? = null) {
         clipboard(context).setPrimaryClip(ClipData.newUri(context.contentResolver, LABEL, uri))
+        val fingerprints = buildList {
+            add(ClipboardFingerprint.imageUri(uri.toString()))
+            if (bytes != null) add(ClipboardFingerprint.image(bytes))
+        }
+        ClipboardCaptureRegistry.guard.recordSelfWrite(*fingerprints.toTypedArray())
     }
 
     private fun clipboard(context: Context): ClipboardManager = context.getSystemService(ClipboardManager::class.java)

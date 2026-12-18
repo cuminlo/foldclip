@@ -2,6 +2,7 @@ package com.foldclip.app.core
 
 import uniffi.foldclip_ffi.ClipKind
 import uniffi.foldclip_ffi.ClipSummary
+import uniffi.foldclip_ffi.ClipWriteOutcome
 import uniffi.foldclip_ffi.ClipZone
 import uniffi.foldclip_ffi.ConfigSnapshot
 import uniffi.foldclip_ffi.DisplayConfig
@@ -22,6 +23,7 @@ import uniffi.foldclip_ffi.SyncConfig
 import uniffi.foldclip_ffi.SyncFolderStats
 import uniffi.foldclip_ffi.UpdateSnippetGroupRequest
 import uniffi.foldclip_ffi.UpdateSnippetRequest
+import uniffi.foldclip_ffi.WriteClipOptions
 
 /** Plain UniFFI records for JVM tests; constructing them never touches the native library. */
 object TestFixtures {
@@ -136,6 +138,8 @@ open class StubCoreSession(
     override fun unpinClip(path: String): MovedClip = unused()
     override fun deleteClip(path: String) = unused()
     override fun promoteHistoryClip(path: String): PromoteClipOutcome = unused()
+    override fun writeTextClip(text: String, options: WriteClipOptions): ClipWriteOutcome = unused()
+    override fun writeImageClip(bytes: ByteArray, options: WriteClipOptions): ClipWriteOutcome = unused()
     override fun listSnippetGroups(): List<SnippetGroup> = unused()
     override fun listSnippets(): List<Snippet> = unused()
     override fun readSnippet(path: String): Snippet = unused()
