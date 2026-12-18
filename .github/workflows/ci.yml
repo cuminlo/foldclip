@@ -183,7 +183,7 @@ jobs:
             build/macos-ffi
             apps/macos/Vendor/FoldclipFFI.xcframework
             apps/macos/Sources/FoldclipCoreBridge/Generated/foldclip_ffi.swift
-          key: macos-ffi-arm64-dt14-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/foldclip-core/**', 'core/foldclip-ffi/**', 'core/Cargo.toml', 'core/Cargo.lock', 'scripts/build-macos-xcframework.sh') }}-${{ steps.versions.outputs.rust }}-${{ steps.versions.outputs.xcode }}
+          key: macos-ffi-arm64-dt14-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/foldclip-core/src/**', 'core/foldclip-core/Cargo.toml', 'core/foldclip-ffi/src/**', 'core/foldclip-ffi/Cargo.toml', 'core/foldclip-ffi/uniffi-bindgen.rs', 'core/Cargo.toml', 'core/Cargo.lock', 'scripts/build-macos-xcframework.sh') }}-${{ steps.versions.outputs.rust }}-${{ steps.versions.outputs.xcode }}
 
       - name: Cache Rust dependencies and target
         if: steps.ffi-cache.outputs.cache-hit != 'true'
