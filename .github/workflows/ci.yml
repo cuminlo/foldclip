@@ -346,7 +346,7 @@ jobs:
           set -euo pipefail
           cargo ndk --version | grep -q "$CARGO_NDK_VERSION"
           mkdir -p "$GITHUB_WORKSPACE/build/android-ffi" "$GITHUB_WORKSPACE/build/android-bindings/kotlin"
-          CARGO_PROFILE_RELEASE_STRIP=none cargo ndk -t arm64-v8a -p 30 \
+          CARGO_PROFILE_RELEASE_STRIP=none cargo ndk -t arm64-v8a -P 30 \
             -o "$GITHUB_WORKSPACE/build/android-ffi" \
             build --locked --release -p foldclip-ffi --lib
           "$GITHUB_WORKSPACE/scripts/gen-bindings.sh" kotlin "$GITHUB_WORKSPACE/build/android-bindings/kotlin"
