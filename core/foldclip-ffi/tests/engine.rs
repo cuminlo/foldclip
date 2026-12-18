@@ -2126,7 +2126,7 @@ fn enabled_snippet_queries_filter_disabled_groups_and_items_while_full_lists_kee
             .list_snippets()
             .expect("list all snippets")
             .len(),
-        3
+        4
     );
 
     // Panel-facing enabled-only APIs hide disabled group & snippets and compute enabled counts.
