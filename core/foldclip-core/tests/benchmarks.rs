@@ -164,4 +164,22 @@ fn reconcile_and_query_guards() {
         megabytes(after_queries),
         megabytes(MEMORY_GUARD_BYTES)
     );
+
+    let mut gc_config = config;
+    gc_config.history.max_items = u32::try_from(CLIP_COUNT - 100).expect("gc limit fits u32");
+    gc_config.history.max_age_days = 0;
+    let gc_start = Instant::now();
+    let gc_report = cache
+        .run_gc_at(
+            &folder,
+            &gc_config,
+            BASE_MS + i64::try_from(CLIP_COUNT).expect("count fits i64") * 1_000 + 1_000,
+        )
+        .expect("gc 100 of 10000 clips");
+    let gc_elapsed = gc_start.elapsed();
+    assert_eq!(gc_report.clips_removed, 100);
+    println!(
+        "index-based gc (removing 100 of {CLIP_COUNT} clips): {:.2} ms",
+        gc_elapsed.as_secs_f64() * 1000.0
+    );
 }

@@ -522,6 +522,7 @@ impl WorkerContext {
     }
 
     fn run_gc_and_emit(&mut self) {
+        self.reload_config_if_needed(false);
         let _ = run_gc_with_listener(
             &self.folder,
             &self.cache,
