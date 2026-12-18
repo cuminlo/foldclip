@@ -5,7 +5,7 @@
 ## Crate 边界
 
 - `core/foldclip-core`：全部业务逻辑（文件命名、去重、解析、搜索、文件监听、Reconcile 与事件分发）。
-- `core/foldclip-ffi`：Mozilla UniFFI 桥接层，不包含业务逻辑；以 `CoreEngine` 对象 + `CoreEventListener` 外部 trait 向 macOS 客户端（以及规划中的 Android 客户端）导出能力。
+- `core/foldclip-ffi`：Mozilla UniFFI 桥接层，不包含业务逻辑；以 `CoreEngine` 对象 + `CoreEventListener` 外部 trait 向 macOS 与 Android 客户端导出能力。
 - `core/foldclip-cli`：本地端到端验证 CLI，仅组合调用 `foldclip-core` 的公共 API。
 
 ## `foldclip-core` 模块职责

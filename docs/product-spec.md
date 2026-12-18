@@ -131,13 +131,13 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 
 ## 4. Android 原生客户端规范（`apps/android/`）
 
-> **状态：核心客户端已实现（分阶段推进中）。** `apps/android/` 已包含 Material 3 Compose 应用：历史 / 片段 / 设置三个页签、Sync Folder 引导与切换、Local Cache、config.toml 读写、诊断与切回前台自动 **Reconcile**，全部经 `foldclip-ffi` 直接调用 Rust Core（Core 调用一律在后台线程执行，客户端不扫描或解析 **Sync Folder**）。剪贴板采集通道按 4.2 的分期说明陆续交付。
+> **状态：核心客户端与 5 条混合采集通道均已实现。** `apps/android/` 包含 Material 3 Compose 应用：历史 / 片段 / 设置三个页签、Sync Folder 引导与切换、Local Cache、config.toml 读写、诊断与切回前台自动 **Reconcile**，全部经 `foldclip-ffi` 直接调用 Rust Core（Core 调用一律在后台线程执行，客户端不扫描或解析 **Sync Folder**）。通道 1–3 默认可用；可选的悬浮球/悬浮面板（通道 4，需 `SYSTEM_ALERT_WINDOW`）与 Shizuku 后台监听（通道 5，默认关闭，未运行或未授权时无感回落普通模式）按需启用。
 
 > 本阶段 **File Clip** 仅在 macOS 端捕获、展示与粘贴；因 **File Clip** 不进入 **Sync Folder**，Android 端不受影响。
 
 ### 4.1 权限、目标版本与文件访问
 
-- **目标版本与架构**：Android 端约定 `minSdk = 30`（Android 11+），`compileSdk = targetSdk = 36`（Android 16）。日常开发与调试优先构建 `arm64-v8a` 并在真机验证，正式发版再按需扩展多 ABI。
+- **目标版本与架构**：Android 端约定 `minSdk = 30`（Android 11+），`compileSdk = targetSdk = 36`（Android 16）。CI 调试构建与正式 Release 当前均仅产出 `arm64-v8a` APK 并在真机验证；多 ABI 构建不在当前发布范围内。
 - **默认路径与开箱预填**：Android 默认 **Sync Folder** 为 `Documents/foldclip`（由 Kotlin 通过 `Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)/foldclip` 解析绝对路径后传给 `foldclip-ffi`）。
 - **权限申请与自定义**：首次启动引导申请 `MANAGE_EXTERNAL_STORAGE`（Android 11+ `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`），引导页预填上述默认路径，允许用户直接确认开用，或当场/后续在设置中自由更改为本地任意目录（如第三方同步文件夹），直接交由 Rust 核心进行原生读写与 `inotify` 监听。
 - **切换目录策略**：在设置中更改 **Sync Folder** 路径时，仅切换指向并初始化新目录（切换/重建 **Local Cache** 后触发 **Reconcile**），保留旧目录原封不动并提示用户如需合并可手动复制。
@@ -146,7 +146,7 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 
 由于 Android 10+ 限制普通后台进程静默读取剪贴板，客户端提供基础开箱通道与进阶可选通道：
 
-> **分期说明**：Android 客户端以完整 **5 条通道**为目标分阶段交付，而不是只交付 3 条通道的 MVP。当前阶段已落地应用外壳与完整的历史/片段/设置页面、Sync Folder 切换、Local Cache、config.toml、诊断与切回前台自动 **Reconcile**；采集通道 **1 + 2 + 3**（App 前台自动捕获、下拉快捷磁贴、系统分享菜单）随下一阶段交付，通道 **4**（悬浮球/悬浮面板）与通道 **5**（Shizuku 后台监听）随后跟进。各通道共用同一套 Core 调用与状态层（代码层预留扩展接口）。
+> **实现状态**：Android 客户端已交付完整 **5 条通道**的混合采集架构，而非仅提供 3 条通道的 MVP。通道 **1 + 2 + 3**（App 前台自动捕获、下拉快捷磁贴、系统分享菜单）开箱可用；通道 **4**（悬浮球/悬浮面板，需授予 `SYSTEM_ALERT_WINDOW`）与通道 **5**（Shizuku 后台监听，默认关闭，需运行并授权 Shizuku，未运行或权限被撤销时无感回落普通模式）为可选增强，撤销权限后应用应优雅降级、不崩溃。各通道共用同一套 Core 调用与状态层。
 
 | 通道 | 面向用户 | 触发机制与实现要点 |
 | :--- | :--- | :--- |

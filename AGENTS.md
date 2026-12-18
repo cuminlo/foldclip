@@ -2,11 +2,11 @@
 
 ## 项目概览
 
-Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** 已实现，**Android** 规划中），围绕**文件夹即数据库**（Folder-as-Database）模型构建。
+Foldclip 是一个跨平台的原生剪贴板与片段管理器（**macOS** 与 **Android** 均已实现），围绕**文件夹即数据库**（Folder-as-Database）模型构建。
 
 - **共享核心**：Rust（`core/`：`foldclip-core`、`foldclip-ffi`、`foldclip-cli`），使用 Mozilla UniFFI 绑定
 - **macOS 客户端**：原生 Swift / SwiftUI / AppKit（`apps/macos/`）
-- **Android 客户端（规划中）**：原生 Kotlin / Jetpack Compose（`apps/android/`，尚未实现）
+- **Android 客户端**：原生 Kotlin / Jetpack Compose（`apps/android/`，仅构建 `arm64-v8a`）
 
 ## 架构不变量
 

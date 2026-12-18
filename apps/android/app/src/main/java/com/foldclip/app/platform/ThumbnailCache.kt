@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Memory cache for disk thumbnails. Decoding happens on the IO dispatcher and is single-flight
- * per key; idle entries are evicted by [trimIdle] when the app goes to the background.
+ * per key; [clear] is called when the app goes to the background or receives a memory trim.
  */
 class ThumbnailCache(
     private val loader: (path: String, targetPx: Int) -> Bitmap? = ::decodeDiskThumbnail,
@@ -34,14 +34,9 @@ class ThumbnailCache(
         }
     }
 
-    suspend fun trimIdle() {
-        cache.trimIdle(IDLE_MS)
-    }
-
     fun clear() = cache.clear()
 
     companion object {
-        private const val IDLE_MS = 15_000L
         private const val MAX_BYTES = 24 * 1024 * 1024
 
         /** Decodes roughly [targetPx] wide without ever materializing the full-size image. */

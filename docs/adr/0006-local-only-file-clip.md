@@ -13,6 +13,6 @@ macOS 端支持捕获剪贴板中的本地文件复制（`public.file-url`，含
 
 ## Consequences
 
-- **Sync Folder** 保持 100% 跨平台纯净，规划中的 Android 端不受 macOS 路径污染；**File Clip** 仍由 `foldclip-core` 统一管理搜索（文件名 + 路径）、排序、去重、**Fold Group** 与 GC。
+- **Sync Folder** 保持 100% 跨平台纯净，Android 端不受 macOS 路径污染；**File Clip** 仍由 `foldclip-core` 统一管理搜索（文件名 + 路径）、排序、去重、**Fold Group** 与 GC。
 - **Reconcile** 扫描 **Sync Folder** 时保留 **Local Cache** 中的本机 **File Clip** 不误删；用户主动执行「重建本机缓存」或切换 **Sync Folder** 时，**File Clip** 随缓存一并清空。
 - 粘贴时校验原文件是否存在，多选文件任一缺失即阻断默认粘贴并提示，防止静默漏发；`Option + Enter` 始终可复制路径纯文本。

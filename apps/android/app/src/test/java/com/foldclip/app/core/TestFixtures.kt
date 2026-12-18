@@ -162,6 +162,7 @@ class FakeCoreSession : StubCoreSession() {
     val updateGroupRequests = mutableListOf<Pair<String, UpdateSnippetGroupRequest>>()
     var promoteOutcome: (String) -> PromoteClipOutcome = { PromoteClipOutcome.Skipped(it, PromoteSkipReason.ALREADY_CURRENT) }
     val textByPath = mutableMapOf<String, String>()
+    val snippetsByPath = mutableMapOf<String, Snippet>()
 
     override fun promoteHistoryClip(path: String): PromoteClipOutcome {
         calls += "promote:$path"
@@ -175,6 +176,11 @@ class FakeCoreSession : StubCoreSession() {
     override fun loadClipText(path: String): String {
         calls += "loadText:$path"
         return textByPath[path] ?: error("no text for $path")
+    }
+
+    override fun readSnippet(path: String): Snippet {
+        calls += "readSnippet:$path"
+        return snippetsByPath[path] ?: error("no snippet for $path")
     }
 
     override fun createSnippet(request: CreateSnippetRequest): Snippet {

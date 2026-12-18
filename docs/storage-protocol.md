@@ -2,7 +2,7 @@
 
 > 本规范定义 Foldclip **Sync Folder** 的全部磁盘布局、文件命名、元数据格式、手工文件兼容规则、防回环写入与多端同步一致性策略。术语定义见根目录 [`GLOSSARY.md`](../GLOSSARY.md)。
 
-> **平台状态**：Android 客户端目前处于规划中，尚未实现；文中与 Android 相关的路径、缓存与采集约定均为后续实现的协议规范。
+> **平台状态**：macOS 与 Android 客户端均已实现并遵守本协议；文中两端路径与缓存约定均为现行实现规范。
 
 ---
 
@@ -11,7 +11,7 @@
 Foldclip 开箱即用并提供各平台默认 **Sync Folder** 路径，同时支持用户在各端设置中自由指定任意本地文件夹作为 **Sync Folder**：
 
 - **macOS 默认路径**：`~/.config/foldclip`
-- **Android（规划中）默认路径**：`Documents/foldclip`（通过系统公共文档目录 `Environment.DIRECTORY_DOCUMENTS/foldclip` 解析）
+- **Android 默认路径**：`Documents/foldclip`（通过系统公共文档目录 `Environment.DIRECTORY_DOCUMENTS/foldclip` 解析）
 
 > 切换自定义 **Sync Folder** 路径时，核心引擎仅切换指向到新目录（初始化并切换/重建 **Local Cache** 后触发 **Reconcile**），保留原目录文件原封不动。
 
@@ -192,7 +192,7 @@ fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
 1. **写入 → File Watcher 防回环**：核心引擎维护近期自写路径缓存 `SelfWriteGuard`（相对路径 → BLAKE3 哈希 + 时间戳，TTL 3 秒）。完成原子写入并更新 **Local Cache** 后登记该记录；Watcher 收到 `FSEvents` / `inotify` 事件时，若路径与当前文件内容哈希命中缓存，直接跳过。
 2. **主动粘贴 → 系统剪贴板监听器防回环**：
    - **macOS**：写回系统剪贴板时附加自定义类型标记 `org.foldclip.internal` 并记录最新的 `NSPasteboard.changeCount`，轮询器命中该标记或 `changeCount` 时直接忽略。
-   - **Android**：记录内部写回的内容哈希 + 2 秒抑制窗口，遇到同哈希回声直接跳过。
+   - **Android**：记录内部写回的内容/图片指纹（BLAKE3 内容哈希）+ 3 秒抑制窗口，遇到同指纹回声直接跳过。
 
 ### 6.3 去重与自动清理（GC）
 

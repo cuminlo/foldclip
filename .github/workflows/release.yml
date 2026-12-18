@@ -205,3 +205,290 @@ jobs:
           if [ -n "$KEYCHAIN_PATH" ] && [ -e "$KEYCHAIN_PATH" ]; then
             security delete-keychain "$KEYCHAIN_PATH"
           fi
+
+  release-android:
+    name: Release Android APK
+    needs: release-macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
+      ANDROID_NDK_VERSION: "28.2.13676358"
+      CARGO_NDK_VERSION: "4.1.2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate release tag and Cargo.toml version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            raw_tag="${{ inputs.tag }}"
+          else
+            raw_tag="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ ! "$raw_tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?)$ ]]; then
+            echo "error: release tag must match vX.Y.Z (got: '$raw_tag')" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+
+          cargo_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' core/Cargo.toml | head -n 1)
+          if [ "$version" != "$cargo_version" ]; then
+            echo "error: tag version ($version) does not match core/Cargo.toml version ($cargo_version)" >&2
+            exit 1
+          fi
+
+          echo "tag=$raw_tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
+
+      - name: Configure Android NDK
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          ndk_dir="$sdk_root/ndk/$ANDROID_NDK_VERSION"
+          test -d "$ndk_dir"
+          echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_dir" >> "$GITHUB_ENV"
+
+      - name: Validate Android Gradle versionName and versionCode
+        id: android_version
+        working-directory: apps/android
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)([-+].*)?$ ]]; then
+            echo "error: version '$version' cannot be represented as an Android Gradle versionName" >&2
+            exit 1
+          fi
+          major=$((10#${BASH_REMATCH[1]}))
+          minor=$((10#${BASH_REMATCH[2]}))
+          patch=$((10#${BASH_REMATCH[3]}))
+          expected_code=$((major * 1000000 + minor * 1000 + patch))
+          if [ "$major" -gt 2000 ] || [ "$minor" -gt 999 ] || [ "$patch" -gt 999 ]; then
+            echo "error: version '$version' is outside the supported Android versionCode range" >&2
+            exit 1
+          fi
+
+          chmod +x ./gradlew
+          gradle_info=$(./gradlew --no-daemon --quiet :app:printVersionInfo)
+          actual_name=$(printf '%s\n' "$gradle_info" | sed -n 's/^versionName=//p' | tail -n 1)
+          actual_code=$(printf '%s\n' "$gradle_info" | sed -n 's/^versionCode=//p' | tail -n 1)
+          if [ "$actual_name" != "$version" ]; then
+            echo "error: Android Gradle versionName ($actual_name) does not match tag version ($version)" >&2
+            exit 1
+          fi
+          if [ "$actual_code" != "$expected_code" ]; then
+            echo "error: Android Gradle versionCode ($actual_code) does not match expected ($expected_code) for $version" >&2
+            exit 1
+          fi
+          echo "Android versionName=$actual_name versionCode=$actual_code"
+          echo "version_code=$actual_code" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Record toolchain versions
+        id: versions
+        run: |
+          echo "rust=$(rustc --version | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "ndk=$(printf '%s' "$ANDROID_NDK_VERSION" | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "cargo_ndk=$(printf '%s' "$CARGO_NDK_VERSION" | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      # Cache the final arm64 .so and Kotlin bindings, not just Cargo's target dir.
+      # Exact key only (no restore-keys): never restore binaries built from different inputs or toolchains.
+      - name: Cache Android FFI .so and Kotlin bindings
+        id: android-ffi-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/android-ffi
+            build/android-bindings
+          key: android-ffi-arm64-api30-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/foldclip-core/src/**', 'core/foldclip-core/Cargo.toml', 'core/foldclip-ffi/src/**', 'core/foldclip-ffi/Cargo.toml', 'core/foldclip-ffi/uniffi.toml', 'core/foldclip-ffi/uniffi-bindgen.rs', 'core/Cargo.toml', 'core/Cargo.lock', 'scripts/gen-bindings.sh') }}-${{ steps.versions.outputs.rust }}-${{ steps.versions.outputs.ndk }}-${{ steps.versions.outputs.cargo_ndk }}
+
+      - name: Cache Rust dependencies and target
+        if: steps.android-ffi-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "core -> target"
+          shared-key: android-arm64-api30
+
+      - name: Install pinned cargo-ndk
+        if: steps.android-ffi-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+
+      - name: Build Android arm64 FFI and Kotlin bindings
+        if: steps.android-ffi-cache.outputs.cache-hit != 'true'
+        working-directory: core
+        run: |
+          set -euo pipefail
+          cargo ndk --version | grep -q "$CARGO_NDK_VERSION"
+          mkdir -p "$GITHUB_WORKSPACE/build/android-ffi" "$GITHUB_WORKSPACE/build/android-bindings/kotlin"
+          CARGO_PROFILE_RELEASE_STRIP=none cargo ndk -t arm64-v8a -P 30 \
+            -o "$GITHUB_WORKSPACE/build/android-ffi" \
+            build --locked --release -p foldclip-ffi --lib
+          "$GITHUB_WORKSPACE/scripts/gen-bindings.sh" kotlin "$GITHUB_WORKSPACE/build/android-bindings/kotlin"
+
+      # Also runs on cache hit so stale or partially restored cache entries cannot proceed silently.
+      - name: Verify Android FFI artifacts
+        run: |
+          set -euo pipefail
+          library="build/android-ffi/arm64-v8a/libfoldclip_ffi.so"
+          bindings="build/android-bindings/kotlin/uniffi/foldclip_ffi/foldclip_ffi.kt"
+          test -s "$library"
+          test -s "$bindings"
+          file "$library" | grep -q "ARM aarch64"
+
+      - name: Validate and decode Android release keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -n "$ANDROID_KEY_ALIAS" ] || missing+=("ANDROID_KEY_ALIAS")
+          [ -n "$ANDROID_KEY_PASSWORD" ] || missing+=("ANDROID_KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "error: missing required Android release signing secret(s): ${missing[*]}" >&2
+            echo "Release builds use fixed signing and never fall back to debug or unsigned APKs." >&2
+            echo "Configure them with: gh secret set ANDROID_KEYSTORE_BASE64 --repo cuminlo/foldclip (and the other signing secrets)" >&2
+            exit 1
+          fi
+          keystore_path="$RUNNER_TEMP/foldclip-android-release.keystore"
+          # Publish the path before decoding so the always() cleanup can remove a partial file.
+          echo "keystore_path=$keystore_path" >> "$GITHUB_OUTPUT"
+          rm -f "$keystore_path"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          test -s "$keystore_path"
+
+      - name: Run Android unit tests and build release APK
+        working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+
+      - name: Verify signed arm64-v8a release APK
+        working-directory: apps/android
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+          EXPECTED_VERSION_CODE: ${{ steps.android_version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          apksigner="$sdk_root/build-tools/36.0.0/apksigner"
+          aapt2="$sdk_root/build-tools/36.0.0/aapt2"
+          apk="app/build/outputs/apk/release/app-release.apk"
+          test -x "$apksigner"
+          test -x "$aapt2"
+          test -s "$apk"
+
+          certs=$("$apksigner" verify --verbose --print-certs "$apk")
+          printf '%s\n' "$certs"
+          actual=$(printf '%s\n' "$certs" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[:[:space:]]/, "", $2); print tolower($2); exit}')
+          test -n "$actual"
+          expected=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | awk -F': ' '/SHA256:/ {gsub(/[:[:space:]]/, "", $2); print tolower($2); exit}')
+          test -n "$expected"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Release APK is not signed with the configured Android keystore"
+            exit 1
+          fi
+          echo "Release APK signer matches configured Android keystore"
+
+          badging=$("$aapt2" dump badging "$apk")
+          package_line=$(printf '%s\n' "$badging" | sed -n 's/^package: //p' | head -n 1)
+          apk_name=$(printf '%s\n' "$package_line" | tr ' ' '\n' | sed -n "s/^versionName='\([^']*\)'$/\1/p")
+          apk_code=$(printf '%s\n' "$package_line" | tr ' ' '\n' | sed -n "s/^versionCode='\([^']*\)'$/\1/p")
+          if [ "$apk_name" != "$EXPECTED_VERSION" ] || [ "$apk_code" != "$EXPECTED_VERSION_CODE" ]; then
+            echo "::error::Release APK versionName/versionCode ($apk_name/$apk_code) do not match expected ($EXPECTED_VERSION/$EXPECTED_VERSION_CODE)"
+            exit 1
+          fi
+          echo "Release APK manifest versionName=$apk_name versionCode=$apk_code"
+
+          libs=$(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u)
+          printf 'Native ABIs in APK:\n%s\n' "${libs:-<none>}"
+          if [ "$libs" != "arm64-v8a" ]; then
+            echo "::error::Release APK must contain only arm64-v8a native libraries (found: ${libs:-none})"
+            exit 1
+          fi
+          if ! unzip -Z1 "$apk" | grep -qx 'lib/arm64-v8a/libfoldclip_ffi.so'; then
+            echo "::error::Release APK is missing lib/arm64-v8a/libfoldclip_ffi.so"
+            exit 1
+          fi
+
+      - name: Package signed APK and compute SHA-256
+        id: package
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          release_dir="build/release/android"
+          apk_name="Foldclip-${version}-arm64-v8a.apk"
+          checksum_name="${apk_name}.sha256"
+          mkdir -p "$release_dir"
+          cp apps/android/app/build/outputs/apk/release/app-release.apk "$release_dir/$apk_name"
+          sha256=$(sha256sum "$release_dir/$apk_name" | awk '{print $1}')
+          printf '%s  %s\n' "$sha256" "$apk_name" > "$release_dir/$checksum_name"
+          (
+            cd "$release_dir"
+            sha256sum -c "$checksum_name"
+          )
+          echo "apk_path=$release_dir/$apk_name" >> "$GITHUB_OUTPUT"
+          echo "checksum_path=$release_dir/$checksum_name" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Android release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          release_tag="${RELEASE_TAG_PREFIX}${version}"
+          apk_path="${{ steps.package.outputs.apk_path }}"
+          checksum_path="${{ steps.package.outputs.checksum_path }}"
+          if gh release view "$release_tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$release_tag" "$apk_path" "$checksum_path" \
+              --repo "$RELEASE_REPO" --clobber
+          else
+            gh release create "$release_tag" "$apk_path" "$checksum_path" \
+              --repo "$RELEASE_REPO" \
+              --title "Foldclip v${version}" \
+              --notes "Foldclip v${version} (Android arm64-v8a signed APK). Release assets include Foldclip-${version}-arm64-v8a.apk and its SHA-256 checksum."
+          fi
+
+      - name: Remove Android release keystore
+        if: always()
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+        run: |
+          if [ -n "$KEYSTORE_PATH" ] && [ -e "$KEYSTORE_PATH" ]; then
+            rm -f "$KEYSTORE_PATH"
+          fi

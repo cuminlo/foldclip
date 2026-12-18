@@ -494,7 +494,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun trimMemory() {
-        thumbnails.trimIdle()
+        thumbnails.clear()
         repository.trimMemory()
     }
 
@@ -929,7 +929,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
 
     fun copySnippetText(summary: SnippetSummary) {
         viewModelScope.launch {
-            when (val result = repository.loadClipText(summary.relativePath)) {
+            when (val result = repository.loadSnippetText(summary.relativePath)) {
                 is CoreResult.Ok -> {
                     ClipboardWriter.copyText(getApplication(), result.value)
                     showNotice("已复制片段")

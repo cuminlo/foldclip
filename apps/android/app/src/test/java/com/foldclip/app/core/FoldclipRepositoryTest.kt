@@ -71,6 +71,17 @@ class FoldclipRepositoryTest {
     }
 
     @Test
+    fun loadSnippetTextReadsSnippetBodyThroughReadSnippet() = runTest {
+        val h = Harness(StandardTestDispatcher(testScheduler))
+        h.runner.open("/sync", "/cache")
+        h.session.snippetsByPath["snippets/a.md"] = TestFixtures.snippet("a", body = "snippet body")
+
+        val result = h.repository.loadSnippetText("snippets/a.md")
+        assertEquals("snippet body", (result as CoreResult.Ok<String>).value)
+        assertEquals(listOf("readSnippet:snippets/a.md"), h.session.calls)
+    }
+
+    @Test
     fun saveTextAsSnippetFallsBackToThePlaceholderTitle() = runTest {
         val h = Harness(StandardTestDispatcher(testScheduler))
         h.runner.open("/sync", "/cache")
