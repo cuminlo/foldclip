@@ -1,5 +1,7 @@
 # 依次粘贴的会话状态留在客户端
 
+Status: Accepted
+
 **Sequential Paste** 需要 `foldclip-core` 新增一次按历史顺序返回全部 **History Clip**（含 **File Clip**，不含 **Pinned Clip** 与 **Snippet**）的轻量候选查询；而一次 **Sequential Paste Session** 的冻结候选、当前位置、上次粘贴时间与剪贴板变更计数等状态机，以及 ⌘V 派发，留在 macOS 客户端。会话状态依赖 `NSPasteboard` 变更计数、全局快捷键与 CGEvent 派发等平台机制，核心对此一无所知；把会话状态机放进核心会把平台剪贴板与事件时序拖入共享层，而它既不落盘、规则也少。
 
 ## Considered Options

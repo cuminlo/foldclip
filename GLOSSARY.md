@@ -51,11 +51,11 @@ _Avoid_: 默认标题, untitled snippet
 _Avoid_: Folder, Snippet Folder, 片段目录
 
 **Snippet Management**（片段管理）:
-用户集中维护 **Snippet Group** 与 **Snippet** 的专用界面，覆盖新建、编辑、启用/禁用、排序与删除；与 **Panel** 中的片段浏览相分离。
+用户集中维护全部 **Snippet Group** 与 **Snippet**（含禁用态）的专用界面，覆盖新建、编辑、启用/禁用、排序与删除；与 **Panel** 中仅呈现启用态片段相分离。
 _Avoid_: 片段管理窗口, 片段编辑器, 片段目录管理
 
 **Panel**（面板）:
-通过全局快捷键或菜单栏唤出的浮动选择界面，用于浏览、搜索与粘贴 **Clip**，以及浏览和粘贴 **Snippet**；它只负责快速选取，不承担 **Snippet Management** 的维护职责。
+通过全局快捷键或菜单栏唤出的浮动选择界面，用于浏览、搜索与粘贴 **Clip**，以及仅浏览和粘贴启用态的 **Snippet Group** 与 **Snippet**；它只负责快速选取，不承担 **Snippet Management** 的全量维护职责。
 _Avoid_: 弹窗, 浮窗, 历史窗口, Clipboard Window
 
 **Auto-Paste**（自动粘贴）:

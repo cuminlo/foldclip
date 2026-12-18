@@ -87,15 +87,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         isInstalled = false
     }
 
-    public func updateActions(_ actions: Actions) {
-        self.actions = actions
-    }
-
-    /// Opens the menu as if the icon was clicked.
-    public func show() {
-        statusItem?.button?.performClick(nil)
-    }
-
     // MARK: - Icon state
 
     private var iconState: IconState {

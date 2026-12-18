@@ -1,5 +1,6 @@
 //! Argument parsing and usage text for `foldclip-cli`.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
@@ -158,7 +159,13 @@ pub(crate) fn parse_args(args: &[OsString]) -> Result<Option<ParsedArgs>, String
         }
         Ok(())
     })?;
-    if !literals.is_empty() {
+    if rest.is_empty() && !literals.is_empty() {
+        // A leading `--` ends global flag parsing before the command; keep everything after it
+        // literal while still treating the first literal token as the command name.
+        rest.push(literals[0].clone());
+        rest.push(OsString::from("--"));
+        rest.extend_from_slice(&literals[1..]);
+    } else if !literals.is_empty() {
         rest.push(OsString::from("--"));
         rest.extend_from_slice(literals);
     }
@@ -382,6 +389,17 @@ pub(crate) fn split_at_double_dash(tokens: &[OsString]) -> (&[OsString], &[OsStr
     }
 }
 
+/// Prefixes `tokens` with a `--` marker when a leading `--` already put them in literal mode.
+fn literal_region(tokens: &[OsString], literal_mode: bool) -> Cow<'_, [OsString]> {
+    if !literal_mode {
+        return Cow::Borrowed(tokens);
+    }
+    let mut marked = Vec::with_capacity(tokens.len() + 1);
+    marked.push(OsString::from("--"));
+    marked.extend_from_slice(tokens);
+    Cow::Owned(marked)
+}
+
 /// Splits `tokens` into positional arguments, dispatching every recognized flag to `on_flag`
 /// with its value (`None` for boolean flags). Unknown flags are rejected when `strict` and
 /// otherwise passed through untouched for a later command-specific pass. A bare `--` ends flag
@@ -431,13 +449,29 @@ pub(crate) fn split_tokens<F: Copy>(
 /// a positional argument (including `-`, negative numbers, and non-UTF-8 tokens).
 pub(crate) fn split_flag(token: &OsStr) -> Option<(&str, Option<&OsStr>)> {
     let text = token.to_str()?;
-    if !text.starts_with('-') || text.len() < 2 {
+    if !text.starts_with('-') || text.len() < 2 || is_negative_number(text) {
         return None;
     }
     match text.split_once('=') {
         Some((name, value)) => Some((name, Some(OsStr::new(value)))),
         None => Some((text, None)),
     }
+}
+
+fn is_negative_number(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('-') else {
+        return false;
+    };
+    let mut dots = 0usize;
+    let mut digits = 0usize;
+    for ch in rest.chars() {
+        match ch {
+            '0'..='9' => digits += 1,
+            '.' if dots == 0 => dots += 1,
+            _ => return false,
+        }
+    }
+    digits > 0
 }
 
 /// Returns the inline value or consumes the next token as the value of `name`.
@@ -582,10 +616,16 @@ pub(crate) fn sync_only(tokens: &[OsString], command: &str) -> Result<Option<Pat
 }
 
 pub(crate) fn parse_add(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> {
+    let (literal_mode, tokens) = match tokens.first() {
+        Some(token) if token == "--" => (true, &tokens[1..]),
+        _ => (false, tokens),
+    };
     let Some(kind) = tokens.first().and_then(|token| token.to_str()) else {
         return Err("usage: foldclip-cli add <text|file|image> <value> [sync-folder]".to_owned());
     };
-    let rest = tokens.get(1..).unwrap_or(&[]);
+    let rest_after_kind = tokens.get(1..).unwrap_or(&[]);
+    let marked_rest = literal_region(rest_after_kind, literal_mode);
+    let rest = marked_rest.as_ref();
     match kind {
         "text" => {
             let (values, sync) = positionals(
@@ -639,8 +679,14 @@ pub(crate) fn parse_add(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>
 }
 
 pub(crate) fn parse_snippets(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> {
+    let (literal_mode, tokens) = match tokens.first() {
+        Some(token) if token == "--" => (true, &tokens[1..]),
+        _ => (false, tokens),
+    };
     let sub = tokens.first().and_then(|token| token.to_str());
-    let rest = tokens.get(1..).unwrap_or(&[]);
+    let rest_after_sub = tokens.get(1..).unwrap_or(&[]);
+    let marked_rest = literal_region(rest_after_sub, literal_mode);
+    let rest = marked_rest.as_ref();
     match sub {
         None | Some("list") => {
             sync_only(rest, "snippets list").map(|sync| (Command::SnippetsList, sync))
@@ -824,6 +870,9 @@ pub(crate) fn parse_snippets(tokens: &[OsString]) -> Result<(Command, Option<Pat
                 },
                 sync,
             ))
+        }
+        Some(folder) if rest_after_sub.is_empty() => {
+            Ok((Command::SnippetsList, Some(PathBuf::from(folder))))
         }
         Some(other) => Err(format!(
             "unknown snippets subcommand: {other} (expected list, show, group-add, \

@@ -16,6 +16,10 @@ let package = Package(
             name: "FoldclipApp",
             targets: ["FoldclipApp"]
         ),
+        .executable(
+            name: "FoldclipPerf",
+            targets: ["FoldclipPerf"]
+        ),
     ],
     targets: [
         .binaryTarget(

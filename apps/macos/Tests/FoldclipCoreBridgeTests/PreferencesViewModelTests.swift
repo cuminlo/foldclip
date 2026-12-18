@@ -162,6 +162,15 @@ struct PreferencesViewModelTests {
         #expect(model.appliedConfig == unchanged)
         #expect(model.statusMessage == nil)
 
+        #expect(model.configForm.moveToTopOnPaste == unchanged.history.moveToTopOnPaste)
+        if unchanged.history.moveToTopOnPaste {
+            model.configForm.moveToTopOnPaste = false
+            #expect(model.isConfigDirty)
+            model.revertSharedConfig()
+            #expect(model.configForm.moveToTopOnPaste)
+            #expect(!model.isConfigDirty)
+        }
+
         model.updateField(.defaultVisibleHistory, "7")
         model.updateField(.foldGroupSize, "5")
         model.updateField(.maxItems, "250")
@@ -179,6 +188,7 @@ struct PreferencesViewModelTests {
         #expect(snapshot.config.history.maxAgeDays == 14)
         #expect(snapshot.config.history.maxImageSizeMb == 8)
         #expect(snapshot.config.history.maxTextSizeMb == 2)
+        #expect(snapshot.config.history.moveToTopOnPaste == model.configForm.moveToTopOnPaste)
         #expect(FileManager.default.fileExists(atPath: configURL.path))
         #expect(model.appliedConfig == snapshot.config)
         #expect(model.configForm == SharedConfigForm(config: snapshot.config))
@@ -190,6 +200,7 @@ struct PreferencesViewModelTests {
         reloaded.load()
         #expect(reloaded.configForm[.maxItems] == "250")
         #expect(reloaded.configForm[.maxAgeDays] == "14")
+        #expect(reloaded.configForm.moveToTopOnPaste == model.configForm.moveToTopOnPaste)
 
         // Revert restores the applied values.
         model.updateField(.maxItems, "999")
@@ -197,6 +208,32 @@ struct PreferencesViewModelTests {
         model.revertSharedConfig()
         #expect(!model.isConfigDirty)
         #expect(model.configForm[.maxItems] == "250")
+    }
+
+    @Test("The shared paste-to-top switch is editable, dirty-tracked, applied and reloaded through config.toml")
+    func applyMoveToTopOnPaste() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+        #expect(model.configForm.moveToTopOnPaste)
+
+        model.configForm.moveToTopOnPaste = false
+        #expect(model.isConfigDirty)
+        try model.applySharedConfig()
+        #expect(!model.isConfigDirty)
+        #expect(try store.config().config.history.moveToTopOnPaste == false)
+
+        let reloaded = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        reloaded.load()
+        #expect(reloaded.configForm.moveToTopOnPaste == false)
+
+        reloaded.configForm.moveToTopOnPaste = true
+        #expect(reloaded.isConfigDirty)
+        reloaded.revertSharedConfig()
+        #expect(reloaded.configForm.moveToTopOnPaste == false)
+        #expect(!reloaded.isConfigDirty)
     }
 
     @Test("0 stays valid for unlimited history limits and round-trips through update_config")

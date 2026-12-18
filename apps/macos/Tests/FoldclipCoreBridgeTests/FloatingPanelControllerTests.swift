@@ -4,6 +4,12 @@ import Testing
 @testable import FoldclipCoreBridge
 
 @MainActor
+private func movePanel(_ controller: FloatingPanelController, to frame: CGRect) throws {
+    let panel = try #require(controller.panel)
+    panel.setFrame(frame, display: true)
+}
+
+@MainActor
 private final class RecordingAutoPaste: AutoPasteControlling {
     var autoPasteRequests: [AutoPasteRequest] = []
     var clipboardOnlyRequests: [AutoPasteRequest] = []
@@ -691,7 +697,7 @@ struct FloatingPanelControllerTests {
             origin: CGPoint(x: 1000, y: 380),
             size: FloatingPanelController.panelSize
         )
-        controller.movePanel(to: rightEdgeFrame)
+        try movePanel(controller, to: rightEdgeFrame)
         let flippedPreview = try #require(controller.previewFrame)
         #expect(flippedPreview.minX == 1000 - PanelPositioner.defaultGap - PreviewPopoverController.size.width)
         #expect(flippedPreview.minY == 380)
@@ -702,7 +708,7 @@ struct FloatingPanelControllerTests {
             origin: CGPoint(x: 1020, y: 450),
             size: FloatingPanelController.panelSize
         )
-        controller.movePanel(to: topCornerFrame)
+        try movePanel(controller, to: topCornerFrame)
         let clampedPreview = try #require(controller.previewFrame)
         #expect(clampedPreview.maxY == mainScreen.visibleFrame.maxY)
         #expect(mainScreen.visibleFrame.contains(clampedPreview))
@@ -1029,7 +1035,7 @@ struct FloatingPanelControllerTests {
         #expect(oppositePreview.maxX <= panelFrame.minX)
 
         // Dragging main panel near the right edge flips flyout left and moves preview to outer left of flyout.
-        controller.movePanel(to: CGRect(origin: CGPoint(x: 980, y: 300), size: FloatingPanelController.panelSize))
+        try movePanel(controller, to: CGRect(origin: CGPoint(x: 980, y: 300), size: FloatingPanelController.panelSize))
         let flippedFlyout = try #require(controller.flyoutPlacement)
         let outerLeftPreview = try #require(controller.previewFrame)
         #expect(flippedFlyout.side == .left)
@@ -1038,7 +1044,7 @@ struct FloatingPanelControllerTests {
         #expect(mainScreen.visibleFrame.contains(outerLeftPreview))
 
         // Dragging main panel near the left edge flips flyout right and moves preview to outer right of flyout.
-        controller.movePanel(to: CGRect(origin: CGPoint(x: 40, y: 300), size: FloatingPanelController.panelSize))
+        try movePanel(controller, to: CGRect(origin: CGPoint(x: 40, y: 300), size: FloatingPanelController.panelSize))
         let rightFlyout = try #require(controller.flyoutPlacement)
         let outerRightPreview = try #require(controller.previewFrame)
         #expect(rightFlyout.side == .right)
@@ -1214,7 +1220,7 @@ struct FloatingPanelControllerTests {
         #expect(rightPreview.minX == 180 + FloatingPanelController.panelSize.width + PanelPositioner.defaultGap)
 
         // Near right edge -> hover preview flips to left of main panel.
-        controller.movePanel(to: CGRect(origin: CGPoint(x: 1000, y: 240), size: FloatingPanelController.panelSize))
+        try movePanel(controller, to: CGRect(origin: CGPoint(x: 1000, y: 240), size: FloatingPanelController.panelSize))
         let flippedPreview = try #require(controller.previewFrame)
         #expect(flippedPreview.maxX <= 1000)
         #expect(mainScreen.visibleFrame.contains(flippedPreview))

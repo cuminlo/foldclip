@@ -48,7 +48,7 @@ Foldclip 开箱即用并提供各平台默认 **Sync Folder** 路径，同时支
   - macOS：`~/Library/Caches/com.foldclip.app/`
   - Android：`context.cacheDir/foldclip/`
 - **本机偏好设置**（同步文件夹路径、本机全局快捷键、自动粘贴开关、弹窗位置、本机应用黑名单、Shizuku 开关）：
-  - macOS：`UserDefaults` / `~/Library/Application Support/com.foldclip.app/local.toml`
+  - macOS：`UserDefaults`（`~/Library/Preferences/com.foldclip.app.plist`）
   - Android：`DataStore` / `context.filesDir/local.toml`
 
 ---

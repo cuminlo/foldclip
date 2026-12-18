@@ -450,6 +450,24 @@ fn add_text_keeps_control_characters_on_one_line_and_honours_double_dash() {
 }
 
 #[test]
+fn negative_positionals_and_leading_double_dash_work_end_to_end() {
+    let fixture = Fixture::initialized();
+    fixture.ok(&["add", "text", "-42"]);
+    let list = fixture.ok(&["list"]);
+    assert!(list.contains("| -42\n"), "{list}");
+
+    let search = fixture.ok(&["search", "-42"]);
+    assert!(search.contains("-42"), "{search}");
+
+    assert_eq!(
+        fixture.ok(&["--", "snippets", fixture.sync_str()]),
+        "Snippet Groups (0):\n  (none)\n"
+    );
+    fixture.ok(&["--", "add", "text", "--sync-folder"]);
+    assert!(fixture.ok(&["list"]).contains("| --sync-folder\n"));
+}
+
+#[test]
 fn add_file_requires_a_readable_utf8_text_file() {
     let fixture = Fixture::initialized();
     let source = fixture.write_aux_file("note.md", b"from a file");
@@ -1306,6 +1324,85 @@ fn snippets_update_and_delete_cover_snippet_and_group_crud() {
 }
 
 #[test]
+fn snippets_default_subcommand_accepts_sync_folder_and_group_add_reconciles_cache() {
+    let fixture = Fixture::initialized();
+    assert_eq!(
+        fixture.ok(&["snippets", fixture.sync_str()]),
+        "Snippet Groups (0):\n  (none)\n"
+    );
+    assert_eq!(
+        fixture.ok(&["--", "snippets", fixture.sync_str()]),
+        "Snippet Groups (0):\n  (none)\n"
+    );
+
+    fixture.ok(&["snippets", "group-add", "Work", "--order", "5"]);
+    let folder = foldclip_core::SyncFolder::open(&fixture.sync).expect("open sync folder");
+    let cache = foldclip_core::LocalCache::open(&folder, &fixture.cache).expect("open local cache");
+    let groups = cache
+        .query_enabled_snippet_groups()
+        .expect("query snippet groups");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].id, "snippets/05_Work");
+    assert_eq!(groups[0].name, "Work");
+}
+
+#[test]
+fn snippets_group_selector_prefers_id_then_dir_name_then_display_name() {
+    let fixture = Fixture::initialized();
+    fixture.ok(&["snippets", "group-add", "Work", "--order", "5"]);
+    fixture.ok(&["snippets", "group-add", "Alias", "--order", "1"]);
+
+    // `Alias` sorts before `Work` by order; its display name collides with `Work`'s dir_name.
+    fixture.ok(&["snippets", "group-update", "Alias", "--name", "05_Work"]);
+    let by_dir = fixture.ok(&["snippets", "add", "ByDir", "by dir", "--group", "05_Work"]);
+    assert!(
+        by_dir.contains("path: snippets/05_Work/"),
+        "dir_name must beat display name: {by_dir}"
+    );
+
+    // Display name collides with `Work`'s id.
+    fixture.ok(&[
+        "snippets",
+        "group-update",
+        "01_Alias",
+        "--name",
+        "snippets/05_Work",
+    ]);
+    let by_id = fixture.ok(&[
+        "snippets",
+        "add",
+        "ById",
+        "by id",
+        "--group",
+        "snippets/05_Work",
+    ]);
+    assert!(
+        by_id.contains("path: snippets/05_Work/"),
+        "id must beat display name: {by_id}"
+    );
+
+    fixture.ok(&[
+        "snippets",
+        "group-update",
+        "01_Alias",
+        "--name",
+        "Label Only",
+    ]);
+    let by_name = fixture.ok(&[
+        "snippets",
+        "add",
+        "ByName",
+        "by name",
+        "--group",
+        "Label Only",
+    ]);
+    assert!(
+        by_name.contains("path: snippets/01_Alias/"),
+        "display name fallback: {by_name}"
+    );
+}
+
+#[test]
 fn empty_sync_folder_commands_print_zeroed_outputs() {
     let fixture = Fixture::initialized();
     assert_eq!(
@@ -1321,6 +1418,10 @@ fn empty_sync_folder_commands_print_zeroed_outputs() {
     );
     assert_eq!(
         fixture.ok(&["snippets", "list"]),
+        "Snippet Groups (0):\n  (none)\n"
+    );
+    assert_eq!(
+        fixture.ok(&["snippets", fixture.sync_str()]),
         "Snippet Groups (0):\n  (none)\n"
     );
     assert_eq!(

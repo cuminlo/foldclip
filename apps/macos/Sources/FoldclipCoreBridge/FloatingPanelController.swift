@@ -444,7 +444,7 @@ public final class FloatingPanelController {
     private let toast: ToastController
     private let preview: PreviewPopoverController
     private let flyout: GroupFlyoutController
-    private var panel: FloatingPanel?
+    var panel: FloatingPanel?
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var scrollWheelMonitor: Any?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
@@ -704,10 +704,6 @@ public final class FloatingPanelController {
         if changed, isShown, state.activeFlyoutGroup?.headerRowID == rowID {
             syncFlyoutWindow()
         }
-    }
-
-    func movePanel(to frame: CGRect) {
-        panel?.setFrame(frame, display: true)
     }
 
     func handlePanelDidMove() {
