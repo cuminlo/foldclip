@@ -883,3 +883,123 @@ fn crud_rejects_path_traversal_ignored_names_and_virtual_uncategorized_mutations
     assert_eq!(created.dir_name, "group");
     assert_eq!(list_snippet_groups(&folder).expect("list").len(), 1);
 }
+
+#[test]
+fn create_snippet_avoids_case_only_collision_and_preserves_existing_file() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Work"))
+        .expect("create group");
+
+    let first = create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: group.id.clone(),
+            title: "Email".to_owned(),
+            body: "first@example.com".to_owned(),
+            order: None,
+            enabled: true,
+        },
+    )
+    .expect("create Email snippet");
+    assert_eq!(first.summary.relative_path, "snippets/Work/Email.md");
+
+    let second = create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: group.id,
+            title: "email".to_owned(),
+            body: "second@example.com".to_owned(),
+            order: None,
+            enabled: true,
+        },
+    )
+    .expect("create email snippet without overwriting Email.md");
+    assert_eq!(second.summary.relative_path, "snippets/Work/email-2.md");
+    assert_eq!(second.summary.title, "email");
+
+    assert_eq!(
+        read_snippet(&folder, &first.summary.relative_path)
+            .expect("read Email")
+            .body,
+        "first@example.com"
+    );
+    assert_eq!(
+        read_snippet(&folder, &second.summary.relative_path)
+            .expect("read email-2")
+            .body,
+        "second@example.com"
+    );
+    assert_eq!(
+        scan_snippets(&folder)
+            .expect("scan snippets")
+            .snippets
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn update_group_clear_order_handles_target_collision_and_nested_parent_prefix() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+
+    let unprefixed = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("work"))
+        .expect("create unprefixed work");
+    let prefixed = create_snippet_group(
+        &folder,
+        &CreateSnippetGroupRequest {
+            name: "work".to_owned(),
+            order: Some(1),
+            enabled: false,
+        },
+    )
+    .expect("create 01_work");
+    assert_eq!(prefixed.id, "snippets/01_work");
+
+    let cleared = update_snippet_group(
+        &folder,
+        &prefixed.id,
+        &UpdateSnippetGroupRequest {
+            order: OrderUpdate::Clear,
+            ..UpdateSnippetGroupRequest::new()
+        },
+    )
+    .expect("clear order with existing work directory");
+
+    assert_eq!(cleared.id, "snippets/work-2");
+    assert_eq!(cleared.dir_name, "work-2");
+    assert_eq!(cleared.name, "work-2");
+    assert!(!cleared.enabled);
+    assert!(folder.snippets_dir().join("work").is_dir());
+    assert!(folder.snippets_dir().join("work-2").is_dir());
+    assert!(!folder.snippets_dir().join("01_work").exists());
+    assert!(!folder
+        .snippets_dir()
+        .join("work")
+        .join(FOLDER_META_FILE_NAME)
+        .exists());
+    assert!(folder
+        .snippets_dir()
+        .join("work-2")
+        .join(FOLDER_META_FILE_NAME)
+        .is_file());
+    assert_eq!(unprefixed.id, "snippets/work");
+
+    // Nested group: clearing order strips only the leaf directory's numeric prefix.
+    fs::create_dir_all(folder.snippets_dir().join("01_parent/02_child"))
+        .expect("create nested group");
+    let nested_cleared = update_snippet_group(
+        &folder,
+        "snippets/01_parent/02_child",
+        &UpdateSnippetGroupRequest {
+            order: OrderUpdate::Clear,
+            ..UpdateSnippetGroupRequest::new()
+        },
+    )
+    .expect("clear nested group order");
+    assert_eq!(nested_cleared.id, "snippets/01_parent/child");
+    assert_eq!(nested_cleared.dir_name, "01_parent/child");
+    assert!(folder.snippets_dir().join("01_parent/child").is_dir());
+    assert!(!folder.snippets_dir().join("01_parent/02_child").exists());
+}

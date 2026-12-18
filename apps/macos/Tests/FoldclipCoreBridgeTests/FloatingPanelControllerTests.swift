@@ -1792,4 +1792,45 @@ struct FloatingPanelControllerTests {
         let optionPasteEffects = state.handle(.optionEnter)
         #expect(optionPasteEffects == [.paste(.clip(relativePath: fileClip.relativePath), clipboardOnly: true)])
     }
+
+    @Test("FloatingPanelController hides disabled Snippet Groups and Snippets and keeps enabled counts while Store retains all for management")
+    func disabledSnippetsHiddenInPanelButRetainedInStore() throws {
+        let (harness, _) = try makeHarness()
+        defer { harness.cleanUp() }
+
+        let mixed = try harness.store.createSnippetGroup(
+            CreateSnippetGroupRequest(name: "Mixed", order: 1, enabled: true)
+        )
+        let active = try harness.store.createSnippet(
+            CreateSnippetRequest(groupId: mixed.id, title: "Active", body: "active", order: 1, enabled: true)
+        )
+        let disabled = try harness.store.createSnippet(
+            CreateSnippetRequest(groupId: mixed.id, title: "Disabled", body: "disabled", order: 2, enabled: false)
+        )
+        let disabledGroup = try harness.store.createSnippetGroup(
+            CreateSnippetGroupRequest(name: "HiddenGroup", order: 2, enabled: false)
+        )
+        _ = try harness.store.createSnippet(
+            CreateSnippetRequest(groupId: disabledGroup.id, title: "Child", body: "child", order: 1, enabled: true)
+        )
+
+        harness.store.refresh()
+        harness.controller.syncStore()
+
+        // Management properties on FoldclipStore keep every group and snippet.
+        #expect(harness.store.snippetGroups.count == 2)
+        #expect(harness.store.snippets.count == 3)
+
+        // Panel-facing enabled properties hide disabled items and groups.
+        #expect(harness.store.enabledSnippetGroups.map(\.id) == [mixed.id])
+        #expect(harness.store.enabledSnippetGroups.first?.snippetCount == 1)
+        #expect(harness.store.enabledSnippetSummaries.map(\.relativePath) == [active.summary.relativePath])
+        #expect(!harness.store.enabledSnippetSummaries.contains(where: { $0.relativePath == disabled.summary.relativePath }))
+
+        harness.state.prepareForDisplay(mode: .snippets)
+        #expect(harness.state.rows.map(\.id) == ["snippetGroup:\(mixed.id)"])
+
+        _ = harness.state.handle(.right)
+        #expect(harness.state.flyoutRows.compactMap(\.snippet?.relativePath) == [active.summary.relativePath])
+    }
 }

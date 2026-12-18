@@ -310,6 +310,63 @@ struct FoldclipStoreTests {
         #expect(store.lastMemoryTrimDate == firstTrim)
     }
 
+    @Test("ApplicationActivityObserver ignores workspace activation of other apps and responds to own app activation")
+    func activityObserverIgnoresWorkspaceActivation() async throws {
+        let fixture = try makeFixture()
+        let store = try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache, inactivityThreshold: 0.05)
+        defer { cleanUp(fixture, store) }
+
+        let appCenter = NotificationCenter()
+        let workspaceCenter = NotificationCenter()
+        let observer = ApplicationActivityObserver(
+            notificationCenter: appCenter,
+            onBecomeActive: { store.noteApplicationBecameActive() },
+            onBecomeInactive: { store.noteApplicationBecameInactive() }
+        )
+        observer.start()
+        defer { observer.stop() }
+
+        store.noteApplicationBecameInactive()
+        store.notePanelHidden()
+        // Switching to another app posts NSWorkspace.didActivateApplicationNotification, which
+        // must never cancel our inactivity memory trim timer.
+        workspaceCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        for _ in 0..<200 where store.lastMemoryTrimDate == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let firstTrim = store.lastMemoryTrimDate
+        #expect(firstTrim != nil)
+
+        appCenter.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(store.lastMemoryTrimDate == firstTrim)
+
+        appCenter.post(name: NSApplication.didResignActiveNotification, object: nil)
+        for _ in 0..<200 where store.lastMemoryTrimDate == firstTrim {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.lastMemoryTrimDate != firstTrim)
+    }
+
+    @Test("StartupBootstrap surfaces initialization failure to the failure handler instead of swallowing it")
+    func startupBootstrapSurfacesFailure() {
+        var capturedError: Error?
+        let failed: Int? = StartupBootstrap.run(
+            makeServices: { throw FoldclipStoreError.engineNotOpen },
+            onFailure: { capturedError = $0 }
+        )
+        #expect(failed == nil)
+        #expect(capturedError as? FoldclipStoreError == .engineNotOpen)
+
+        var successFailureCount = 0
+        let succeeded = StartupBootstrap.run(
+            makeServices: { 42 },
+            onFailure: { _ in successFailureCount += 1 }
+        )
+        #expect(succeeded == 42)
+        #expect(successFailureCount == 0)
+    }
+
     @Test("updateConfig refreshes the overview at once: a smaller visible window folds the rest")
     func updateConfigRefreshesOverview() throws {
         let fixture = try makeFixture()

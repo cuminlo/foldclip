@@ -21,6 +21,7 @@ use super::{
     UpdateSnippetGroupRequest, UpdateSnippetRequest, CURRENT_FOLDER_META_SCHEMA,
     DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID,
 };
+use crate::clip::to_posix_relative_path;
 use crate::error::FoldclipError;
 use crate::model::{ClipKind, Snippet, SnippetGroup};
 use crate::sync_folder::{atomic_write, should_ignore_path, SyncFolder, SNIPPETS_DIR_NAME};
@@ -145,11 +146,16 @@ pub fn update_snippet_group(
     // place would make the cleared order silently fall back to the prefixed default (and
     // needlessly persist a schema-only `_folder.toml`).
     if request.order == OrderUpdate::Clear && default_order.is_some() {
-        let stripped_rel = strip_order_prefixes(&dir_rel_under_snippets);
+        let stripped_rel = strip_last_order_prefix(&dir_rel_under_snippets);
         if stripped_rel != dir_rel_under_snippets {
             let new_dir_path = allocate_unique_dir_path(&folder.snippets_dir(), &stripped_rel);
             fs::rename(&dir_path, &new_dir_path)?;
-            dir_rel_under_snippets = stripped_rel;
+            let actual_rel = new_dir_path
+                .strip_prefix(folder.snippets_dir())
+                .map_err(|_| {
+                    FoldclipError::InvalidPath("renamed group escaped snippets root".to_owned())
+                })?;
+            dir_rel_under_snippets = to_posix_relative_path(actual_rel);
             dir_path = new_dir_path;
             let (order, name) = default_group_order_and_name(&dir_rel_under_snippets);
             default_order = order;
@@ -206,27 +212,25 @@ pub fn update_snippet_group(
     })
 }
 
-/// Removes the numeric sort prefix from every segment of a group-relative directory path.
-fn strip_order_prefixes(dir_rel_under_snippets: &str) -> String {
-    dir_rel_under_snippets
-        .split('/')
-        .map(|segment| {
-            let (_, clean) = parse_order_prefix(segment);
-            if clean.is_empty() {
-                segment.to_owned()
-            } else {
-                clean.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+/// Removes the numeric sort prefix from the last segment of a group-relative directory path.
+fn strip_last_order_prefix(dir_rel_under_snippets: &str) -> String {
+    let (parent, last) = match dir_rel_under_snippets.rsplit_once('/') {
+        Some((parent, last)) => (Some(parent), last),
+        None => (None, dir_rel_under_snippets),
+    };
+    let (_, clean) = parse_order_prefix(last);
+    let stripped_last = if clean.is_empty() { last } else { clean };
+    match parent {
+        Some(parent) => format!("{parent}/{stripped_last}"),
+        None => stripped_last.to_owned(),
+    }
 }
 
 /// Returns `snippets_dir/<rel>` if free, otherwise the first free `-2`, `-3`, ... suffix
 /// variant of its last segment.
 fn allocate_unique_dir_path(snippets_dir: &Path, rel_under_snippets: &str) -> PathBuf {
     let candidate = snippets_dir.join(rel_under_snippets);
-    if !candidate.exists() {
+    if fs::symlink_metadata(&candidate).is_err() {
         return candidate;
     }
     let (parent_rel, last) = match rel_under_snippets.rsplit_once('/') {
@@ -241,7 +245,7 @@ fn allocate_unique_dir_path(snippets_dir: &Path, rel_under_snippets: &str) -> Pa
             None => suffixed_last,
         };
         let candidate = snippets_dir.join(suffixed_rel);
-        if !candidate.exists() {
+        if fs::symlink_metadata(&candidate).is_err() {
             return candidate;
         }
         suffix += 1;

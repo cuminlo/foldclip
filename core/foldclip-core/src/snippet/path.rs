@@ -251,25 +251,33 @@ pub(super) fn allocate_unique_snippet_filename_with_ext(
     let safe_stem = snippet_filename_stem(title);
     let base_stem = format_prefixed_name(order, &safe_stem);
 
-    let mut existing = BTreeSet::new();
+    let mut existing_lower = BTreeSet::new();
     for entry_res in fs::read_dir(dir)? {
         let entry = entry_res?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if exclude_existing == Some(name.as_str()) {
             continue;
         }
-        existing.insert(name);
+        existing_lower.insert(name.to_lowercase());
     }
 
+    let is_taken = |candidate: &str| -> bool {
+        let candidate_lower = candidate.to_lowercase();
+        let is_excluded_self =
+            exclude_existing.is_some_and(|ex| ex.to_lowercase() == candidate_lower);
+        existing_lower.contains(&candidate_lower)
+            || (!is_excluded_self && fs::symlink_metadata(dir.join(candidate)).is_ok())
+    };
+
     let candidate = format!("{base_stem}.{ext}");
-    if !existing.contains(&candidate) && !should_ignore_path(Path::new(&candidate)) {
+    if !is_taken(&candidate) && !should_ignore_path(Path::new(&candidate)) {
         return Ok(candidate);
     }
 
     let mut suffix = 2u32;
     loop {
         let numbered = format!("{base_stem}-{suffix}.{ext}");
-        if !existing.contains(&numbered) && !should_ignore_path(Path::new(&numbered)) {
+        if !is_taken(&numbered) && !should_ignore_path(Path::new(&numbered)) {
             return Ok(numbered);
         }
         suffix += 1;
