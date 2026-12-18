@@ -134,6 +134,7 @@ struct SnippetManagerViewModelTests {
         #expect(try fileData(store, first.summary.relativePath) == before)
 
         // A valid title saves through update_snippet → .md on disk, then clears the dirty flag.
+        // The file follows the title, so the saved snippet carries the new path.
         let body = "Hello from Foldclip\nLine two\n- item"
         model.setTitle("Greeting v2")
         model.setBody(body)
@@ -142,37 +143,38 @@ struct SnippetManagerViewModelTests {
         #expect(saved?.summary.title == "Greeting v2")
         #expect(!model.isDirty)
         #expect(model.lastError == nil)
-        #expect(model.lastSavedPath == first.summary.relativePath)
+        let renamedPath = try #require(saved?.summary.relativePath)
+        #expect(renamedPath.hasSuffix("/Greeting v2.md"))
+        #expect(model.lastSavedPath == renamedPath)
         #expect(model.draftTitle == "Greeting v2")
         #expect(model.draftBody == body)
-        let onDisk = try fileData(store, first.summary.relativePath)
-        #expect(onDisk.contains("Greeting v2"))
-        #expect(onDisk.contains(body))
-        #expect(store.snippets.first(where: { $0.summary.id == first.summary.id })?.body == body)
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+        #expect(try fileData(store, renamedPath) == body)
+        #expect(store.snippets.first(where: { $0.summary.relativePath == renamedPath })?.body == body)
 
         // Enable/disable goes through update_snippet.
-        try model.setSnippetEnabled(false, relativePath: first.summary.relativePath)
-        #expect(store.snippets.first(where: { $0.summary.id == first.summary.id })?.summary.enabled == false)
-        try model.setSnippetEnabled(true, relativePath: first.summary.relativePath)
-        #expect(store.snippets.first(where: { $0.summary.id == first.summary.id })?.summary.enabled == true)
+        try model.setSnippetEnabled(false, relativePath: renamedPath)
+        #expect(store.snippets.first(where: { $0.summary.relativePath == renamedPath })?.summary.enabled == false)
+        try model.setSnippetEnabled(true, relativePath: renamedPath)
+        #expect(store.snippets.first(where: { $0.summary.relativePath == renamedPath })?.summary.enabled == true)
 
         // Ordering inside the group.
         let second = try model.createSnippet(inGroup: group.id, title: "Second")
-        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [first.summary.relativePath, second.summary.relativePath])
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [renamedPath, second.summary.relativePath])
         try model.moveSnippet(relativePath: second.summary.relativePath, by: -1)
-        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [second.summary.relativePath, first.summary.relativePath])
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [second.summary.relativePath, renamedPath])
         try model.moveSnippet(relativePath: second.summary.relativePath, by: -1)
-        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [second.summary.relativePath, first.summary.relativePath])
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [second.summary.relativePath, renamedPath])
 
         // Deleting the selected snippet falls back to its sibling and removes the file.
         let secondURL = try #require(store.snippetFileURL(relativePath: second.summary.relativePath))
         model.selectSnippet(relativePath: second.summary.relativePath)
         try model.deleteSnippet(relativePath: second.summary.relativePath)
-        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [first.summary.relativePath])
-        #expect(model.selectedRelativePath == first.summary.relativePath)
+        #expect(model.snippetsInSelectedGroup.map(\.summary.relativePath) == [renamedPath])
+        #expect(model.selectedRelativePath == renamedPath)
         #expect(!FileManager.default.fileExists(atPath: secondURL.path))
 
-        try model.deleteSnippet(relativePath: first.summary.relativePath)
+        try model.deleteSnippet(relativePath: renamedPath)
         #expect(model.snippetsInSelectedGroup.isEmpty)
         #expect(model.selectedRelativePath == nil)
         #expect(model.selectedSnippet == nil)
@@ -198,11 +200,14 @@ struct SnippetManagerViewModelTests {
         #expect(!model.isDirty)
         #expect(model.lastError == nil)
         #expect(model.draftTitle == "Second")
-        #expect(try fileData(store, first.summary.relativePath).contains("autosaved body"))
-        #expect(store.snippets.first(where: { $0.summary.relativePath == first.summary.relativePath })?.summary.title == "First edited")
+        // The autosave renamed the file to follow the new title.
+        let editedPath = try #require(store.snippets.first(where: { $0.summary.title == "First edited" })?.summary.relativePath)
+        #expect(editedPath.hasSuffix("/First edited.md"))
+        #expect(editedPath != first.summary.relativePath)
+        #expect(try fileData(store, editedPath).contains("autosaved body"))
 
         // Selecting back loads the saved values.
-        model.selectSnippet(relativePath: first.summary.relativePath)
+        model.selectSnippet(relativePath: editedPath)
         #expect(model.draftTitle == "First edited")
         #expect(model.draftBody == "autosaved body")
 
@@ -211,10 +216,9 @@ struct SnippetManagerViewModelTests {
         model.setBody("never written")
         model.selectGroup(other.id)
         #expect(model.lastError != nil)
-        #expect(try fileData(store, first.summary.relativePath).contains("autosaved body"))
-        #expect(!(try fileData(store, first.summary.relativePath).contains("never written")))
-        let storedTitle = store.snippets.first(where: { $0.summary.relativePath == first.summary.relativePath })?.summary.title
-        #expect(storedTitle == "First edited")
+        #expect(try fileData(store, editedPath).contains("autosaved body"))
+        #expect(!(try fileData(store, editedPath).contains("never written")))
+        #expect(store.snippets.first(where: { $0.summary.relativePath == editedPath })?.summary.title == "First edited")
 
         // Moving between groups with a valid draft autosaves too.
         model.selectSnippet(relativePath: second.summary.relativePath)
@@ -254,17 +258,18 @@ struct SnippetManagerViewModelTests {
         let first = try model.createSnippet(inGroup: work.id, title: "First")
         model.selectSnippet(relativePath: first.summary.relativePath)
 
-        // Another device adds a group and updates the selected snippet.
+        // Another device adds a group and edits the selected snippet's body. (A title change
+        // would rename the file; the selection would then fall back like for any vanished file.)
         let synced = try store.createSnippetGroup(CreateSnippetGroupRequest(name: "Synced", order: nil, enabled: true))
         _ = try store.updateSnippet(
             relativePath: first.summary.relativePath,
-            request: UpdateSnippetRequest(title: "First from sync", body: "remote body", order: .keep, enabled: nil)
+            request: UpdateSnippetRequest(title: nil, body: "remote body", order: .keep, enabled: nil)
         )
         store.refresh()
         await settle()
         #expect(model.groups.map(\.id).contains(synced.id))
         #expect(model.selectedRelativePath == first.summary.relativePath)
-        #expect(model.draftTitle == "First from sync")
+        #expect(model.draftTitle == "First")
         #expect(model.draftBody == "remote body")
         #expect(!model.isDirty)
 
@@ -273,7 +278,7 @@ struct SnippetManagerViewModelTests {
         #expect(model.isDirty)
         _ = try store.updateSnippet(
             relativePath: first.summary.relativePath,
-            request: UpdateSnippetRequest(title: "First again", body: "remote body 2", order: .keep, enabled: nil)
+            request: UpdateSnippetRequest(title: nil, body: "remote body 2", order: .keep, enabled: nil)
         )
         store.refresh()
         await settle()

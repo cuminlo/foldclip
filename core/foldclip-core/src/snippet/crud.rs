@@ -9,8 +9,8 @@ use super::path::{
     allocate_unique_snippet_filename, allocate_unique_snippet_filename_with_ext,
     build_group_metadata_override, default_group_order_and_name, format_prefixed_name,
     normalize_group_dir_under_snippets, normalize_snippet_relative_path, parse_snippet_filename,
-    placeholder_snippet_base, read_bounded_utf8_file, require_non_blank, sanitize_fs_segment,
-    snippet_filename_stem, DEFAULT_GROUP_FALLBACK_DIR, SNIPPET_READ_LIMIT_BYTES,
+    read_bounded_utf8_file, require_non_blank, sanitize_fs_segment, DEFAULT_GROUP_FALLBACK_DIR,
+    SNIPPET_READ_LIMIT_BYTES,
 };
 use super::scan::{
     build_snippet_from_parsed, count_direct_snippets_in_dir, read_snippet,
@@ -319,11 +319,12 @@ pub fn create_snippet(
 /// Updates an existing `Snippet` file using atomic write and the restraint rule.
 ///
 /// The file is renamed (through the same allocator as [`create_snippet`], keeping the original
-/// extension and any explicit order as an `NN_` prefix) when the request carries a title and the
-/// current filename stem is a placeholder (see [`super::PLACEHOLDER_SNIPPET_TITLE`]), or when
-/// the order is cleared on a filename with a numeric prefix. Files the user named themselves keep their
-/// name and only receive a Frontmatter `title` alias. The returned `summary.relative_path` is
-/// always the path the file ends up at.
+/// extension and any explicit order as an `NN_` prefix) whenever the request carries a title
+/// that differs from the current one, placeholder-named or user-named alike (ADR 0007,
+/// revised), and when the order is cleared on a filename with a numeric prefix. A name that
+/// differs from the target only by letter case is kept, and a `-N` suffix from a collision
+/// leaves the title as a Frontmatter alias. The returned `summary.relative_path` is always the
+/// path the file ends up at.
 ///
 /// # Errors
 ///
@@ -356,16 +357,18 @@ pub fn update_snippet(
         .and_then(|n| n.to_str())
         .ok_or_else(|| FoldclipError::InvalidPath(format!("invalid filename: {normalized_rel}")))?;
     let (filename_order, filename_title) = parse_snippet_filename(filename);
-    let placeholder_base = placeholder_snippet_base(&filename_title);
+    let current_title = parsed
+        .frontmatter
+        .as_ref()
+        .and_then(|fm| fm.title.clone())
+        .unwrap_or(filename_title);
 
-    let next_title = match &request.title {
-        Some(title) => require_non_blank(title, "snippet title")?.to_owned(),
-        None => parsed
-            .frontmatter
-            .as_ref()
-            .and_then(|fm| fm.title.clone())
-            .unwrap_or(filename_title),
-    };
+    let requested_title = request
+        .title
+        .as_deref()
+        .map(|title| require_non_blank(title, "snippet title"))
+        .transpose()?;
+    let next_title = requested_title.unwrap_or(current_title.as_str()).to_owned();
 
     let existing_explicit_order = parsed
         .frontmatter
@@ -394,15 +397,14 @@ pub fn update_snippet(
     let mut target_full_path = full_path.clone();
 
     // Two reasons to rename, both through the one allocator:
-    // - a placeholder filename (`未命名片段.md`, `snippet-2.txt`, `03_未命名片段.md`, …) yields
-    //   to the first title saved from the App that differs from the file's own placeholder stem
-    //   (ADR 0007: the rule constrains the filename, not the title);
+    // - the request carries a title that differs from the current one (ADR 0007, revised): the
+    //   filename follows every title change, so a placeholder filename (`未命名片段.md`,
+    //   `snippet-2.txt`, `03_未命名片段.md`, …) is merely the first instance of the rule;
     // - clearing the order on a filename with a numeric prefix (e.g. `01_foo.md`) renames away the
     //   prefix so the cleared order persists across re-scans.
-    let placeholder_yields = request.title.is_some()
-        && placeholder_base.is_some_and(|base| snippet_filename_stem(&next_title) != base);
+    let title_changed = requested_title.is_some_and(|title| title != current_title.as_str());
     let clears_prefix = matches!(request.order, OrderUpdate::Clear) && filename_order.is_some();
-    if placeholder_yields || clears_prefix {
+    if title_changed || clears_prefix {
         if let Some(parent_dir) = full_path.parent() {
             let ext = Path::new(filename)
                 .extension()

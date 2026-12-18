@@ -539,7 +539,8 @@ impl CoreEngine {
         Ok(snippet.into())
     }
 
-    /// Updates a snippet's title, body, order or enabled flag.
+    /// Updates a snippet's title, body, order or enabled flag. A title change renames the file
+    /// to follow it; the returned snippet carries the final path.
     ///
     /// # Errors
     ///

@@ -1216,14 +1216,17 @@ fn snippets_update_and_delete_cover_snippet_and_group_crud() {
         "--enabled",
         "false",
     ]);
+    // The title change renames the file: the new order rides along as the `07_` prefix.
+    let ordered = "snippets/05_Work/07_Hello.md";
     assert_eq!(
         updated,
-        format!("Updated Snippet: Hello\n  group: Work (snippets/05_Work)\n  path: {path}\n")
+        format!("Updated Snippet: Hello\n  group: Work (snippets/05_Work)\n  path: {ordered}\n")
     );
+    assert!(!fixture.sync.join(&path).exists());
     assert_eq!(
-        fixture.ok(&["snippets", "show", &path]),
+        fixture.ok(&["snippets", "show", ordered]),
         format!(
-            "Title: Hello\nGroup: Work (snippets/05_Work)\nOrder: 7\nEnabled: false\nPath: {path}\n---\nhello charlie\n"
+            "Title: Hello\nGroup: Work (snippets/05_Work)\nOrder: 7\nEnabled: false\nPath: {ordered}\n---\nhello charlie\n"
         )
     );
     assert_eq!(
@@ -1232,22 +1235,29 @@ fn snippets_update_and_delete_cover_snippet_and_group_crud() {
         "disabled snippets stay out of search"
     );
 
-    fixture.ok(&["snippets", "update", &path, "--enabled", "true"]);
+    fixture.ok(&["snippets", "update", ordered, "--enabled", "true"]);
     let found = fixture.ok(&["search", "charlie", "--scope", "snippets"]);
     assert!(found.contains("Snippets (1):"), "{found}");
 
     assert!(fixture
-        .fails(&["snippets", "update", &path, "--order", "3", "--clear-order"])
+        .fails(&[
+            "snippets",
+            "update",
+            ordered,
+            "--order",
+            "3",
+            "--clear-order"
+        ])
         .contains("mutually exclusive"));
     assert!(fixture
-        .fails(&["snippets", "update", &path, "--enabled", "maybe"])
+        .fails(&["snippets", "update", ordered, "--enabled", "maybe"])
         .contains("--enabled expects true or false"));
 
-    let cleared = fixture.ok(&["snippets", "update", &path, "--clear-order"]);
+    let cleared = fixture.ok(&["snippets", "update", ordered, "--clear-order"]);
     let renamed = field(&cleared, "path").to_owned();
     assert_eq!(renamed, "snippets/05_Work/Hello.md");
     assert!(fixture.sync.join(&renamed).is_file());
-    assert!(!fixture.sync.join(&path).exists());
+    assert!(!fixture.sync.join(ordered).exists());
     assert!(fixture
         .ok(&["snippets", "show", &renamed])
         .contains("Order: 2147483647"));

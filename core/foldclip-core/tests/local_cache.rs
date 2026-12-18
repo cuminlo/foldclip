@@ -820,3 +820,29 @@ fn delete_clip_persists_removal_on_next_reconcile() {
     assert_eq!(report.clips_removed, 1);
     assert_eq!(cache.stats().expect("stats").history_count, 0);
 }
+
+#[test]
+fn reconcile_never_renames_snippet_files_to_match_their_title_alias() {
+    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+    let rel = "snippets/查询.md";
+    fs::write(
+        folder.root().join(rel),
+        "---\ntitle: 查询并优化\n---\nbody\n",
+    )
+    .expect("write snippet");
+
+    let report = cache.reconcile(&folder, &config).expect("reconcile");
+    assert_eq!(report.snippets_added, 1);
+    assert!(folder.root().join(rel).is_file());
+    assert!(!folder.root().join("snippets/查询并优化.md").exists());
+
+    fs::write(
+        folder.root().join(rel),
+        "---\ntitle: 查询并优化\n---\nedited\n",
+    )
+    .expect("edit snippet");
+    let report = cache.reconcile(&folder, &config).expect("reconcile edit");
+    assert_eq!(report.snippets_updated, 1);
+    assert!(folder.root().join(rel).is_file());
+    assert!(!folder.root().join("snippets/查询并优化.md").exists());
+}

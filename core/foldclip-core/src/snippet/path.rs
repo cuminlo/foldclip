@@ -5,8 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::format::{is_supported_snippet_extension, parse_order_prefix};
 use super::{
-    SnippetGroupMetadata, CURRENT_FOLDER_META_SCHEMA, FOLDER_META_FILE_NAME,
-    PLACEHOLDER_SNIPPET_TITLE, UNCATEGORIZED_GROUP_ID,
+    SnippetGroupMetadata, CURRENT_FOLDER_META_SCHEMA, FOLDER_META_FILE_NAME, UNCATEGORIZED_GROUP_ID,
 };
 use crate::error::FoldclipError;
 use crate::model::ClipKind;
@@ -111,29 +110,6 @@ pub(super) fn parse_snippet_filename(filename: &str) -> (Option<i32>, String) {
 /// Filesystem stem the filename allocator derives from a snippet title.
 pub(super) fn snippet_filename_stem(title: &str) -> String {
     sanitize_fs_segment(title, DEFAULT_SNIPPET_FALLBACK_STEM)
-}
-
-/// Returns the placeholder base ([`PLACEHOLDER_SNIPPET_TITLE`] or the `snippet` fallback stem)
-/// when `stem` is that base, optionally followed by a duplicate suffix (`-2` from the filename
-/// allocator, ` (3)` from external import's title de-duplication). `stem` must already have its
-/// `NN_` order prefix stripped; any other stem is a user-chosen name and returns `None`.
-pub(super) fn placeholder_snippet_base(stem: &str) -> Option<&'static str> {
-    [PLACEHOLDER_SNIPPET_TITLE, DEFAULT_SNIPPET_FALLBACK_STEM]
-        .into_iter()
-        .find(|base| stem == *base || stem.strip_prefix(base).is_some_and(is_duplicate_suffix))
-}
-
-fn is_duplicate_suffix(suffix: &str) -> bool {
-    fn digits(raw: &str) -> bool {
-        !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit())
-    }
-    match suffix.strip_prefix('-') {
-        Some(rest) => digits(rest),
-        None => suffix
-            .strip_prefix(" (")
-            .and_then(|rest| rest.strip_suffix(')'))
-            .is_some_and(digits),
-    }
 }
 
 pub(super) fn default_group_order_and_name(dir_rel_posix: &str) -> (Option<i32>, String) {
@@ -303,39 +279,6 @@ pub(super) fn allocate_unique_snippet_filename_with_ext(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn placeholder_snippet_base_matches_bare_and_duplicated_stems_only() {
-        for stem in [
-            "未命名片段",
-            "未命名片段-2",
-            "未命名片段 (3)",
-            "snippet",
-            "snippet-7",
-            "snippet (12)",
-        ] {
-            assert!(placeholder_snippet_base(stem).is_some(), "{stem}");
-        }
-        for stem in [
-            "未命名片段技巧",
-            "mysnippet",
-            "snippet-2final",
-            "snippet (",
-            "snippet ()",
-            "snippet-",
-            "snippet ",
-        ] {
-            assert!(placeholder_snippet_base(stem).is_none(), "{stem}");
-        }
-        assert_eq!(
-            placeholder_snippet_base("未命名片段-2"),
-            Some(PLACEHOLDER_SNIPPET_TITLE)
-        );
-        assert_eq!(
-            placeholder_snippet_base("snippet (3)"),
-            Some(DEFAULT_SNIPPET_FALLBACK_STEM)
-        );
-    }
 
     #[test]
     fn sanitize_fs_segment_falls_back_on_ignored_or_blank_names() {

@@ -44,7 +44,7 @@ pub fn core_config_schema() -> u32 {
 }
 
 /// Returns the placeholder title the core gives to snippets created from the App before the user
-/// names them; a file whose name derives from it is renamed once a real title is saved.
+/// names them; like any title, saving a different one renames the file.
 #[uniffi::export]
 pub fn placeholder_snippet_title() -> String {
     foldclip_core::PLACEHOLDER_SNIPPET_TITLE.to_owned()

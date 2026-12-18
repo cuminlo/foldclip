@@ -12,8 +12,8 @@ public final class SnippetManagerViewModel {
     public static let uncategorizedGroupID = PanelNavigationState.defaultGroupID
     public static let uncategorizedGroupDisplayName = PanelNavigationState.uncategorizedGroupDisplayName
     public static let defaultGroupName = PanelNavigationState.defaultCreatedGroupName
-    /// The Placeholder Title (GLOSSARY), owned by the core: a file named after it yields to the
-    /// first title saved from the editor.
+    /// The Placeholder Title (GLOSSARY), owned by the core: the title a new snippet gets before
+    /// the editor names it, after which the file follows every saved title.
     public static let placeholderTitle = placeholderSnippetTitle()
 
     public enum Selection: Equatable, Hashable, Sendable {
@@ -322,9 +322,9 @@ public final class SnippetManagerViewModel {
                 relativePath: path,
                 request: UpdateSnippetRequest(title: title, body: draftBody, order: .keep, enabled: nil)
             )
-            // The core renames a placeholder file (「未命名片段.md」) to its first real title; the
-            // selection must follow before the reload, or the observer would see it vanish and
-            // fall back to the group, discarding the draft.
+            // The core renames the file to follow a changed title; the selection must follow
+            // before the reload, or the observer would see it vanish and fall back to the
+            // group, discarding the draft.
             selection = .snippet(updated.summary.relativePath)
             store.refresh()
             loadDraft(from: updated.summary.relativePath)
