@@ -9,7 +9,7 @@ oneway interface IShizukuClipboardCallback {
         String text,
         String imageUri,
         String imageMimeType,
-        ParcelFileDescriptor imageFd
+        in ParcelFileDescriptor imageFd
     );
     void onClipboardError(String message);
 }
