@@ -836,7 +836,7 @@ class OverlayBubbleService : Service() {
         }
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         rowsContainer = rows
-        scroll.addView(rows, ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT))
+        scroll.addView(rows, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val empty = TextView(this).apply {
