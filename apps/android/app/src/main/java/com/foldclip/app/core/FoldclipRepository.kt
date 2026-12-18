@@ -33,6 +33,7 @@ class FoldclipRepository(
         runner.call { it.search(query, scope, limit) }
     suspend fun loadClipText(path: String) = runner.call { it.loadClipText(path) }
     suspend fun loadClipImage(path: String) = runner.call { it.loadClipImage(path) }
+    suspend fun loadSnippetText(path: String) = runner.call { it.readSnippet(path).body }
     suspend fun readSnippet(path: String) = runner.call { it.readSnippet(path) }
     suspend fun stats() = runner.call { it.stats() }
     suspend fun config() = runner.call { it.config() }
