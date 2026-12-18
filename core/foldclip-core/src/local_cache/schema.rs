@@ -82,6 +82,7 @@ impl LocalCache {
             thumbnails: super::thumbnails::ThumbnailQueue::start()?,
             thumbnails_backfilled: false,
             mutation_generation: 0,
+            skipped_snippets: HashMap::new(),
         };
         cache.ensure_schema()?;
         Ok(cache)

@@ -23,7 +23,12 @@ final class FoldclipServices {
     lazy var preferencesWindow = PreferencesWindowController(
         store: store,
         preferences: preferences,
-        notifyShortcutsChanged: { [hotKeys] in hotKeys.refresh() }
+        copyToPasteboard: { [pasteboard, selfWrites] text in
+            let changeCount = pasteboard.write(text: text, markingInternal: true)
+            selfWrites.register(changeCount: changeCount)
+        },
+        notifyShortcutsChanged: { [hotKeys] in hotKeys.refresh() },
+        setHotKeysPaused: { [hotKeys] paused in hotKeys.setPaused(paused) }
     )
     lazy var snippetManagerWindow = SnippetManagerWindowController(store: store, preferencesStore: preferences)
     lazy var aboutWindow = AboutWindowController()

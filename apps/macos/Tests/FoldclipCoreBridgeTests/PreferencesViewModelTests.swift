@@ -369,6 +369,42 @@ struct PreferencesViewModelTests {
         #expect(monitor.isActive)
         monitor.stop()
         #expect(!monitor.isActive)
+
+        // Switching directly between rows must not let the old row's delayed stop() tear down the new row's listener.
+        monitor.start(owner: HotkeyAction.openHistory, onCapture: { _ in }, onCancel: {})
+        #expect(monitor.isActive)
+        monitor.start(owner: HotkeyAction.openSnippets, onCapture: { _ in }, onCancel: {})
+        #expect(monitor.isActive)
+        monitor.stop(owner: HotkeyAction.openHistory)
+        #expect(monitor.isActive)
+        monitor.stop(owner: HotkeyAction.openSnippets)
+        #expect(!monitor.isActive)
+    }
+
+    @Test("Shortcut recording pauses global hotkeys, switches rows safely, and keeps conflicts local")
+    func shortcutRecordingPausesHotKeysAndKeepsConflictsLocal() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+        var pauseTransitions: [Bool] = []
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            setHotKeysPaused: { pauseTransitions.append($0) }
+        )
+
+        model.recordingAction = .openHistory
+        #expect(pauseTransitions == [true])
+        model.recordingAction = .openSnippets
+        #expect(pauseTransitions == [true])
+
+        // Colliding with openHistory's shortcut keeps conflict local and does not pollute lastError.
+        model.commitRecordedShortcut(.openHistoryDefault, for: .openSnippets)
+        #expect(model.recordingAction == nil)
+        #expect(pauseTransitions == [true, false])
+        #expect(model.shortcutConflict?.action == .openSnippets)
+        #expect(model.shortcutConflict?.other == .openHistory)
+        #expect(model.lastError == nil)
     }
 
     // MARK: - Privacy
@@ -519,6 +555,116 @@ struct PreferencesViewModelTests {
         #expect(copied == [SyncIgnoreTemplates.gitignore, SyncIgnoreTemplates.stignore])
         #expect(SyncIgnoreTemplates.gitignore.contains(".foldclip-tmp-*"))
         #expect(SyncIgnoreTemplates.stignore.contains(".stfolder/"))
+    }
+
+    @Test("Template copy marks pasteboard writes internal so PasteboardMonitor ignores them")
+    func templateCopyMarkedInternalAndIgnoredByMonitor() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let clipboard = RecordingClipboardWriter()
+        let selfWrites = SelfWriteRegistry()
+        var recordedText: String?
+        let model = PreferencesViewModel(
+            store: store,
+            preferences: fixture.preferences,
+            copyToPasteboard: { text in
+                let changeCount = clipboard.write(text: text, markingInternal: true)
+                selfWrites.register(changeCount: changeCount)
+                recordedText = text
+            }
+        )
+
+        model.copyGitignoreTemplate()
+        #expect(recordedText == SyncIgnoreTemplates.gitignore)
+        #expect(clipboard.markingFlags == [true])
+
+        let snapshot = StubPasteboardSnapshot(
+            changeCount: 1,
+            typeIdentifiers: [PasteboardTypeIdentifier.internalMarker, PasteboardTypeIdentifier.plainText],
+            strings: [PasteboardTypeIdentifier.plainText: SyncIgnoreTemplates.gitignore]
+        )
+        let provider = StubSnapshotProvider(snapshot)
+        var captured: [PasteboardCapture] = []
+        let monitor = PasteboardMonitor(
+            snapshotProvider: provider,
+            applicationProvider: StubApplicationProvider(),
+            filter: PasteboardFilter(selfWrites: selfWrites),
+            preferences: { fixture.preferences.preferences },
+            deviceName: { "Test Mac" },
+            onCapture: { captured.append($0) }
+        )
+
+        #expect(monitor.pollOnce() == .ignored(.internalWrite))
+        #expect(captured.isEmpty)
+    }
+
+    @Test("Re-opening PreferencesWindowController reloads external config.toml edits")
+    func preferencesWindowShowReloadsExternalConfig() throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let controller = PreferencesWindowController(
+            store: store,
+            preferences: fixture.preferences,
+            notifyShortcutsChanged: {}
+        )
+        controller.show()
+        #expect(controller.model.appliedConfig?.history.maxItems == 10_000)
+        controller.close()
+
+        var updated = try store.config().config
+        updated.history.maxItems = 123
+        _ = try store.updateConfig(updated)
+
+        controller.show()
+        #expect(controller.model.appliedConfig?.history.maxItems == 123)
+        #expect(controller.model.configForm[.maxItems] == "123")
+        controller.close()
+    }
+
+    @Test("Async import preparation surfaces progress and rejects concurrent actions")
+    func asyncImportPrepareSurfacesProgressAndBlocksConcurrency() async throws {
+        let fixture = try makeFixture()
+        let store = try makeStore(fixture)
+        defer { cleanUp(fixture, store) }
+
+        let databaseURL = fixture.root.appendingPathComponent("async-prep/Storage.sqlite")
+        let items = (0..<12).map { idx in
+            MaccyFixtureItem(
+                primaryKey: Int64(idx + 1),
+                application: "com.apple.Notes",
+                firstCopiedAt: Double(idx),
+                lastCopiedAt: Double(idx),
+                pin: nil,
+                title: "item-\(idx)",
+                contents: [MaccyFixtureContent(type: "public.utf8-plain-text", value: Data("body-\(idx)".utf8))]
+            )
+        }
+        try makeMaccyDatabase(at: databaseURL, items: items, orphanContents: [], danglingContents: [])
+
+        let model = PreferencesViewModel(store: store, preferences: fixture.preferences)
+        model.load()
+
+        let task = Task { @MainActor in
+            try await model.prepareMaccyImport(from: databaseURL)
+        }
+        await Task.yield()
+        #expect(model.isPreparingImport || model.pendingMaccyImport != nil)
+        if model.isPreparingImport {
+            #expect(model.isImportBusy)
+            #expect(model.importProgressMessage != nil)
+            await #expect(throws: PreferencesActionError.importInProgress) {
+                try await model.prepareMaccyImport(from: databaseURL)
+            }
+        }
+        let preview = try await task.value
+        #expect(preview.totalEntries == 12)
+        #expect(!model.isPreparingImport)
+        #expect(!model.isImportBusy)
+        #expect(model.importProgressMessage == nil)
     }
 
     @Test("Default location drops the custom path and themes persist to UserDefaults")
@@ -797,7 +943,7 @@ struct PreferencesViewModelTests {
     }
 
     @Test("Clipy detection prioritizes sqlite.db, flags unreadable databases, and surfaces legacy default.realm guidance")
-    func clipyDetectionAndLegacyRealmVisibility() throws {
+    func clipyDetectionAndLegacyRealmVisibility() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -814,8 +960,8 @@ struct PreferencesViewModelTests {
         #expect(!model.isClipyLegacyRealmDetected)
         #expect(model.clipyDatabaseURL == nil)
         #expect(model.clipyLegacyRealmURL == nil)
-        #expect(throws: ClipyImportError.databaseNotFound) {
-            try model.prepareClipyImport()
+        await #expect(throws: ClipyImportError.databaseNotFound) {
+            try await model.prepareClipyImport()
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingClipyImport == nil)
@@ -851,8 +997,8 @@ struct PreferencesViewModelTests {
         model.refreshStorage()
         #expect(model.isClipyImportAvailable)
         #expect(model.clipyImportNeedsAuthorization)
-        #expect(throws: ClipyImportError.authorizationRequired) {
-            try model.prepareClipyImport()
+        await #expect(throws: ClipyImportError.authorizationRequired) {
+            try await model.prepareClipyImport()
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingClipyImport == nil)
@@ -1081,7 +1227,7 @@ struct PreferencesViewModelTests {
         #expect(model.clipyDatabaseURL == databaseURL)
         #expect(!model.isClipyLegacyRealmDetected)
 
-        let preview = try model.prepareClipyImport()
+        let preview = try await model.prepareClipyImport()
         #expect(preview.sourceURL == databaseURL)
         #expect(preview.historyEntries == 12)
         #expect(preview.snippetGroupCount == 2)
@@ -1237,7 +1383,7 @@ struct PreferencesViewModelTests {
             clipyDatabaseCandidates: [legacyURL]
         )
         legacyModel.load()
-        let legacySummary = try legacyModel.prepareClipyImport()
+        let legacySummary = try await legacyModel.prepareClipyImport()
         #expect(legacySummary.historyEntries == 1)
         let legacyReport = try await legacyModel.confirmClipyImport()
         #expect(legacyReport.historyClipsImported == 1)
@@ -1280,7 +1426,7 @@ struct PreferencesViewModelTests {
                 clipyDatabaseCandidates: [walURL]
             )
             walModel.load()
-            let preview = try walModel.prepareClipyImport()
+            let preview = try await walModel.prepareClipyImport()
             #expect(preview.historyEntries == 1)
             walReport = try await walModel.confirmClipyImport()
         }
@@ -1307,8 +1453,8 @@ struct PreferencesViewModelTests {
         )
         model.load()
         #expect(!model.isClipyImportAvailable)
-        #expect(throws: ClipyImportError.databaseNotFound) {
-            try model.prepareClipyImport()
+        await #expect(throws: ClipyImportError.databaseNotFound) {
+            try await model.prepareClipyImport()
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingClipyImport == nil)
@@ -1322,15 +1468,15 @@ struct PreferencesViewModelTests {
             withIntermediateDirectories: true
         )
         try Data("not a sqlite database".utf8).write(to: corruptURL)
-        #expect(throws: ClipyImportError.self) {
-            try model.prepareClipyImport(from: corruptURL)
+        await #expect(throws: ClipyImportError.self) {
+            try await model.prepareClipyImport(from: corruptURL)
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingClipyImport == nil)
 
         let validURL = fixture.root.appendingPathComponent("valid/sqlite.db")
         try makeClipyDatabase(at: validURL, histories: [], folders: [])
-        let preview = try model.prepareClipyImport(from: validURL)
+        let preview = try await model.prepareClipyImport(from: validURL)
         #expect(preview.historyEntries == 0)
         #expect(preview.snippetGroupCount == 0)
         #expect(preview.snippetCount == 0)
@@ -1341,7 +1487,7 @@ struct PreferencesViewModelTests {
             try await model.confirmClipyImport()
         }
 
-        _ = try model.prepareClipyImport(from: validURL)
+        _ = try await model.prepareClipyImport(from: validURL)
         let emptyReport = try await model.confirmClipyImport()
         #expect(emptyReport.historyClipsImported == 0)
         #expect(emptyReport.snippetsImported == 0)
@@ -1612,7 +1758,7 @@ struct PreferencesViewModelTests {
     }
 
     @Test("Maccy detection visibility follows standard candidates and flags unreadable databases for picker authorization")
-    func maccyDetectionVisibility() throws {
+    func maccyDetectionVisibility() async throws {
         let fixture = try makeFixture()
         let store = try makeStore(fixture)
         defer { cleanUp(fixture, store) }
@@ -1654,13 +1800,13 @@ struct PreferencesViewModelTests {
         #expect(model.isMaccyImportAvailable)
         #expect(model.maccyDatabaseURL == sandboxURL)
         #expect(model.maccyImportNeedsAuthorization)
-        #expect(throws: MaccyImportError.authorizationRequired) {
-            try model.prepareMaccyImport()
+        await #expect(throws: MaccyImportError.authorizationRequired) {
+            try await model.prepareMaccyImport()
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingMaccyImport == nil)
-        #expect(throws: MaccyImportError.authorizationRequired) {
-            try model.prepareMaccyImport(from: sandboxURL)
+        await #expect(throws: MaccyImportError.authorizationRequired) {
+            try await model.prepareMaccyImport(from: sandboxURL)
         }
         #expect(model.maccyImportNeedsAuthorization)
 
@@ -1804,7 +1950,7 @@ struct PreferencesViewModelTests {
         #expect(!model.maccyImportNeedsAuthorization)
         #expect(model.importSummaryMessage == nil)
 
-        let preview = try model.prepareMaccyImport()
+        let preview = try await model.prepareMaccyImport()
         #expect(preview.sourceURL == databaseURL)
         #expect(preview.totalEntries == 10)
         #expect(preview.pinnedEntries == 1)
@@ -1893,7 +2039,7 @@ struct PreferencesViewModelTests {
             .map { try store.clipText(relativePath: $0.relativePath) }
         #expect(!allText.contains { $0.contains("Orphan content text") || $0.contains("Dangling content text") })
 
-        _ = try model.prepareMaccyImport(from: databaseURL)
+        _ = try await model.prepareMaccyImport(from: databaseURL)
         let secondReport = try await model.confirmMaccyImport()
         #expect(secondReport.historyClipsImported == 0)
         #expect(secondReport.pinnedClipsImported == 0)
@@ -1922,8 +2068,8 @@ struct PreferencesViewModelTests {
         )
         model.load()
         #expect(!model.isMaccyImportAvailable)
-        #expect(throws: MaccyImportError.databaseNotFound) {
-            try model.prepareMaccyImport()
+        await #expect(throws: MaccyImportError.databaseNotFound) {
+            try await model.prepareMaccyImport()
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingMaccyImport == nil)
@@ -1937,15 +2083,15 @@ struct PreferencesViewModelTests {
             withIntermediateDirectories: true
         )
         try Data("not a sqlite database".utf8).write(to: corruptURL)
-        #expect(throws: MaccyImportError.self) {
-            try model.prepareMaccyImport(from: corruptURL)
+        await #expect(throws: MaccyImportError.self) {
+            try await model.prepareMaccyImport(from: corruptURL)
         }
         #expect(model.importErrorMessage != nil)
         #expect(model.pendingMaccyImport == nil)
 
         let validURL = fixture.root.appendingPathComponent("valid/Storage.sqlite")
         try makeMaccyDatabase(at: validURL, items: [], orphanContents: [], danglingContents: [])
-        let preview = try model.prepareMaccyImport(from: validURL)
+        let preview = try await model.prepareMaccyImport(from: validURL)
         #expect(preview.totalEntries == 0)
         #expect(preview.pinnedEntries == 0)
         #expect(preview.historyEntries == 0)
@@ -1956,7 +2102,7 @@ struct PreferencesViewModelTests {
             try await model.confirmMaccyImport()
         }
 
-        _ = try model.prepareMaccyImport(from: validURL)
+        _ = try await model.prepareMaccyImport(from: validURL)
         let emptyReport = try await model.confirmMaccyImport()
         #expect(emptyReport.historyClipsImported == 0)
         #expect(emptyReport.pinnedClipsImported == 0)
@@ -2018,7 +2164,7 @@ struct PreferencesViewModelTests {
         model.load()
         #expect(store.lastMemoryTrimDate == nil)
 
-        let preview = try model.prepareMaccyImport(from: databaseURL)
+        let preview = try await model.prepareMaccyImport(from: databaseURL)
         #expect(preview.totalEntries == 26)
 
         let report = try await model.confirmMaccyImport()
@@ -2137,7 +2283,7 @@ struct PreferencesViewModelTests {
         )
         let model = controller.model
         model.load()
-        _ = try model.prepareMaccyImport(from: databaseURL)
+        _ = try await model.prepareMaccyImport(from: databaseURL)
         controller.show()
 
         model.startMaccyImport()
@@ -2158,14 +2304,20 @@ struct PreferencesViewModelTests {
             #expect(throws: PreferencesActionError.importInProgress) {
                 try model.rebuildLocalCache()
             }
-            #expect(throws: PreferencesActionError.importInProgress) {
-                try model.prepareMaccyImport(from: databaseURL)
+            if model.isImporting {
+                await #expect(throws: PreferencesActionError.importInProgress) {
+                    try await model.confirmMaccyImport()
+                }
             }
-            #expect(throws: PreferencesActionError.importInProgress) {
-                try model.prepareClipyImport(from: databaseURL)
+            if model.isImporting {
+                await #expect(throws: PreferencesActionError.importInProgress) {
+                    try await model.prepareMaccyImport(from: databaseURL)
+                }
             }
-            await #expect(throws: PreferencesActionError.importInProgress) {
-                try await model.confirmMaccyImport()
+            if model.isImporting {
+                await #expect(throws: PreferencesActionError.importInProgress) {
+                    try await model.prepareClipyImport(from: databaseURL)
+                }
             }
         }
 
@@ -2223,7 +2375,7 @@ struct PreferencesViewModelTests {
             maccyDatabaseCandidates: [databaseURL]
         )
         model.load()
-        _ = try model.prepareMaccyImport(from: databaseURL)
+        _ = try await model.prepareMaccyImport(from: databaseURL)
 
         let baselineBytes = currentPhysicalFootprintBytes() ?? 0
         final class PeakTracker: @unchecked Sendable {

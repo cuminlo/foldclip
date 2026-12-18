@@ -24,9 +24,10 @@
 | `local_cache/` | 本机 SQLite 缓存：schema、磁盘 stat 快照、增量与分阶段 Reconcile、FTS5 查询与分页搜索 | `LocalCache::open`, `LocalCache::reconcile`, `LocalCache::search` |
 | `local_cache/reconcile.rs` | 同步 Reconcile 入口与公共分类/片段规划逻辑 | `LocalCache::reconcile`, `ReconcileReport` |
 | `local_cache/split_reconcile.rs` | 后台分阶段 Reconcile：锁外磁盘扫描与解析、分批事务提交与 `mutation_generation` 并发写保护 | `reconcile_split`, `RECONCILE_BATCH_SIZE` |
-| `local_cache/gc.rs` | 清理严格限定在 `history/` 内的历史 Clip、孤立 Sidecar、Syncthing 冲突副本与空日期目录（含本地缓存行与缩略图） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
+| `local_cache/gc.rs` | 索引选人 + 锁外磁盘清理 + 短锁更新 `Local Cache`（严格限定在 `history/`，含孤立 Sidecar、冲突副本、空日期目录与孤立缩略图清扫） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
 | `local_cache/thumbnails.rs` | 后台线程生成有界 WebP 缩略图（`Local Cache/thumbnails/<hash>.webp`）、缩略图清理与内存回收 | `LocalCache::enqueue_thumbnail`, `LocalCache::generate_thumbnail`, `LocalCache::trim_memory` |
-| `watcher.rs` | `notify` 文件监听、300 ms 防抖、单飞后台 Reconcile 调度、5 分钟空闲兜底、事件分发与 GC 调度 | `FileWatcher::start`, `FileWatcher::request_reconcile`, `FileWatcher::run_gc`, `record_self_write` |
+| `engine.rs` | 高层状态协调引擎：统一封装 Clip / File Clip / Snippet 路由、写入后自写防回环登记、GC 计数与非阻塞外部导入会话生命周期 | `FoldclipEngine`, `ManagedExternalImportSession` |
+| `watcher.rs` | `notify` 文件监听、300 ms 防抖、单飞后台 Reconcile 调度、5 分钟空闲兜底、错误自愈调度、事件分发与分锁 GC 调度 | `FileWatcher::start`, `FileWatcher::request_reconcile`, `FileWatcher::run_gc`, `record_self_write` |
 | `self_write_guard.rs` | 引擎自写路径的 BLAKE3 哈希 + TTL 抑制缓存 | `SelfWriteGuard`, `SELF_WRITE_TTL` |
 | `event.rs` / `error.rs` | 状态变更事件与监听器接口、统一错误枚举 | `CoreEvent`, `CoreEventListener`, `FoldclipError` |
 
@@ -36,7 +37,7 @@
 
 | 模块 | 职责 | 主要入口 |
 | --- | --- | --- |
-| `engine.rs` | `CoreEngine`：持有 `SyncFolder`、`Local Cache` 与 `FileWatcher` 的长生命周期对象；Clip / Snippet / Config 方法先重读 `config.toml`，写操作完成后登记自写、同步 Reconcile 并发出事件；提供非阻塞后台 `request_reconcile` 与同步 `reconcile` | `CoreEngine::open`, `write_text_clip`, `load_clip_image`, `delete_clip`, `history_overview`, `search`, `config`, `update_config`, `close`, `reconcile`, `request_reconcile` |
+| `engine.rs` | `CoreEngine`：对 `foldclip_core::FoldclipEngine` 的纯 UniFFI 边界包装，仅做参数、缩略图绝对路径与错误映射 | `CoreEngine::open`, `write_text_clip`, `load_clip_image`, `delete_clip`, `history_overview`, `search`, `config`, `update_config`, `close`, `reconcile`, `request_reconcile` |
 | `listener.rs` | `CoreEventListener`（`#[uniffi::export(foreign)]`）与把外部实现适配为 core 监听器的 `ListenerBridge` | `CoreEventListener::on_event` |
 | `types.rs` | 领域类型的 UniFFI Record / Enum 镜像（`ClipSummary`、`CoreEvent`、`SyncConfig`、`ConfigSnapshot`、请求对象等）与 `usize` ↔ `u32` 收窄 | `ClipSummary`, `Snippet`, `WriteClipOptions`, `SyncConfig` |
 | `error.rs` | `CoreError`（`#[derive(uniffi::Error)]`，带字段的扁平错误）与 `From<FoldclipError>` 的映射（覆盖全部变体，4 个序列化变体合并为 `Serialization`） | `CoreError` |
@@ -46,7 +47,7 @@
 约束：
 
 - `CoreEngine::open` 要求客户端显式传入位于 **Sync Folder** 之外的 `cache_dir`（`LocalCache::open` 会拒绝内部路径），并将传入的 `sync_folder` 与 `cache_dir` 转为绝对路径；`FileWatcher::start` 的首轮 Reconcile 与 `config.toml` 警告在返回前同步送达监听器（即调用 `open` 的线程）。
-- `CoreEventListener::on_event` 也在调用 `open`、`reconcile`、写方法或 `config` 写入的线程上同步调用（事件先于对应调用返回），其余来自文件监听线程；`on_event` 返回 `Err` 或用 `uniffi::` 异常时只记录日志，不中断事件流。客户端需自行切回主线程更新 UI。
+- `CoreEventListener::on_event` 也在调用 `open`、`reconcile`、写方法或 `config` 写入的线程上同步调用（事件先于对应调用返回），其余来自文件监听线程；`on_event` 返回 `Err` 或用 `uniffi::` 异常时只记录日志，不中断事件流。客户端**必须**快速异步派发 UI 更新，**严禁**在回调内同步阻塞在可能调用 `CoreEngine::close()` / `FileWatcher::stop()` 的线程（如 macOS 主线程或 Android Main Looper），避免关停等待监听线程退出时发生死锁。
 - 查询类方法按调用短持缓存锁；后台 `FileWatcher` 对账采用三阶段分批策略（① 短暂持锁读取 `tracked_files` 与 `mutation_generation`；② 锁外完成磁盘 `stat` 与变更文件读取解析；③ 每批最多 `RECONCILE_BATCH_SIZE`（100）条且有界字节上限内加锁校验 `mutation_generation` 后提交事务，批次间释放缓存锁，若期间发生本地写/删则放弃过期批次并由单飞队列补跑一次）。Clip / Snippet 写操作先登记 `record_self_write`（Clip 含 Sidecar；Snippet 仅限已写入且存在的文件，删除与分组目录重命名交给监听器防抖 Reconcile），再在锁内同步 Reconcile 并推进 `mutation_generation`、锁外派发事件，监听器里回调引擎方法不会死锁。`delete_clip` 删除主文件与 Sidecar 后立即同步 Reconcile，由核心清理缓存行、缩略图与空的 `history/` 日期子目录并发出移除事件。`update_config` 故意**不**登记自写，让监听器像处理外部修改一样重新加载有效配置；`reconcile` / `request_reconcile` 只发出 `config.toml` 警告与 zone 事件，`ConflictDetected` 仅由监听器防抖批处理发出，避免重复调用反复上报旧冲突。
 - `ClipSummary.thumbnail_path` 在 core 中相对 `Local Cache`（`thumbnails/<hash>.webp`）；FFI 对图片条目输出基于绝对 `cache_dir` 的目标绝对路径，不等待缩略图异步生成完成。完整文本与原始图片分别通过 `load_clip_text` / `load_clip_image` 从 `Sync Folder` 按需读取（不持有缓存锁），后者校验图片魔数、扩展名与 `history.max_image_size_mb`。
 - `config()` 返回 `ConfigSnapshot`（有效配置、`existed`、逐字段回退警告）；`update_config` 校验并写回整个 `config.toml` 后返回重新加载的快照；`close()` 幂等地停止并 join 监听线程（引擎仍可用于查询与写入）；`Drop` 也会停止监听线程。

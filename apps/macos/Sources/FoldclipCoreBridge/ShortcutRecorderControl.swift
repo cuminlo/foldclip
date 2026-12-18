@@ -20,6 +20,7 @@ public final class ShortcutRecorderMonitor {
     public static let escapeKeyCode: UInt16 = 53
 
     @ObservationIgnored private var monitor: Any?
+    @ObservationIgnored private var activeOwner: AnyHashable?
     private var onCapture: ((HotkeyShortcut) -> Void)?
     private var onCancel: (() -> Void)?
 
@@ -46,7 +47,29 @@ public final class ShortcutRecorderMonitor {
     }
 
     public func start(onCapture: @escaping (HotkeyShortcut) -> Void, onCancel: @escaping () -> Void) {
+        startMonitor(owner: nil, onCapture: onCapture, onCancel: onCancel)
+    }
+
+    public func start(
+        owner: AnyHashable,
+        onCapture: @escaping (HotkeyShortcut) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        startMonitor(owner: owner, onCapture: onCapture, onCancel: onCancel)
+    }
+
+    public func stop(owner: AnyHashable) {
+        guard activeOwner == owner else { return }
         stop()
+    }
+
+    private func startMonitor(
+        owner: AnyHashable?,
+        onCapture: @escaping (HotkeyShortcut) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        stop()
+        activeOwner = owner
         self.onCapture = onCapture
         self.onCancel = onCancel
         // Local monitors are invoked on the main thread while the event is dispatched.
@@ -60,11 +83,12 @@ public final class ShortcutRecorderMonitor {
     }
 
     public func stop() {
+        activeOwner = nil
+        onCapture = nil
+        onCancel = nil
         guard let monitor else { return }
         NSEvent.removeMonitor(monitor)
         self.monitor = nil
-        onCapture = nil
-        onCancel = nil
     }
 
     private func finish(_ outcome: ShortcutRecordingOutcome) {
@@ -83,6 +107,7 @@ public struct ShortcutRecorderControl: View {
     private let shortcut: HotkeyShortcut?
     private let isRecording: Bool
     private let monitor: ShortcutRecorderMonitor
+    private let owner: AnyHashable
     private let onRecord: () -> Void
     private let onCapture: (HotkeyShortcut) -> Void
     private let onCancel: () -> Void
@@ -92,6 +117,7 @@ public struct ShortcutRecorderControl: View {
         shortcut: HotkeyShortcut?,
         isRecording: Bool,
         monitor: ShortcutRecorderMonitor,
+        owner: AnyHashable = AnyHashable(0),
         onRecord: @escaping () -> Void,
         onCapture: @escaping (HotkeyShortcut) -> Void,
         onCancel: @escaping () -> Void,
@@ -100,6 +126,7 @@ public struct ShortcutRecorderControl: View {
         self.shortcut = shortcut
         self.isRecording = isRecording
         self.monitor = monitor
+        self.owner = owner
         self.onRecord = onRecord
         self.onCapture = onCapture
         self.onCancel = onCancel
@@ -137,13 +164,13 @@ public struct ShortcutRecorderControl: View {
         }
         .onChange(of: isRecording, initial: true) { _, recording in
             if recording {
-                monitor.start(onCapture: onCapture, onCancel: onCancel)
+                monitor.start(owner: owner, onCapture: onCapture, onCancel: onCancel)
             } else {
-                monitor.stop()
+                monitor.stop(owner: owner)
             }
         }
         .onDisappear {
-            monitor.stop()
+            monitor.stop(owner: owner)
         }
     }
 }

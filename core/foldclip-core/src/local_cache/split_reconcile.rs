@@ -314,6 +314,7 @@ impl<'a> SplitReconcileSession<'a> {
             .map(|(path, entry)| (path.clone(), *entry))
             .collect();
 
+        let next_skipped_snippets = plan.next_skipped_snippets;
         self.commit_checked_tx(
             |tx, _| {
                 apply_snippet_group_changes(tx, &plan.groups)?;
@@ -329,7 +330,8 @@ impl<'a> SplitReconcileSession<'a> {
                 apply_tracked_file_delta(tx, &tracked_deletes, &tracked_upserts)?;
                 Ok(())
             },
-            |_, report, ()| {
+            |guard, report, ()| {
+                guard.skipped_snippets = next_skipped_snippets;
                 report.warnings.extend(plan.warnings);
                 report.snippets_added += plan.snippets_added;
                 report.snippets_updated += plan.snippets_updated;
@@ -377,11 +379,12 @@ pub(crate) fn reconcile_split_with_hooks(
 ) -> Result<SplitReconcileOutcome, FoldclipError> {
     let batch_size = batch_size.max(1);
 
-    // Phase 1: Briefly lock LocalCache to read tracked_files, snippet group ids, and generation.
-    let (tracked, db_snippet_group_ids, first_thumbnail_sync, expected_gen) = {
+    // Phase 1: Briefly lock LocalCache to read tracked_files, skipped snippets, group ids, and generation.
+    let (tracked, skipped_snippets, db_snippet_group_ids, first_thumbnail_sync, expected_gen) = {
         let guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
         (
             guard.load_tracked_entries()?,
+            guard.skipped_snippets.clone(),
             guard.load_snippet_group_ids()?,
             !guard.thumbnails_backfilled,
             guard.mutation_generation(),
@@ -426,10 +429,19 @@ pub(crate) fn reconcile_split_with_hooks(
         .map(|(rel, _)| rel.clone())
         .collect();
 
-    let snippet_status =
-        detect_snippet_changes(&tracked, &snapshot, &db_snippet_group_ids, folder)?;
+    let snippet_status = detect_snippet_changes(
+        &tracked,
+        &skipped_snippets,
+        &snapshot,
+        &db_snippet_group_ids,
+        folder,
+    )?;
     if !snippet_status.dirty {
-        report.snippets_unchanged = snapshot.snippets.len();
+        report.snippets_unchanged = snapshot
+            .snippets
+            .keys()
+            .filter(|path| !skipped_snippets.contains_key(*path))
+            .count();
     }
 
     let mut session = SplitReconcileSession {

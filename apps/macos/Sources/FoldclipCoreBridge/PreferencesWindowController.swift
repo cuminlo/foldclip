@@ -11,12 +11,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public init(
         store: FoldclipStore,
         preferences: LocalPreferencesStore,
-        notifyShortcutsChanged: @escaping () -> Void
+        copyToPasteboard: ((String) -> Void)? = nil,
+        notifyShortcutsChanged: @escaping () -> Void,
+        setHotKeysPaused: @escaping (Bool) -> Void = { _ in }
     ) {
         model = PreferencesViewModel(
             store: store,
             preferences: preferences,
-            notifyShortcutsChanged: notifyShortcutsChanged
+            copyToPasteboard: copyToPasteboard,
+            notifyShortcutsChanged: notifyShortcutsChanged,
+            setHotKeysPaused: setHotKeysPaused
         )
         let window = NSWindow(contentViewController: NSHostingController(rootView: PreferencesView(model: model, draft: draft)))
         window.title = "Foldclip 设置"
@@ -37,6 +41,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     public func show() {
         guard let window else { return }
+        model.load()
         if !window.isVisible {
             window.center()
         }

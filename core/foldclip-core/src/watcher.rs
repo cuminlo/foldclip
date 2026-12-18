@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::clip::{
-    is_supported_image_extension, is_supported_text_extension, parse_history_relative_path,
-    to_posix_relative_path,
+    current_utc_millis, is_supported_image_extension, is_supported_text_extension,
+    parse_history_relative_path, to_posix_relative_path,
 };
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
@@ -24,7 +24,7 @@ use crate::local_cache::reconcile_split;
 #[cfg(test)]
 use crate::local_cache::reconcile_split_with_hooks;
 use crate::local_cache::{
-    ClearHistoryReport, GcReport, LocalCache, ReconcileReport, ReconcileWarningKind,
+    run_gc_split, ClearHistoryReport, GcReport, LocalCache, ReconcileReport, ReconcileWarningKind,
     RECONCILE_BATCH_SIZE,
 };
 
@@ -228,12 +228,26 @@ impl FileWatcher {
     pub fn record_self_write(&self, relative_path: &str) -> Result<String, FoldclipError> {
         let hash = self.guard.record_file(&self.folder, relative_path)?;
         if is_standard_history_clip_path(relative_path) {
-            let sender = self.stop_tx.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(tx) = sender.as_ref() {
-                let _ = tx.send(WorkerMessage::HistoryClipAdded);
-            }
+            self.note_history_clip_added();
         }
         Ok(hash)
+    }
+
+    /// Advances the cumulative garbage collection counter for a newly added history clip
+    /// (including local-only `File Clip` entries that bypass `Sync Folder` self-write tracking).
+    pub(crate) fn note_history_clip_added(&self) {
+        let sender = self.stop_tx.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = sender.as_ref() {
+            let _ = tx.send(WorkerMessage::HistoryClipAdded);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_watcher_error(&self, err: notify::Error) {
+        let sender = self.stop_tx.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = sender.as_ref() {
+            let _ = tx.send(WorkerMessage::Event(Err(err)));
+        }
     }
 
     /// Records an engine-originated deletion so the watcher suppresses its feedback event while
@@ -280,6 +294,7 @@ impl FileWatcher {
             &self.folder,
             &self.cache,
             &loaded.config,
+            Some(&self.guard),
             self.listener.as_ref(),
         )
     }
@@ -475,7 +490,13 @@ impl WorkerContext {
                     state.debounce_deadline = Some(Instant::now() + WATCH_DEBOUNCE);
                 }
             }
-            WorkerMessage::Event(Err(_)) => {}
+            WorkerMessage::Event(Err(err)) => {
+                eprintln!(
+                    "foldclip-core: file watcher error, scheduling fallback reconcile: {err}"
+                );
+                state.reconcile_pending = true;
+                state.pending_config_reload = true;
+            }
             WorkerMessage::HistoryClipAdded => {
                 self.record_history_additions(1);
             }
@@ -501,10 +522,12 @@ impl WorkerContext {
     }
 
     fn run_gc_and_emit(&mut self) {
+        self.reload_config_if_needed(false);
         let _ = run_gc_with_listener(
             &self.folder,
             &self.cache,
             &self.config,
+            Some(&self.guard),
             self.listener.as_ref(),
         );
     }
@@ -649,12 +672,10 @@ fn run_gc_with_listener(
     folder: &SyncFolder,
     cache: &Mutex<LocalCache>,
     config: &SyncConfig,
+    guard: Option<&SelfWriteGuard>,
     listener: &dyn CoreEventListener,
 ) -> Result<GcReport, FoldclipError> {
-    let report = {
-        let mut cache_guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        cache_guard.run_gc(folder, config)?
-    };
+    let report = run_gc_split(cache, folder, config, current_utc_millis()?, guard)?;
     if report.clips_removed > 0 {
         listener.on_event(CoreEvent::HistoryChanged {
             added: 0,
@@ -979,6 +1000,44 @@ mod tests {
                 .clips
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn watcher_error_event_triggers_compensating_reconcile() {
+        let sync_temp = TempDir::new().expect("sync temp");
+        let cache_temp = TempDir::new().expect("cache temp");
+        let folder = SyncFolder::init(sync_temp.path()).expect("init sync");
+        let cache = LocalCache::open(&folder, cache_temp.path()).expect("open cache");
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let count_hook = Arc::clone(&count);
+        let hook: ReconcileTestHook = Arc::new(move || {
+            count_hook.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let watcher = FileWatcher::start_internal(
+            folder,
+            cache,
+            Arc::new(NoopListener),
+            IDLE_RECONCILE_INTERVAL,
+            Some(hook),
+        )
+        .expect("start watcher");
+
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        watcher.inject_watcher_error(notify::Error::generic("simulated queue overflow"));
+
+        for _ in 0..100 {
+            if count.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        watcher.stop();
+        assert!(
+            count.load(Ordering::SeqCst) >= 1,
+            "watcher error must schedule a compensating split reconcile"
         );
     }
 }

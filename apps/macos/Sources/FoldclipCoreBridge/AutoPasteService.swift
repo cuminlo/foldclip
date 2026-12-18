@@ -90,8 +90,24 @@ public struct AutoPasteOutcome: Equatable, Sendable {
 public protocol FrontmostApplicationRestoring: AnyObject {
     /// Remembers the application that should receive the paste (skipping our own).
     func rememberFrontmostApplication(_ application: SourceApplication?)
+    /// Remembers the exact running application instance that should receive the paste, or clears
+    /// any stale target when `application` is `nil` or belongs to Foldclip itself.
+    func rememberFrontmostRunningApplication(_ application: NSRunningApplication?)
     /// Activates the remembered application. Returns `false` when there is none or it failed.
     func restoreFrontmostApplication() -> Bool
+}
+
+public extension FrontmostApplicationRestoring {
+    func rememberFrontmostRunningApplication(_ application: NSRunningApplication?) {
+        rememberFrontmostApplication(
+            application.map {
+                SourceApplication(
+                    bundleIdentifier: $0.bundleIdentifier,
+                    localizedName: $0.localizedName
+                )
+            }
+        )
+    }
 }
 
 /// Sends the system paste shortcut to the frontmost application.
@@ -148,25 +164,65 @@ public enum MainActorSchedulers {
 
 public final class WorkspaceFocusRestorer: FrontmostApplicationRestoring {
     private weak var previousApplication: NSRunningApplication?
+    private let currentProcessIdentifier: pid_t
+    private let currentBundleIdentifier: String?
+    private let lookupApplication: (String) -> NSRunningApplication?
+    private let activateApplication: (NSRunningApplication) -> Bool
 
-    public init() {}
+    public init(
+        currentProcessIdentifier: pid_t = ProcessInfo.processInfo.processIdentifier,
+        currentBundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        lookupApplication: @escaping (String) -> NSRunningApplication? = {
+            NSRunningApplication.runningApplications(withBundleIdentifier: $0).first
+        },
+        activateApplication: @escaping (NSRunningApplication) -> Bool = {
+            $0.isTerminated == false && $0.activate()
+        }
+    ) {
+        self.currentProcessIdentifier = currentProcessIdentifier
+        self.currentBundleIdentifier = currentBundleIdentifier
+        self.lookupApplication = lookupApplication
+        self.activateApplication = activateApplication
+    }
+
+    public var rememberedApplication: NSRunningApplication? {
+        previousApplication
+    }
 
     public func rememberFrontmostApplication(_ application: SourceApplication?) {
         guard let bundleIdentifier = application?.bundleIdentifier,
-              bundleIdentifier != Bundle.main.bundleIdentifier,
-              let candidate = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first
+              bundleIdentifier != currentBundleIdentifier
         else {
+            previousApplication = nil
             return
         }
-        previousApplication = candidate
+        previousApplication = lookupApplication(bundleIdentifier)
+    }
+
+    public func rememberFrontmostRunningApplication(_ application: NSRunningApplication?) {
+        guard let application else {
+            previousApplication = nil
+            return
+        }
+        if application.processIdentifier == currentProcessIdentifier {
+            previousApplication = nil
+            return
+        }
+        if let currentBundleIdentifier,
+           application.bundleIdentifier == currentBundleIdentifier
+        {
+            previousApplication = nil
+            return
+        }
+        previousApplication = application
     }
 
     @discardableResult
     public func restoreFrontmostApplication() -> Bool {
-        guard let previousApplication, previousApplication.isTerminated == false else {
+        guard let previousApplication else {
             return false
         }
-        return previousApplication.activate()
+        return activateApplication(previousApplication)
     }
 }
 

@@ -360,6 +360,9 @@ fn gc_preserves_manually_placed_history_files_from_limits() {
     fs::write(&manual_old_sidecar, b"schema = 1\n").expect("write manual old sidecar");
     fs::write(&manual_new, b"manual new").expect("write manual new clip");
     fs::write(&manual_new_sidecar, b"schema = 1\n").expect("write manual new sidecar");
+    cache
+        .reconcile(&folder, &config)
+        .expect("reconcile before gc");
 
     let report = cache.run_gc_at(&folder, &config, now_ms).expect("run gc");
 
@@ -519,6 +522,7 @@ fn watcher_manual_gc_removes_over_limit_clips_and_emits_history_event() {
     let first = write_clip(&env.folder, &config, "clip one", BASE_TS_MS, false);
     let second = write_clip(&env.folder, &config, "clip two", BASE_TS_MS + 1000, false);
     let third = write_clip(&env.folder, &config, "clip three", BASE_TS_MS + 2000, false);
+    env.reconcile_cache(&config);
 
     let report = env.watcher.run_gc().expect("manual watcher gc");
     assert_eq!(report.clips_removed, 1);
@@ -866,4 +870,102 @@ fn clear_history_removes_all_history_preserves_pinned_snippets_and_config_and_up
     let second_report = cache.clear_history(&folder).expect("second clear");
     assert_eq!(second_report, ClearHistoryReport::default());
     assert!(folder.history_dir().join(".DS_Store").is_file());
+}
+
+#[test]
+fn gc_5000_clips_selects_from_index_without_reading_kept_files() {
+    use foldclip_core::history_relative_path;
+
+    let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
+    let total_clips = 5_000usize;
+    let keep_items = 4_900u32;
+    set_limits(&mut config, keep_items, 0);
+
+    let mut newest_path = String::new();
+    for i in 0..total_clips {
+        let ts = BASE_TS_MS + i64::try_from(i).expect("index fits i64") * 10;
+        let body = format!("gc-5k-clip-{i:04}");
+        let hash = foldclip_core::blake3_hex(body.as_bytes());
+        let rel = history_relative_path(ts, &hash, "txt").expect("history rel path");
+        let abs = folder.root().join(&rel);
+        fs::create_dir_all(abs.parent().expect("date dir")).expect("create date dir");
+        fs::write(&abs, body.as_bytes()).expect("write clip");
+        if i + 1 == total_clips {
+            newest_path = rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+
+    cache
+        .reconcile(&folder, &config)
+        .expect("reconcile 5000 clips");
+    assert_eq!(cache.stats().expect("stats before gc").history_count, 5_000);
+
+    // Corrupt a kept clip's bytes on disk after indexing: index-based GC must never read kept
+    // file payloads, so GC must still succeed and leave this kept file untouched.
+    fs::write(folder.root().join(&newest_path), [0xFF, 0xFE, 0x00]).expect("corrupt kept file");
+
+    let started = Instant::now();
+    let report = cache
+        .run_gc_at(&folder, &config, BASE_TS_MS + 100_000)
+        .expect("gc 5000 clips");
+    let elapsed = started.elapsed();
+    eprintln!(
+        "gc_5000_clips_elapsed_ms={:.2}",
+        elapsed.as_secs_f64() * 1000.0
+    );
+
+    assert_eq!(report.clips_removed, 100);
+    assert!(folder.root().join(&newest_path).is_file());
+    assert_eq!(cache.stats().expect("stats after gc").history_count, 4_900);
+}
+
+#[test]
+fn watcher_gc_deletion_registers_self_write_guard_and_avoids_redundant_reconcile() {
+    let mut config = SyncConfig::default();
+    set_limits(&mut config, 1, 0);
+    let env = WatcherEnv::start(&config);
+
+    let first = write_clip(&env.folder, &config, "gc self guard one", BASE_TS_MS, true);
+    let second = write_clip(
+        &env.folder,
+        &config,
+        "gc self guard two",
+        BASE_TS_MS + 1000,
+        false,
+    );
+    env.reconcile_cache(&config);
+    while env.events.try_recv().is_ok() {}
+
+    let report = env.watcher.run_gc().expect("watcher run gc");
+    assert_eq!(report.clips_removed, 1);
+    assert_eq!(report.sidecars_removed, 1);
+    assert!(!env.folder.root().join(&first.relative_path).exists());
+    assert!(env.folder.root().join(&second.relative_path).is_file());
+
+    let gc_event = env.next_matching(|event| {
+        matches!(
+            event,
+            CoreEvent::HistoryChanged {
+                added: 0,
+                updated: 0,
+                removed: 1
+            }
+        )
+    });
+    assert_eq!(
+        gc_event,
+        CoreEvent::HistoryChanged {
+            added: 0,
+            updated: 0,
+            removed: 1
+        }
+    );
+
+    // Wait beyond WATCH_DEBOUNCE (300 ms); SelfWriteGuard must suppress any follow-up reconcile.
+    std::thread::sleep(Duration::from_millis(500));
+    let trailing: Vec<CoreEvent> = env.events.try_iter().collect();
+    assert!(
+        trailing.is_empty(),
+        "expected no redundant watcher events after GC deletion, got {trailing:?}"
+    );
 }

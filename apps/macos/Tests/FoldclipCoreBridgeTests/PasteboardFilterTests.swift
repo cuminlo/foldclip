@@ -341,4 +341,26 @@ struct PasteboardMonitorTests {
         provider.snapshot = StubPasteboardSnapshot.text("z", changeCount: 3)
         #expect(monitor.pollOnce() == .captured(.text("z", defaultSidecar)))
     }
+
+    @Test("PasteboardMonitor resolves and caches the device name once across polls")
+    func cachesDeviceNameAcrossPolls() {
+        var deviceNameCallCount = 0
+        let provider = StubSnapshotProvider(StubPasteboardSnapshot.text("one", changeCount: 1))
+        let monitor = PasteboardMonitor(
+            snapshotProvider: provider,
+            applicationProvider: StubApplicationProvider(),
+            filter: PasteboardFilter(selfWrites: SelfWriteRegistry()),
+            preferences: { LocalPreferences() },
+            deviceName: {
+                deviceNameCallCount += 1
+                return "Cached Mac"
+            },
+            onCapture: { _ in }
+        )
+
+        #expect(monitor.pollOnce() == .captured(.text("one", .enabled(ClipOrigin(sourceApp: nil, sourceAppName: nil, device: "Cached Mac")))))
+        provider.snapshot = StubPasteboardSnapshot.text("two", changeCount: 2)
+        #expect(monitor.pollOnce() == .captured(.text("two", .enabled(ClipOrigin(sourceApp: nil, sourceAppName: nil, device: "Cached Mac")))))
+        #expect(deviceNameCallCount == 1)
+    }
 }
