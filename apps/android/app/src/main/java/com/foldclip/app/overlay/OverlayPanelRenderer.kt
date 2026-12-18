@@ -1,8 +1,8 @@
 package com.foldclip.app.overlay
 
 import android.content.Context
-import android.graphics.GradientDrawable
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity

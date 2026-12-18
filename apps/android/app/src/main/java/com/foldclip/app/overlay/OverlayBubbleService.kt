@@ -40,6 +40,7 @@ import uniffi.foldclip_ffi.ClipKind
 import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.platform.AndroidClipboardReader
+import com.foldclip.app.platform.CaptureSessionResult
 import com.foldclip.app.platform.ClipboardWriter
 import com.foldclip.app.platform.OverlayPermission
 import com.foldclip.app.platform.ShareFiles
