@@ -1,5 +1,5 @@
-//! Bulk clearing of `History Clip` files, paired/orphaned `Sidecar` files, empty date
-//! directories, `Local Cache` rows, and unreferenced thumbnails.
+//! Bulk clearing of `History Clip` files, paired/orphaned `Sidecar` files, Syncthing conflict
+//! copies, empty date directories, `Local Cache` rows, and unreferenced thumbnails.
 //!
 //! Strictly confined to `history/`; `pinned/` and `snippets/` are never touched.
 
@@ -25,6 +25,8 @@ pub struct ClearHistoryReport {
     pub clips_removed: usize,
     /// Number of paired or orphaned `Sidecar` files removed from `history/`.
     pub sidecars_removed: usize,
+    /// Number of Syncthing conflict copies (`*.sync-conflict-*`) removed from `history/`.
+    pub conflict_copies_removed: usize,
     /// Number of cached thumbnails removed from `Local Cache`.
     pub thumbnails_removed: usize,
     /// Number of emptied `history/` subdirectories removed.
@@ -35,13 +37,15 @@ pub struct ClearHistoryReport {
 struct HistoryRemovalPlan {
     clips: Vec<(PathBuf, String)>,
     sidecars: Vec<(PathBuf, String)>,
+    conflicts: Vec<(PathBuf, String)>,
     subdirs: Vec<(PathBuf, PathBuf)>,
 }
 
 impl LocalCache {
-    /// Removes all `History Clip` files (both standard and manually placed) and `Sidecar` files
-    /// beneath `history/`, reclaims emptied subdirectories while preserving `history/`, clears all
-    /// `history` rows from `Local Cache`, and prunes unreferenced cached thumbnails.
+    /// Removes all `History Clip` files (both standard and manually placed), `Sidecar` files, and
+    /// Syncthing conflict copies beneath `history/`, reclaims emptied subdirectories while
+    /// preserving `history/`, clears all `history` rows from `Local Cache`, and prunes unreferenced
+    /// cached thumbnails.
     ///
     /// `pinned/`, `snippets/`, `config.toml`, `.gitignore`, `.stignore`, and ignored dotfiles are
     /// never touched.
@@ -81,6 +85,13 @@ impl LocalCache {
             for (abs_path, rel_posix) in plan.sidecars {
                 if remove_file_if_present(&abs_path)? {
                     report.sidecars_removed += 1;
+                    deleted_paths.push(rel_posix);
+                }
+            }
+
+            for (abs_path, rel_posix) in plan.conflicts {
+                if remove_file_if_present(&abs_path)? {
+                    report.conflict_copies_removed += 1;
                     deleted_paths.push(rel_posix);
                 }
             }
@@ -174,7 +185,12 @@ fn collect_history_removals(
             plan.subdirs.push((entry.path(), rel_path));
             continue;
         }
-        if !file_type.is_file() || is_syncthing_conflict(&rel_path) {
+        if !file_type.is_file() {
+            continue;
+        }
+        if is_syncthing_conflict(&rel_path) {
+            plan.conflicts
+                .push((entry.path(), to_posix_relative_path(&rel_path)));
             continue;
         }
 

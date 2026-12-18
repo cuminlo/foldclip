@@ -853,7 +853,7 @@ fn config_round_trip_warns_and_close_is_idempotent() {
         !malformed.warnings.is_empty(),
         "malformed fields report fallback warnings"
     );
-    assert_eq!(malformed.config.history.max_items, 1000);
+    assert_eq!(malformed.config.history.max_items, 10_000);
 
     harness.engine.close();
     harness.engine.close();
@@ -1260,6 +1260,7 @@ fn clear_history_removes_only_history_updates_overview_and_suppresses_echo() {
         ClearHistoryReport {
             clips_removed: 2,
             sidecars_removed: 1,
+            conflict_copies_removed: 0,
             thumbnails_removed: 0,
             empty_date_dirs_removed: 1,
         }

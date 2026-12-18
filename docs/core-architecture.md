@@ -24,7 +24,7 @@
 | `local_cache/` | 本机 SQLite 缓存：schema、磁盘 stat 快照、增量与分阶段 Reconcile、FTS5 查询与分页搜索 | `LocalCache::open`, `LocalCache::reconcile`, `LocalCache::search` |
 | `local_cache/reconcile.rs` | 同步 Reconcile 入口与公共分类/片段规划逻辑 | `LocalCache::reconcile`, `ReconcileReport` |
 | `local_cache/split_reconcile.rs` | 后台分阶段 Reconcile：锁外磁盘扫描与解析、分批事务提交与 `mutation_generation` 并发写保护 | `reconcile_split`, `RECONCILE_BATCH_SIZE` |
-| `local_cache/gc.rs` | 清理严格限定在 `history/` 内的历史 Clip、孤立 Sidecar 与空日期目录（含本地缓存行与缩略图） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
+| `local_cache/gc.rs` | 清理严格限定在 `history/` 内的历史 Clip、孤立 Sidecar、Syncthing 冲突副本与空日期目录（含本地缓存行与缩略图） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
 | `local_cache/thumbnails.rs` | 后台线程生成有界 WebP 缩略图（`Local Cache/thumbnails/<hash>.webp`）、缩略图清理与内存回收 | `LocalCache::enqueue_thumbnail`, `LocalCache::generate_thumbnail`, `LocalCache::trim_memory` |
 | `watcher.rs` | `notify` 文件监听、300 ms 防抖、单飞后台 Reconcile 调度、5 分钟空闲兜底、事件分发与 GC 调度 | `FileWatcher::start`, `FileWatcher::request_reconcile`, `FileWatcher::run_gc`, `record_self_write` |
 | `self_write_guard.rs` | 引擎自写路径的 BLAKE3 哈希 + TTL 抑制缓存 | `SelfWriteGuard`, `SELF_WRITE_TTL` |
