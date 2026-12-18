@@ -9,8 +9,8 @@ use super::path::{
     allocate_unique_snippet_filename, allocate_unique_snippet_filename_with_ext,
     build_group_metadata_override, default_group_order_and_name, format_prefixed_name,
     normalize_group_dir_under_snippets, normalize_snippet_relative_path, parse_snippet_filename,
-    read_bounded_utf8_file, require_non_blank, sanitize_fs_segment, DEFAULT_GROUP_FALLBACK_DIR,
-    SNIPPET_READ_LIMIT_BYTES,
+    read_bounded_utf8_file, require_non_blank, sanitize_fs_segment, snippet_filename_stem,
+    DEFAULT_GROUP_FALLBACK_DIR, SNIPPET_READ_LIMIT_BYTES,
 };
 use super::scan::{
     build_snippet_from_parsed, count_direct_snippets_in_dir, read_snippet,
@@ -320,11 +320,12 @@ pub fn create_snippet(
 ///
 /// The file is renamed (through the same allocator as [`create_snippet`], keeping the original
 /// extension and any explicit order as an `NN_` prefix) whenever the request carries a title
-/// that differs from the current one, placeholder-named or user-named alike (ADR 0007,
-/// revised), and when the order is cleared on a filename with a numeric prefix. A name that
-/// differs from the target only by letter case is kept, and a `-N` suffix from a collision
-/// leaves the title as a Frontmatter alias. The returned `summary.relative_path` is always the
-/// path the file ends up at.
+/// that the current filename does not express, placeholder-named or user-named alike (ADR
+/// 0007, revised): a legacy Frontmatter `title:` alias therefore heals on the next save that
+/// re-sends it, while a save without a title never renames. The order being cleared on a
+/// filename with a numeric prefix renames too. A name that differs from the target only by
+/// letter case is kept, and a `-N` suffix from a collision leaves the title as a Frontmatter
+/// alias. The returned `summary.relative_path` is always the path the file ends up at.
 ///
 /// # Errors
 ///
@@ -360,15 +361,15 @@ pub fn update_snippet(
     let current_title = parsed
         .frontmatter
         .as_ref()
-        .and_then(|fm| fm.title.clone())
-        .unwrap_or(filename_title);
+        .and_then(|fm| fm.title.as_deref())
+        .unwrap_or(filename_title.as_str());
 
     let requested_title = request
         .title
         .as_deref()
         .map(|title| require_non_blank(title, "snippet title"))
         .transpose()?;
-    let next_title = requested_title.unwrap_or(current_title.as_str()).to_owned();
+    let next_title = requested_title.unwrap_or(current_title).to_owned();
 
     let existing_explicit_order = parsed
         .frontmatter
@@ -397,12 +398,14 @@ pub fn update_snippet(
     let mut target_full_path = full_path.clone();
 
     // Two reasons to rename, both through the one allocator:
-    // - the request carries a title that differs from the current one (ADR 0007, revised): the
-    //   filename follows every title change, so a placeholder filename (`未命名片段.md`,
-    //   `snippet-2.txt`, `03_未命名片段.md`, …) is merely the first instance of the rule;
+    // - the request carries a title the filename does not express (ADR 0007, revised): the
+    //   filename follows every title, so a placeholder filename (`未命名片段.md`,
+    //   `snippet-2.txt`, `03_未命名片段.md`, …) is merely the first instance of the rule and
+    //   a legacy `title:` alias heals on the next save that re-sends its title;
     // - clearing the order on a filename with a numeric prefix (e.g. `01_foo.md`) renames away the
     //   prefix so the cleared order persists across re-scans.
-    let title_changed = requested_title.is_some_and(|title| title != current_title.as_str());
+    let title_changed =
+        requested_title.is_some_and(|title| snippet_filename_stem(title) != filename_title);
     let clears_prefix = matches!(request.order, OrderUpdate::Clear) && filename_order.is_some();
     if title_changed || clears_prefix {
         if let Some(parent_dir) = full_path.parent() {
@@ -417,10 +420,15 @@ pub fn update_snippet(
                 ext,
                 Some(filename),
             )?;
-            // A name differing only by letter case (`snippet.md` → `Snippet.md`) is the same
-            // directory entry on a case-insensitive volume: renaming there and deleting the
-            // old name would delete the body, so it stays put and gets a `title:` alias.
-            if !renamed.eq_ignore_ascii_case(filename) {
+            // A name differing from the current one only by letter case (any script:
+            // `snippet.md` → `Snippet.md`, `Дома.md` → `дома.md`) is the same directory entry
+            // on a case-insensitive volume, and so is any name that already resolves there
+            // (a Unicode-normalization variant, a case variant of another file). Renaming
+            // there and deleting the old name would delete a body, so the file stays put and
+            // gets a `title:` alias.
+            let same_entry = renamed.to_lowercase() == filename.to_lowercase()
+                || fs::symlink_metadata(parent_dir.join(&renamed)).is_ok();
+            if !same_entry {
                 target_rel = match normalized_rel.rsplit_once('/') {
                     Some((prefix, _)) => format!("{prefix}/{renamed}"),
                     None => renamed,
