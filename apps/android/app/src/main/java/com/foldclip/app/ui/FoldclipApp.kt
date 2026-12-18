@@ -229,6 +229,11 @@ private fun MainScaffold(
                     onRebuildCache = viewModel::requestRebuildCache,
                     onChangeSyncFolder = viewModel::startEditingSyncFolder,
                     onRefreshPermission = viewModel::refreshPermission,
+                    onShizukuEnabledChange = viewModel::setShizukuEnabled,
+                    onShizukuAuthorize = viewModel::authorizeShizuku,
+                    onShizukuReconnect = viewModel::reconnectShizuku,
+                    onShizukuBlacklistChange = viewModel::onShizukuBlacklistInputChanged,
+                    onSaveShizukuBlacklist = viewModel::saveShizukuBlacklist,
                     onToggleOverlay = viewModel::setOverlayEnabled,
                     recentEvents = state.recentEvents,
                 )

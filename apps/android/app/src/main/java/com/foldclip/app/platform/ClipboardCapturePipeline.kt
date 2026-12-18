@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import com.foldclip.app.core.BoundedRead
 import com.foldclip.app.core.BoundedReadResult
 import com.foldclip.app.core.CaptureClaim
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.Locale
 import uniffi.foldclip_ffi.ClipWriteOutcome
 
 /** Clipboard payload after sensitive filtering and content:// validation. */
@@ -238,23 +240,72 @@ object ClipboardCapturePipeline {
         return when (val read = readContentUriBounded(context, uriString, maxImageBytes)) {
             is BoundedReadResult.TooLarge -> ClipboardCaptureOutcome.TooLarge(image = true, maxBytes = maxImageBytes)
             is BoundedReadResult.Failed -> ClipboardCaptureOutcome.Failed(read.message)
-            is BoundedReadResult.Ok -> {
-                val fingerprint = ClipboardFingerprint.image(read.bytes)
-                when (guard.claim(fingerprint)) {
-                    CaptureClaim.SELF_WRITE -> ClipboardCaptureOutcome.SelfWrite
-                    CaptureClaim.DUPLICATE -> ClipboardCaptureOutcome.Duplicate
-                    CaptureClaim.NEW -> when (val result = repository.writeImageClip(read.bytes)) {
-                        is CoreResult.Ok -> outcomeOf(result.value, image = true)
-                        is CoreResult.Failed -> {
-                            guard.release(fingerprint)
-                            ClipboardCaptureOutcome.Failed(result.message)
-                        }
+            is BoundedReadResult.Ok -> storeImage(read.bytes, repository)
+        }
+    }
 
-                        CoreResult.Unavailable -> {
-                            guard.release(fingerprint)
-                            ClipboardCaptureOutcome.Failed("Sync Folder 尚未打开")
-                        }
+    /**
+     * Captures an image already opened by the Shizuku UserService. Takes ownership of [descriptor]
+     * and always closes it; bytes still pass through the same bounded read, fingerprint guard, and
+     * [FoldclipRepository.writeImageClip] path as channel 1.
+     */
+    suspend fun captureImageFd(
+        uriString: String,
+        mimeType: String?,
+        descriptor: ParcelFileDescriptor,
+        repository: FoldclipRepository,
+    ): ClipboardCaptureOutcome {
+        val limits = loadLimits(repository)
+        return try {
+            val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            val supported = ContentUriPolicy.isSupported(uriString) &&
+                (normalizedMime == null || normalizedMime.startsWith("image/"))
+            if (!supported) return ClipboardCaptureOutcome.UnsupportedContent
+            val guard = ClipboardCaptureRegistry.guard
+            if (guard.isSelfWrite(ClipboardFingerprint.imageUri(uriString))) {
+                return ClipboardCaptureOutcome.SelfWrite
+            }
+            val read = withContext(Dispatchers.IO) {
+                try {
+                    ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
+                        BoundedRead.read(stream, limits.maxImageBytes)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    BoundedReadResult.Failed("读取图片失败")
+                }
+            }
+            when (read) {
+                is BoundedReadResult.TooLarge -> ClipboardCaptureOutcome.TooLarge(image = true, maxBytes = limits.maxImageBytes)
+                is BoundedReadResult.Failed -> ClipboardCaptureOutcome.Failed(read.message)
+                is BoundedReadResult.Ok -> storeImage(read.bytes, repository)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ClipboardCaptureOutcome.Failed("读取图片失败")
+        } finally {
+            runCatching { descriptor.close() }
+        }
+    }
+
+    private suspend fun storeImage(bytes: ByteArray, repository: FoldclipRepository): ClipboardCaptureOutcome {
+        val guard = ClipboardCaptureRegistry.guard
+        val fingerprint = ClipboardFingerprint.image(bytes)
+        return when (guard.claim(fingerprint)) {
+            CaptureClaim.SELF_WRITE -> ClipboardCaptureOutcome.SelfWrite
+            CaptureClaim.DUPLICATE -> ClipboardCaptureOutcome.Duplicate
+            CaptureClaim.NEW -> when (val result = repository.writeImageClip(bytes)) {
+                is CoreResult.Ok -> outcomeOf(result.value, image = true)
+                is CoreResult.Failed -> {
+                    guard.release(fingerprint)
+                    ClipboardCaptureOutcome.Failed(result.message)
+                }
+
+                CoreResult.Unavailable -> {
+                    guard.release(fingerprint)
+                    ClipboardCaptureOutcome.Failed("Sync Folder 尚未打开")
                 }
             }
         }
