@@ -166,23 +166,56 @@ jobs:
         with:
           targets: aarch64-apple-darwin
 
+      - name: Record toolchain versions
+        id: versions
+        run: |
+          echo "rust=$(rustc --version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "xcode=$(xcodebuild -version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      # Cache the final XCFramework and installed Swift bindings, not just Cargo's target dir.
+      # Exact key: never restore an XCFramework built for different Rust/UniFFI inputs.
+      - name: Cache FoldclipFFI XCFramework
+        id: ffi-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/macos-ffi
+            apps/macos/Vendor/FoldclipFFI.xcframework
+            apps/macos/Sources/FoldclipCoreBridge/Generated/foldclip_ffi.swift
+          key: macos-ffi-arm64-dt14-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/foldclip-core/**', 'core/foldclip-ffi/**', 'core/Cargo.toml', 'core/Cargo.lock', 'scripts/build-macos-xcframework.sh') }}-${{ steps.versions.outputs.rust }}-${{ steps.versions.outputs.xcode }}
+
       - name: Cache Rust dependencies and target
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "core -> target"
           shared-key: macos-15-arm64-dt14
 
       - name: Build FoldclipFFI XCFramework and Swift bindings
+        if: steps.ffi-cache.outputs.cache-hit != 'true'
+        run: scripts/build-macos-xcframework.sh --out-dir build/macos-ffi --install
+
+      - name: Verify FoldclipFFI artifacts
         run: |
-          scripts/build-macos-xcframework.sh --out-dir build/macos-ffi --install
           test -d build/macos-ffi/FoldclipFFI.xcframework
           test -f build/macos-ffi/foldclip_ffi.swift
+          test -d apps/macos/Vendor/FoldclipFFI.xcframework
+          test -f apps/macos/Sources/FoldclipCoreBridge/Generated/foldclip_ffi.swift
 
-      - name: Build and test macOS SwiftPM package
+      - name: Build macOS SwiftPM tests
+        run: swift build --package-path apps/macos --build-tests -Xswiftc -warnings-as-errors
+
+      - name: Run macOS SwiftPM tests
+        run: swift test --package-path apps/macos --skip-build
+
+      - name: Build macOS SwiftPM package (release)
+        run: swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
+
+      - name: Report SwiftPM build directory size
+        if: always()
         run: |
-          swift build --package-path apps/macos -c debug -Xswiftc -warnings-as-errors
-          swift test --package-path apps/macos -Xswiftc -warnings-as-errors
-          swift build --package-path apps/macos -c release -Xswiftc -warnings-as-errors
+          du -sh apps/macos/.build 2>/dev/null || true
+          du -sh apps/macos/.build/out/* apps/macos/.build/index-build 2>/dev/null | sort -h || true
 
       - name: Run XCTest performance measurements
         if: github.event_name == 'workflow_dispatch' && inputs.run_performance

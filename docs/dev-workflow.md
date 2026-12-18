@@ -29,6 +29,7 @@ gh workflow run ci.yml --ref <branch>
 ## 3. macOS FFI 产物、SwiftPM 构建与 `.app` 打包
 
 - `foldclip-ffi` `aarch64-apple-darwin` 静态库（`FoldclipFFI.xcframework`）、Swift 绑定与 `Foldclip.app` 由 GitHub Actions `macos-build` job 构建，分别产出 `macos-ffi-arm64` 与 `macos-app-arm64` 两个 CI Artifact；Release 工作流也会为每个 `v<version>` 发布附带 `FoldclipFFI.xcframework.zip` 及其 `.sha256`。
+- `macos-build` job 按 `core/foldclip-core/**`、`core/foldclip-ffi/**`、`core/Cargo.toml`、`core/Cargo.lock`、`scripts/build-macos-xcframework.sh` 与 rustc/Xcode 版本精确缓存 `FoldclipFFI.xcframework` 及已安装的 Swift bindings；命中时跳过 `build-macos-xcframework.sh`。缓存键不做前缀恢复，避免旧 FFI 被当成新产物测试。SwiftPM `.build` 目前只报告体积与构建/测试分段耗时，未缓存。
 - CI 与 Release 工作流先运行 `scripts/import-macos-signing-identity.sh`，把仓库 Secrets `MACOS_SIGNING_CERT_P12`（base64 编码的 `.p12`）与 `MACOS_SIGNING_CERT_PASSWORD` 导入临时钥匙串，再以 `CODESIGN_IDENTITY` 传给 `scripts/bundle-macos-app.sh`，用固定的自签名证书签名（见 [ADR 0009](adr/0009-stable-self-signed-macos-identity.md)），job 结束时删除钥匙串；fork PR 没有 Secrets 时 CI 回退为 ad-hoc 签名。本地打包不设置 `CODESIGN_IDENTITY`，保持 ad-hoc 签名。更新证书：`base64 -i foldclip-signing.p12 | pbcopy`，然后 `gh secret set MACOS_SIGNING_CERT_P12 --repo cuminlo/foldclip` 与 `gh secret set MACOS_SIGNING_CERT_PASSWORD --repo cuminlo/foldclip`；注意更换证书会改变指定需求（certificate leaf），所有用户需要重新授权一次辅助功能。
 - 本地开发无需编译 Rust，先拉取预编译产物，即可直接执行 SwiftPM 测试与 `.app` 打包：
   ```bash
