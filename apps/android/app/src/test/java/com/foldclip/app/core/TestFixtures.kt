@@ -142,6 +142,7 @@ open class StubCoreSession(
     override fun writeImageClip(bytes: ByteArray, options: WriteClipOptions): ClipWriteOutcome = unused()
     override fun listSnippetGroups(): List<SnippetGroup> = unused()
     override fun listSnippets(): List<Snippet> = unused()
+    override fun listEnabledSnippetSummaries(): List<SnippetSummary> = unused()
     override fun readSnippet(path: String): Snippet = unused()
     override fun createSnippetGroup(request: CreateSnippetGroupRequest): SnippetGroup = unused()
     override fun updateSnippetGroup(groupId: String, request: UpdateSnippetGroupRequest): SnippetGroup = unused()

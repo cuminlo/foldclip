@@ -229,6 +229,7 @@ private fun MainScaffold(
                     onRebuildCache = viewModel::requestRebuildCache,
                     onChangeSyncFolder = viewModel::startEditingSyncFolder,
                     onRefreshPermission = viewModel::refreshPermission,
+                    onToggleOverlay = viewModel::setOverlayEnabled,
                     recentEvents = state.recentEvents,
                 )
             }

@@ -19,6 +19,11 @@ import com.foldclip.app.core.OrderChange
 import com.foldclip.app.core.Reordering
 import com.foldclip.app.core.SnippetsUiState
 import com.foldclip.app.data.FoldclipPreferences
+import com.foldclip.app.overlay.OverlayBubbleService
+import com.foldclip.app.overlay.OverlayBubbleState
+import com.foldclip.app.overlay.OverlayBubbleStatus
+import com.foldclip.app.overlay.OverlayDisabledReason
+import com.foldclip.app.overlay.OverlayServiceController
 import com.foldclip.app.platform.AllFilesAccess
 import com.foldclip.app.platform.AndroidClipboardReader
 import com.foldclip.app.platform.AndroidStoragePaths
@@ -26,6 +31,7 @@ import com.foldclip.app.platform.ClipboardCaptureOutcome
 import com.foldclip.app.platform.ClipboardCapturePipeline
 import com.foldclip.app.platform.ClipboardContent
 import com.foldclip.app.platform.ClipboardWriter
+import com.foldclip.app.platform.OverlayPermission
 import com.foldclip.app.platform.ShareFiles
 import com.foldclip.app.platform.ThumbnailCache
 import kotlinx.coroutines.CancellationException
@@ -77,6 +83,10 @@ data class SettingsUiState(
     val reconciling: Boolean = false,
     val rebuildingCache: Boolean = false,
     val configMessage: String? = null,
+    val overlayEnabled: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
+    val overlayRunning: Boolean = false,
+    val overlayDisabledReason: OverlayDisabledReason? = null,
 )
 
 sealed interface ConfirmDialog {
@@ -163,9 +173,12 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     private var searchJob: Job? = null
     private var reconcileJob: Job? = null
     private var captureJob: Job? = null
+    private var overlayEnablePending = false
 
     init {
         refreshPermission()
+        refreshOverlayPermission()
+        observeOverlay()
         observeEvents()
         loadSavedSyncFolder()
         loadCoreVersion()
@@ -194,6 +207,144 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
                 permissionRequested = true,
                 settingsLaunchFailed = !launched,
             )
+        }
+    }
+
+    // ---- Optional overlay bubble ---------------------------------------------------------------
+
+    private fun refreshOverlayPermission() {
+        val granted = OverlayPermission.isGranted(getApplication())
+        _uiState.update { state ->
+            state.copy(settings = state.settings.copy(overlayPermissionGranted = granted))
+        }
+    }
+
+    private fun observeOverlay() {
+        viewModelScope.launch {
+            preferences.overlayEnabled.collectLatest { enabled ->
+                _uiState.update { state ->
+                    state.copy(settings = state.settings.copy(overlayEnabled = enabled))
+                }
+                if (enabled && !overlayEnablePending) {
+                    when {
+                        !OverlayPermission.isGranted(getApplication()) ->
+                            disableOverlay(OverlayDisabledReason.PermissionRevoked)
+                        !OverlayBubbleService.isRunning -> startOverlayService()
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            OverlayBubbleStatus.state.collectLatest { overlayState ->
+                val disabled = overlayState as? OverlayBubbleState.Disabled
+                _uiState.update { state ->
+                    state.copy(
+                        settings = state.settings.copy(
+                            overlayEnabled = if (disabled != null) false else state.settings.overlayEnabled,
+                            overlayRunning = overlayState is OverlayBubbleState.Running,
+                            overlayDisabledReason = disabled?.reason,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Settings switch: starts/stops the foreground bubble service only on explicit user action. */
+    fun setOverlayEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        if (!enabled) {
+            overlayEnablePending = false
+            OverlayServiceController.stop(app)
+            OverlayBubbleStatus.markStopped()
+            _uiState.update { state ->
+                state.copy(
+                    settings = state.settings.copy(
+                        overlayEnabled = false,
+                        overlayRunning = false,
+                        overlayDisabledReason = null,
+                    ),
+                )
+            }
+            viewModelScope.launch { runCatching { preferences.setOverlayEnabled(false) } }
+            return
+        }
+        if (!OverlayPermission.isGranted(app)) {
+            overlayEnablePending = true
+            _uiState.update { state ->
+                state.copy(settings = state.settings.copy(overlayPermissionGranted = false))
+            }
+            val launched = OverlayPermission.openSettings(app)
+            if (launched) {
+                OverlayBubbleStatus.markDisabled(OverlayDisabledReason.PermissionMissing)
+            } else {
+                overlayEnablePending = false
+                OverlayBubbleStatus.markDisabled(OverlayDisabledReason.PermissionMissing)
+                showNotice(getApplication<Application>().getString(R.string.settings_overlay_launch_failed))
+            }
+            return
+        }
+        overlayEnablePending = false
+        _uiState.update { state ->
+            state.copy(settings = state.settings.copy(overlayEnabled = true, overlayPermissionGranted = true))
+        }
+        viewModelScope.launch { runCatching { preferences.setOverlayEnabled(true) } }
+        startOverlayService()
+    }
+
+    private fun startOverlayService() {
+        val app = getApplication<Application>()
+        if (OverlayBubbleService.isRunning) return
+        if (!OverlayServiceController.start(app)) {
+            _uiState.update { state ->
+                state.copy(settings = state.settings.copy(overlayEnabled = false, overlayRunning = false))
+            }
+            viewModelScope.launch { runCatching { preferences.setOverlayEnabled(false) } }
+        }
+    }
+
+    private fun disableOverlay(reason: OverlayDisabledReason) {
+        val app = getApplication<Application>()
+        overlayEnablePending = false
+        OverlayServiceController.stop(app)
+        OverlayBubbleStatus.markDisabled(reason)
+        _uiState.update { state ->
+            state.copy(
+                settings = state.settings.copy(
+                    overlayEnabled = false,
+                    overlayRunning = false,
+                    overlayDisabledReason = reason,
+                ),
+            )
+        }
+        viewModelScope.launch { runCatching { preferences.setOverlayEnabled(false) } }
+    }
+
+    private fun handleOverlayResume() {
+        val app = getApplication<Application>()
+        val granted = OverlayPermission.isGranted(app)
+        _uiState.update { state ->
+            state.copy(settings = state.settings.copy(overlayPermissionGranted = granted))
+        }
+        if (overlayEnablePending) {
+            overlayEnablePending = false
+            if (granted) {
+                _uiState.update { state ->
+                    state.copy(settings = state.settings.copy(overlayEnabled = true, overlayPermissionGranted = true))
+                }
+                viewModelScope.launch { runCatching { preferences.setOverlayEnabled(true) } }
+                startOverlayService()
+            } else {
+                OverlayBubbleStatus.markDisabled(OverlayDisabledReason.PermissionMissing)
+            }
+            return
+        }
+        val enabled = _uiState.value.settings.overlayEnabled
+        if (enabled) {
+            when {
+                !granted -> disableOverlay(OverlayDisabledReason.PermissionRevoked)
+                !OverlayBubbleService.isRunning -> startOverlayService()
+            }
         }
     }
 
@@ -306,6 +457,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     /** ON_RESUME: permission may have changed and the Sync Folder may have moved on while away. */
     fun onResume() {
         refreshPermission()
+        handleOverlayResume()
         if (_uiState.value.openStatus is OpenStatus.Open) reconcileNow()
     }
 
