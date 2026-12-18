@@ -9,6 +9,6 @@ sealed interface CoreResult<out T> {
 
 inline fun <T, R> CoreResult<T>.map(transform: (T) -> R): CoreResult<R> = when (this) {
     is CoreResult.Ok -> CoreResult.Ok(transform(value))
-    is CoreResult.Failed -> this
-    CoreResult.Unavailable -> this
+    is CoreResult.Failed -> CoreResult.Failed(message)
+    CoreResult.Unavailable -> CoreResult.Unavailable
 }

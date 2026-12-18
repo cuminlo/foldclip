@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.foldclip.app.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory

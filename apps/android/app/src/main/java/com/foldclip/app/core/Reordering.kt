@@ -61,6 +61,8 @@ object Reordering {
                 return listOf(OrderChange(swapped[fromIndex], orderOf(to)), OrderChange(swapped[toIndex], orderOf(from)))
             }
         }
-        return target.mapIndexed { index, item -> OrderChange(item, index) }.filter { orderOf(it.item) != it.order }
+        return target.mapIndexedNotNull { index, item ->
+            if (orderOf(item) != index) OrderChange(withOrder(item, index), index) else null
+        }
     }
 }

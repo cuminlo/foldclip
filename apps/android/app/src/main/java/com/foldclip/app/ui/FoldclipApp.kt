@@ -53,6 +53,7 @@ import com.foldclip.app.ui.snippets.SnippetEditorDialog
 import com.foldclip.app.ui.snippets.SnippetGroupDialog
 import com.foldclip.app.ui.snippets.SnippetsTab
 import com.foldclip.app.ui.settings.SettingsTab
+import kotlinx.coroutines.flow.collect
 import uniffi.foldclip_ffi.ClipKind
 
 @Composable
@@ -160,13 +161,13 @@ private fun MainScaffold(
     val snippetActions = SnippetActions(
         onCopy = { viewModel.copySnippetText(it.summary) },
         onEdit = viewModel::openSnippetEditorBySummary,
-        onToggleEnabled = viewModel::setSnippetEnabled,
-        onMove = viewModel::moveSnippet,
+        onToggleEnabled = { summary, enabled -> viewModel.setSnippetEnabled(summary.relativePath, enabled) },
+        onMove = { summary, up -> viewModel.moveSnippet(summary.relativePath, up) },
         onDelete = viewModel::requestDeleteSnippet,
         onAddSnippet = viewModel::openNewSnippet,
         onRenameGroup = viewModel::openGroupEditor,
-        onToggleGroup = viewModel::setSnippetGroupEnabled,
-        onMoveGroup = viewModel::moveGroup,
+        onToggleGroup = { group, enabled -> viewModel.setSnippetGroupEnabled(group.id, enabled) },
+        onMoveGroup = { group, up -> viewModel.moveGroup(group.id, up) },
         onDeleteGroup = viewModel::requestDeleteGroup,
         onAddGroup = viewModel::openNewGroup,
     )

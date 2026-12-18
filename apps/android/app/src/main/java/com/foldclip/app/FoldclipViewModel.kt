@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.foldclip_ffi.ClipKind
 import uniffi.foldclip_ffi.ClipSummary
+import uniffi.foldclip_ffi.ClipZone
 import uniffi.foldclip_ffi.ConfigSnapshot
 import uniffi.foldclip_ffi.CoreEvent
 import uniffi.foldclip_ffi.Snippet
@@ -498,8 +499,8 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(tab = tab) }
         when (tab) {
-            AppTab.Snippets -> refreshSnippets()
-            AppTab.Settings -> refreshSettings()
+            AppTab.Snippets -> viewModelScope.launch { refreshSnippets() }
+            AppTab.Settings -> viewModelScope.launch { refreshSettings() }
             AppTab.History -> Unit
         }
     }
@@ -711,12 +712,14 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val moveToTop = _uiState.value.settings.config?.config?.history?.moveToTopOnPaste ?: true
             when (val result = repository.imageForCopy(clip.relativePath, moveToTop)) {
-                is CoreResult.Ok -> when (val shared = runCatching { shareFiles.writeImage(result.value.second, result.value.first) }) {
-                    is kotlin.Result.Success -> {
-                        ClipboardWriter.copyImage(getApplication(), shared.value.uri, result.value.first)
+                is CoreResult.Ok -> {
+                    val shared = runCatching { shareFiles.writeImage(result.value.second, result.value.first) }
+                    if (shared.isSuccess) {
+                        ClipboardWriter.copyImage(getApplication(), shared.getOrThrow().uri, result.value.first)
                         showNotice("已复制图片")
+                    } else {
+                        showNotice("复制图片失败：${shared.exceptionOrNull()?.message ?: "未知错误"}")
                     }
-                    is kotlin.Result.Failure -> showNotice("复制图片失败：${shared.exception.message ?: "未知错误"}")
                 }
                 is CoreResult.Failed -> showNotice("复制图片失败：${result.message}")
                 CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
@@ -764,9 +767,12 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun emitImageShare(bytes: ByteArray, relativePath: String) {
-        when (val shared = runCatching { shareFiles.writeImage(relativePath, bytes) }) {
-            is kotlin.Result.Success -> _effects.emit(UiEffect.ShareImage(shared.value.uri, shared.value.mime))
-            is kotlin.Result.Failure -> showNotice("分享失败：${shared.exception.message ?: "未知错误"}")
+        val shared = runCatching { shareFiles.writeImage(relativePath, bytes) }
+        if (shared.isSuccess) {
+            val uri = shared.getOrThrow()
+            _effects.emit(UiEffect.ShareImage(uri.uri, uri.mime))
+        } else {
+            showNotice("分享失败：${shared.exceptionOrNull()?.message ?: "未知错误"}")
         }
     }
 

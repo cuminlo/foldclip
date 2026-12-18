@@ -175,7 +175,7 @@ sealed interface ClipboardSelection {
     data object Unsupported : ClipboardSelection
 }
 
-/** Pure clipboard selection rules: sensitive drop on API 33+, then first non-empty text/image item. */
+/** Pure clipboard selection rules: sensitive drop on API 33+, then prefer non-empty text over a valid image item. */
 object ClipboardCapturePolicy {
     const val SENSITIVE_API_LEVEL = 33
 
@@ -183,17 +183,25 @@ object ClipboardCapturePolicy {
         if (apiLevel >= SENSITIVE_API_LEVEL && snapshot.sensitiveFlag == true) {
             return ClipboardSelection.Sensitive
         }
+        var textSelection: ClipboardSelection.Text? = null
+        var imageSelection: ClipboardSelection.Image? = null
         var sawImageUri = false
         for (item in snapshot.items) {
             val text = item.text
-            if (!text.isNullOrBlank()) return ClipboardSelection.Text(text)
+            if (textSelection == null && !text.isNullOrBlank()) {
+                textSelection = ClipboardSelection.Text(text)
+            }
             val uri = item.uri ?: continue
             val mime = item.mimeType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             val imageLike = mime == null || mime.startsWith("image/")
             if (!imageLike) continue
             sawImageUri = true
-            if (ContentUriPolicy.isSupported(uri)) return ClipboardSelection.Image(uri, mime)
+            if (imageSelection == null && ContentUriPolicy.isSupported(uri)) {
+                imageSelection = ClipboardSelection.Image(uri, mime)
+            }
         }
+        if (textSelection != null) return textSelection
+        if (imageSelection != null) return imageSelection
         return if (sawImageUri) ClipboardSelection.Unsupported else ClipboardSelection.Empty
     }
 }
