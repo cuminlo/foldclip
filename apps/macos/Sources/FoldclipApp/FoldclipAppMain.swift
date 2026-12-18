@@ -131,9 +131,23 @@ final class FoldclipServices {
 @MainActor
 final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
     private(set) var services: FoldclipServices?
+    private var activityObserver: ApplicationActivityObserver?
+    private let makeServices: @MainActor () throws -> FoldclipServices
+    private let onStartupFailure: @MainActor (Error) -> Void
+
+    init(
+        makeServices: @escaping @MainActor () throws -> FoldclipServices = { try FoldclipServices() },
+        onStartupFailure: @escaping @MainActor (Error) -> Void = StartupBootstrap.presentFatalStartupErrorAndTerminate
+    ) {
+        self.makeServices = makeServices
+        self.onStartupFailure = onStartupFailure
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let services = try? FoldclipServices() else { return }
+        guard let services = StartupBootstrap.run(makeServices: makeServices, onFailure: onStartupFailure) else {
+            return
+        }
         self.services = services
         services.monitor.start()
         services.status.install()
@@ -141,34 +155,26 @@ final class FoldclipAppDelegate: NSObject, NSApplicationDelegate {
         services.wakeObserver.start()
         services.preferences.preferences.theme.applyToApplication()
 
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(applicationActivated(_:)),
-            name: NSWorkspace.didActivateApplicationNotification,
-            object: nil
+        let activityObserver = ApplicationActivityObserver(
+            onBecomeActive: { [weak self] in
+                self?.services?.store.noteApplicationBecameActive()
+            },
+            onBecomeInactive: { [weak self] in
+                self?.services?.store.noteApplicationBecameInactive()
+            }
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(applicationDeactivated),
-            name: NSApplication.didResignActiveNotification,
-            object: nil
-        )
+        activityObserver.start()
+        self.activityObserver = activityObserver
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        activityObserver?.stop()
+        activityObserver = nil
         services?.wakeObserver.stop()
         services?.hotKeys.stop()
         services?.monitor.stop()
         services?.status.remove()
         services?.store.shutdown()
-    }
-
-    @objc private func applicationActivated(_ notification: Notification) {
-        services?.store.noteApplicationBecameActive()
-    }
-
-    @objc private func applicationDeactivated() {
-        services?.store.noteApplicationBecameInactive()
     }
 }
 

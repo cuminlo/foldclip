@@ -461,7 +461,11 @@ impl LocalCache {
 /// a supported snippet file.
 fn disk_snippet_group_ids(folder: &SyncFolder) -> Result<HashSet<String>, FoldclipError> {
     let mut ids = HashSet::new();
-    collect_group_ids(&folder.snippets_dir(), None, &mut ids)?;
+    let snippets_dir = folder.snippets_dir();
+    if !snippets_dir.exists() {
+        return Ok(ids);
+    }
+    collect_group_ids(&snippets_dir, None, &mut ids)?;
     Ok(ids)
 }
 

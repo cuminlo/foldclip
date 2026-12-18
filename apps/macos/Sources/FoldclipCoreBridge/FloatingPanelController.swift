@@ -738,8 +738,8 @@ public final class FloatingPanelController {
     private func observeStore() {
         withObservationTracking {
             _ = dependencies.store.overview
-            _ = dependencies.store.snippetGroups
-            _ = dependencies.store.snippets
+            _ = dependencies.store.enabledSnippetGroups
+            _ = dependencies.store.enabledSnippetSummaries
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -779,7 +779,10 @@ public final class FloatingPanelController {
         if let overview = dependencies.store.overview {
             state.apply(overview: overview)
         }
-        state.apply(snippetGroups: dependencies.store.snippetGroups, snippets: dependencies.store.snippets.map(\.summary))
+        state.apply(
+            snippetGroups: dependencies.store.enabledSnippetGroups,
+            snippets: dependencies.store.enabledSnippetSummaries
+        )
         if isShown {
             syncFlyoutWindow()
         }
@@ -1086,7 +1089,7 @@ public final class FloatingPanelController {
     }
 
     private func resolveSnippetGroupID() throws -> String {
-        let groups = dependencies.store.snippetGroups
+        let groups = dependencies.store.enabledSnippetGroups
         if let id = state.snippetSaveGroupID, groups.contains(where: { $0.id == id }) {
             return id
         }

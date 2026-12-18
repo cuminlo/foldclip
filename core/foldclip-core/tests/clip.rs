@@ -1132,3 +1132,47 @@ fn promote_history_clip_handles_images_skips_pinned_and_manual_and_validates_err
         Err(FoldclipError::InvalidPath(_))
     ));
 }
+
+#[test]
+fn write_text_history_clip_same_ms_uppercase_ext_does_not_self_delete() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let config = SyncConfig::default();
+
+    let ts = 1_797_299_581_842;
+    let payload = "same millisecond uppercase ext dedup";
+    let hash = blake3_hex(payload.as_bytes());
+    let upper_rel = format!("history/2026-12-15/015301842_{}.TXT", &hash[..8]);
+    let upper_abs = folder.root().join(&upper_rel);
+    atomic_write(&upper_abs, payload.as_bytes()).expect("write uppercase .TXT clip");
+
+    let outcome = write_text_history_clip(
+        &folder,
+        &config,
+        payload,
+        &WriteClipOptions {
+            created_at_ms: Some(ts),
+            sidecar: SidecarOption::Disabled,
+        },
+    )
+    .expect("rewrite clip at same millisecond");
+    let ClipWriteOutcome::Written(written) = outcome else {
+        panic!("expected Written outcome");
+    };
+
+    let expected_lower_rel = format!("history/2026-12-15/015301842_{}.txt", &hash[..8]);
+    assert_eq!(written.relative_path, expected_lower_rel);
+    assert!(
+        written.replaced_paths.is_empty(),
+        "case-only extension rewrite at the same millisecond must not mark itself as replaced"
+    );
+    let new_abs = folder.root().join(&written.relative_path);
+    assert!(
+        new_abs.is_file(),
+        "newly written lowercase .txt clip must remain on disk"
+    );
+    assert_eq!(
+        fs::read_to_string(&new_abs).expect("read surviving clip"),
+        payload
+    );
+}

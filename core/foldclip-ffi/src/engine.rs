@@ -21,8 +21,8 @@ use crate::types::{
     widen, ClearHistoryReport, ClipSummary, ClipWriteOutcome, ConfigSnapshot,
     CreateSnippetGroupRequest, CreateSnippetRequest, ExternalImportReport, ExternalImportRequest,
     GcReport, HistoryOverview, MovedClip, PromoteClipOutcome, SearchResults, SearchScope, Snippet,
-    SnippetGroup, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest,
-    WriteClipOptions,
+    SnippetGroup, SnippetSummary, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest,
+    UpdateSnippetRequest, WriteClipOptions,
 };
 
 /// Owns the `Sync Folder`, the `Local Cache` and the background file watcher for one client.
@@ -588,6 +588,34 @@ impl CoreEngine {
         Ok(list_snippets(&self.folder)?
             .into_iter()
             .map(Snippet::from)
+            .collect())
+    }
+
+    /// Returns enabled snippet groups with counts reflecting only enabled snippets, in display order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::LocalCache`] if the cache cannot be queried.
+    pub fn list_enabled_snippet_groups(&self) -> Result<Vec<SnippetGroup>, CoreError> {
+        Ok(self
+            .lock_cache()
+            .query_enabled_snippet_groups()?
+            .into_iter()
+            .map(SnippetGroup::from)
+            .collect())
+    }
+
+    /// Returns enabled snippet summaries belonging to enabled groups, in display order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::LocalCache`] if the cache cannot be queried.
+    pub fn list_enabled_snippet_summaries(&self) -> Result<Vec<SnippetSummary>, CoreError> {
+        Ok(self
+            .lock_cache()
+            .query_enabled_snippet_summaries()?
+            .into_iter()
+            .map(SnippetSummary::from)
             .collect())
     }
 

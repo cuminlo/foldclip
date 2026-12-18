@@ -8,7 +8,10 @@ use super::{
 };
 use crate::config::DisplayConfig;
 use crate::error::FoldclipError;
-use crate::model::{ClipSummary, ClipZone, FoldGroup, SnippetSummary, SyncFolderStats};
+use crate::model::{
+    ClipSummary, ClipZone, FoldGroup, SnippetGroup, SnippetSummary, SyncFolderStats,
+};
+use crate::snippet::UNCATEGORIZED_GROUP_ID;
 
 #[derive(Debug, Default)]
 struct ParsedQuery<'a> {
@@ -169,6 +172,105 @@ impl LocalCache {
         }
 
         Ok(results)
+    }
+
+    /// Returns enabled `Snippet Group` entries with counts reflecting only enabled `Snippet`
+    /// items, sorted in the same display order as [`crate::snippet::list_snippet_groups`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::LocalCache`] if the SQLite query fails.
+    pub fn query_enabled_snippet_groups(&self) -> Result<Vec<SnippetGroup>, FoldclipError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT g.id, g.name, g.dir_name, g.sort_order, g.enabled,
+                       COALESCE(c.enabled_count, 0) AS snippet_count
+                FROM snippet_groups g
+                LEFT JOIN (
+                    SELECT group_id, COUNT(*) AS enabled_count
+                    FROM snippets
+                    WHERE enabled = 1
+                    GROUP BY group_id
+                ) c ON c.group_id = g.id
+                WHERE g.enabled = 1
+                ",
+            )
+            .map_err(sqlite_err)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let enabled_i64: i64 = row.get(4)?;
+                let count_i64: i64 = row.get(5)?;
+                Ok(SnippetGroup {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    dir_name: row.get(2)?,
+                    order: row.get(3)?,
+                    enabled: enabled_i64 != 0,
+                    snippet_count: usize::try_from(count_i64).unwrap_or(0),
+                })
+            })
+            .map_err(sqlite_err)?;
+
+        let mut groups = Vec::new();
+        for row in rows {
+            groups.push(row.map_err(sqlite_err)?);
+        }
+        groups.sort_by(|a, b| {
+            (
+                a.id == UNCATEGORIZED_GROUP_ID,
+                a.order,
+                a.name.to_lowercase(),
+                &a.dir_name,
+            )
+                .cmp(&(
+                    b.id == UNCATEGORIZED_GROUP_ID,
+                    b.order,
+                    b.name.to_lowercase(),
+                    &b.dir_name,
+                ))
+        });
+        Ok(groups)
+    }
+
+    /// Returns enabled `SnippetSummary` items belonging to enabled `Snippet Group` entries,
+    /// sorted in the same display order as [`crate::snippet::list_snippets`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::LocalCache`] if the SQLite query fails.
+    pub fn query_enabled_snippet_summaries(&self) -> Result<Vec<SnippetSummary>, FoldclipError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT s.id, s.group_id, s.group_name, s.title, s.sort_order, s.enabled,
+                       s.relative_path, s.has_conflict
+                FROM snippets s
+                INNER JOIN snippet_groups g ON g.id = s.group_id
+                WHERE s.enabled = 1 AND g.enabled = 1
+                ",
+            )
+            .map_err(sqlite_err)?;
+
+        let rows = stmt
+            .query_map([], map_snippet_summary)
+            .map_err(sqlite_err)?;
+
+        let mut snippets = Vec::new();
+        for row in rows {
+            snippets.push(row.map_err(sqlite_err)?);
+        }
+        snippets.sort_by(|a, b| {
+            (a.order, a.title.to_lowercase(), &a.relative_path).cmp(&(
+                b.order,
+                b.title.to_lowercase(),
+                &b.relative_path,
+            ))
+        });
+        Ok(snippets)
     }
 
     /// Returns aggregate counts and byte totals from `Local Cache`.
