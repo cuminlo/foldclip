@@ -108,6 +108,7 @@ android {
     }
 
     buildFeatures {
+        aidl = true
         compose = true
     }
 
@@ -139,6 +140,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.datastore.preferences)
+    // Optional Shizuku listener; absent Shizuku silently falls back to channels 1–3.
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
     // UniFFI 0.33's Kotlin/JNA bindings need the JNA Android AAR with libjnidispatch.so.
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
 

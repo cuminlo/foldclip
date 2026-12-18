@@ -2,8 +2,10 @@ package com.foldclip.app
 
 import android.app.Application
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.foldclip.app.core.ClipboardCaptureRegistry
 import com.foldclip.app.core.ConfigDraft
 import com.foldclip.app.core.CoreEventFormatter
 import com.foldclip.app.core.CoreFailureFormatter
@@ -17,6 +19,11 @@ import com.foldclip.app.core.LocalPaths
 import com.foldclip.app.core.MemoryTrimmer
 import com.foldclip.app.core.OrderChange
 import com.foldclip.app.core.Reordering
+import com.foldclip.app.core.ShizukuClipboardBlacklist
+import com.foldclip.app.core.ShizukuClipboardEvent
+import com.foldclip.app.core.ShizukuClipboardFilter
+import com.foldclip.app.core.ShizukuFilterDecision
+import com.foldclip.app.core.ShizukuRuntimeState
 import com.foldclip.app.core.SnippetsUiState
 import com.foldclip.app.data.FoldclipPreferences
 import com.foldclip.app.overlay.OverlayBubbleService
@@ -33,7 +40,9 @@ import com.foldclip.app.platform.ClipboardContent
 import com.foldclip.app.platform.ClipboardWriter
 import com.foldclip.app.platform.OverlayPermission
 import com.foldclip.app.platform.ShareFiles
+import com.foldclip.app.platform.ShizukuClipboardManager
 import com.foldclip.app.platform.ThumbnailCache
+import com.foldclip.app.platform.withCaptureSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,6 +55,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.foldclip_ffi.ClipKind
 import uniffi.foldclip_ffi.ClipSummary
@@ -76,6 +86,12 @@ sealed interface OpenStatus {
     data class Failed(val message: String) : OpenStatus
 }
 
+data class ShizukuUiState(
+    val runtime: ShizukuRuntimeState = ShizukuRuntimeState(),
+    val blacklistInput: String = "",
+    val blacklistMessage: String? = null,
+)
+
 data class SettingsUiState(
     val config: ConfigSnapshot? = null,
     val draft: ConfigDraft? = null,
@@ -83,6 +99,7 @@ data class SettingsUiState(
     val reconciling: Boolean = false,
     val rebuildingCache: Boolean = false,
     val configMessage: String? = null,
+    val shizuku: ShizukuUiState = ShizukuUiState(),
     val overlayEnabled: Boolean = false,
     val overlayPermissionGranted: Boolean = false,
     val overlayRunning: Boolean = false,
@@ -154,6 +171,10 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     private val defaultSyncFolder = AndroidStoragePaths.defaultSyncFolderPath()
     private val localCacheDir = AndroidStoragePaths.localCacheDir(application)
     private val shareFiles = ShareFiles(application)
+    private val shizukuManager = ShizukuClipboardManager(application, ::onShizukuClipboardEvent)
+    @Volatile
+    private var shizukuBlacklist: Set<String> = emptySet()
+    private var shizukuBlacklistLoaded = false
 
     val thumbnails = ThumbnailCache()
     private val memoryTrimmer = MemoryTrimmer(viewModelScope, onTrim = ::trimMemory)
@@ -180,6 +201,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         refreshOverlayPermission()
         observeOverlay()
         observeEvents()
+        observeShizuku()
         loadSavedSyncFolder()
         loadCoreVersion()
     }
@@ -457,6 +479,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     /** ON_RESUME: permission may have changed and the Sync Folder may have moved on while away. */
     fun onResume() {
         refreshPermission()
+        shizukuManager.refresh()
         handleOverlayResume()
         if (_uiState.value.openStatus is OpenStatus.Open) reconcileNow()
     }
@@ -500,7 +523,10 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(tab = tab) }
         when (tab) {
             AppTab.Snippets -> viewModelScope.launch { refreshSnippets() }
-            AppTab.Settings -> viewModelScope.launch { refreshSettings() }
+            AppTab.Settings -> {
+                shizukuManager.refresh()
+                viewModelScope.launch { refreshSettings() }
+            }
             AppTab.History -> Unit
         }
     }
@@ -620,6 +646,180 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
                 ),
             )
         }
+    }
+
+    // ---- Optional Shizuku background listener ------------------------------------------------
+
+    private fun observeShizuku() {
+        viewModelScope.launch {
+            try {
+                preferences.shizukuEnabled.collect { enabled -> shizukuManager.setEnabled(enabled) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Local preference failure leaves the optional listener off.
+            }
+        }
+        viewModelScope.launch {
+            try {
+                preferences.shizukuBlacklist.collect { packages ->
+                    shizukuBlacklist = packages
+                    if (!shizukuBlacklistLoaded) {
+                        shizukuBlacklistLoaded = true
+                        val serialized = ShizukuClipboardBlacklist.serialize(packages)
+                        _uiState.update { state ->
+                            state.copy(
+                                settings = state.settings.copy(
+                                    shizuku = state.settings.shizuku.copy(blacklistInput = serialized),
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Blacklist stays empty; captures remain silently skipped only by the other filters.
+            }
+        }
+        viewModelScope.launch {
+            shizukuManager.state.collect { runtime -> updateShizukuRuntime(runtime) }
+        }
+    }
+
+    private fun updateShizukuRuntime(runtime: ShizukuRuntimeState) {
+        _uiState.update { current ->
+            val previousReason = current.settings.shizuku.runtime.degradedReason
+            val updated = current.copy(
+                settings = current.settings.copy(
+                    shizuku = current.settings.shizuku.copy(runtime = runtime),
+                ),
+            )
+            val reason = runtime.degradedReason
+            if (reason != null && reason != previousReason) {
+                updated.copy(
+                    recentEvents = (listOf("Shizuku 降级：$reason") + updated.recentEvents).take(MAX_RECENT_EVENTS),
+                )
+            } else {
+                updated
+            }
+        }
+    }
+
+    fun setShizukuEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                preferences.setShizukuEnabled(enabled)
+            } catch (_: Throwable) {
+                // Ignore local write failure; the switch reflects persisted state.
+            }
+        }
+    }
+
+    fun authorizeShizuku() {
+        shizukuManager.requestPermission()
+    }
+
+    fun reconnectShizuku() {
+        shizukuManager.reconnect()
+    }
+
+    fun onShizukuBlacklistInputChanged(value: String) {
+        _uiState.update { state ->
+            state.copy(
+                settings = state.settings.copy(
+                    shizuku = state.settings.shizuku.copy(blacklistInput = value, blacklistMessage = null),
+                ),
+            )
+        }
+    }
+
+    fun saveShizukuBlacklist() {
+        val raw = _uiState.value.settings.shizuku.blacklistInput
+        val packages = ShizukuClipboardBlacklist.parse(raw)
+        val normalized = ShizukuClipboardBlacklist.serialize(packages)
+        val rawLineCount = raw.lineSequence().map { it.trim() }.count { it.isNotEmpty() }
+        val ignoredCount = (rawLineCount - packages.size).coerceAtLeast(0)
+        _uiState.update { state ->
+            state.copy(
+                settings = state.settings.copy(
+                    shizuku = state.settings.shizuku.copy(blacklistInput = normalized, blacklistMessage = null),
+                ),
+            )
+        }
+        viewModelScope.launch {
+            try {
+                preferences.setShizukuBlacklist(packages)
+                shizukuBlacklist = packages
+                val message = when {
+                    packages.isEmpty() -> "已清空本地黑名单"
+                    ignoredCount > 0 -> "已保存 ${packages.size} 个包名，已忽略 $ignoredCount 个重复或无效项"
+                    else -> "已保存 ${packages.size} 个包名"
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        settings = state.settings.copy(
+                            shizuku = state.settings.shizuku.copy(blacklistMessage = message),
+                        ),
+                    )
+                }
+            } catch (_: Throwable) {
+                _uiState.update { state ->
+                    state.copy(
+                        settings = state.settings.copy(
+                            shizuku = state.settings.shizuku.copy(blacklistMessage = "保存失败，请重试"),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun onShizukuClipboardEvent(event: ShizukuClipboardEvent, imageFd: ParcelFileDescriptor?): Boolean {
+        val decision = ShizukuClipboardFilter.evaluate(event, shizukuBlacklist) { fingerprint ->
+            ClipboardCaptureRegistry.guard.isSelfWrite(fingerprint)
+        }
+        val capture: suspend (FoldclipRepository) -> ClipboardCaptureOutcome
+        when (decision) {
+            is ShizukuFilterDecision.CaptureText -> {
+                closeQuietly(imageFd)
+                capture = { repository -> ClipboardCapturePipeline.captureText(decision.text, repository) }
+            }
+
+            is ShizukuFilterDecision.CaptureImage -> {
+                capture = if (imageFd != null) {
+                    { repository ->
+                        ClipboardCapturePipeline.captureImageFd(decision.uri, decision.mimeType, imageFd, repository)
+                    }
+                } else {
+                    val uri = Uri.parse(decision.uri)
+                    { repository -> ClipboardCapturePipeline.captureImage(getApplication(), uri, repository) }
+                }
+            }
+
+            else -> return false
+        }
+        if (!viewModelScope.isActive) {
+            closeQuietly(imageFd)
+            return false
+        }
+        viewModelScope.launch {
+            try {
+                withCaptureSession(getApplication()) { repository -> capture(repository) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Silent degradation: fall back to channels 1-3 without interrupting the user.
+            } finally {
+                closeQuietly(imageFd)
+            }
+        }
+        return true
+    }
+
+    private fun closeQuietly(fd: ParcelFileDescriptor?) {
+        if (fd == null) return
+        runCatching { fd.close() }
     }
 
     private fun observeEvents() {
@@ -1077,6 +1277,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        shizukuManager.close()
         runtime.closeAsync()
         super.onCleared()
     }
