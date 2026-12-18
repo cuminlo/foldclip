@@ -154,6 +154,11 @@ class OverlayBubbleService : Service() {
         repositionBubble()
     }
 
+    override fun onTrimMemory(level: Int) {
+        panelImages.clear()
+        super.onTrimMemory(level)
+    }
+
     override fun onDestroy() {
         destroyed = true
         stopPermissionWatch()

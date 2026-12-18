@@ -32,6 +32,8 @@ fun versionCodeFromSemver(version: String): Int {
     return major * 1_000_000 + minor * 1_000 + patch
 }
 
+val androidVersionCode = versionCodeFromSemver(appVersionName)
+
 data class AndroidSigningData(
     val storeFile: File,
     val storePassword: String,
@@ -67,7 +69,7 @@ android {
         applicationId = "com.foldclip.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = versionCodeFromSemver(appVersionName)
+        versionCode = androidVersionCode
         versionName = appVersionName
 
         ndk {
@@ -127,6 +129,26 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+// Expose the resolved Android version so the release workflow can verify that the tag, Cargo.toml
+// and Gradle versionName/versionCode all agree before anything is published.
+tasks.register("printVersionInfo") {
+    doLast {
+        println("versionName=$appVersionName")
+        println("versionCode=$androidVersionCode")
+    }
+}
+
+// A release APK must never be unsigned. The workflow injects the fixed keystore; local release
+// tasks without those environment variables fail explicitly instead of producing an unsigned APK.
+gradle.taskGraph.whenReady {
+    if (signingData == null && allTasks.any { it.name.contains("Release") }) {
+        throw GradleException(
+            "Release builds require fixed Android signing: set ANDROID_KEYSTORE_PATH, " +
+                "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD",
+        )
     }
 }
 

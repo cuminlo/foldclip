@@ -97,5 +97,5 @@ _Avoid_: 底层, 引擎, engine, 后端, backend
 _Avoid_: 中间层, bridge, 绑定层, wrapper
 
 **Client**（原生客户端）:
-运行在某一平台上、直接与用户交互的原生应用（如 macOS 客户端、规划中的 Android 客户端）；它自身不持有业务逻辑，所有读写都经 **FFI Boundary** 交给 **Core**。
+运行在某一平台上、直接与用户交互的原生应用（如 macOS 客户端、Android 客户端）；它自身不持有业务逻辑，所有读写都经 **FFI Boundary** 交给 **Core**。
 _Avoid_: 应用层, 前端, frontend, UI
