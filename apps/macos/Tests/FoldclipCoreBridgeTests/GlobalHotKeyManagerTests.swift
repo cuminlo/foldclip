@@ -174,6 +174,31 @@ struct GlobalHotKeyManagerTests {
     }
 
     @MainActor
+    @Test("Pausing GlobalHotKeyManager unregisters active hotkeys and resuming re-registers them")
+    func pauseAndResumeHotKeys() {
+        let (manager, registrar, suite) = makeManager()
+        defer { suite.defaults.removePersistentDomain(forName: suite.suiteName) }
+
+        manager.start()
+        #expect(manager.registeredActions == [.openHistory, .openSnippets])
+        #expect(!manager.isPaused)
+
+        manager.setPaused(true)
+        #expect(manager.isPaused)
+        #expect(manager.registeredActions.isEmpty)
+        #expect(registrar.registrations.isEmpty)
+
+        // refresh() while paused stays silent until resumed.
+        manager.refresh()
+        #expect(registrar.registrations.isEmpty)
+
+        manager.setPaused(false)
+        #expect(!manager.isPaused)
+        #expect(manager.registeredActions == [.openHistory, .openSnippets])
+        #expect(registrar.registrations.count == 2)
+    }
+
+    @MainActor
     @Test("Hotkeys carry ⌘⇧ modifiers and display as ⇧⌘V")
     func defaultsDisplay() {
         #expect(HotkeyShortcut.openHistoryDefault.displayString == "⇧⌘V")

@@ -992,3 +992,58 @@ fn query_enabled_snippets_filters_disabled_groups_and_items_and_counts_accuratel
         vec!["Active"]
     );
 }
+
+#[test]
+fn reconcile_remembers_skipped_snippet_fingerprint_until_file_changes() {
+    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Work"))
+        .expect("create group");
+    let _good = create_snippet(
+        &folder,
+        &CreateSnippetRequest::new(&group.id, "Good", "valid body"),
+    )
+    .expect("create good snippet");
+
+    let bad_in_group = folder.snippets_dir().join(&group.dir_name).join("bad.md");
+    let bad_in_root = folder.snippets_dir().join("root_bad.md");
+    fs::write(&bad_in_group, [0xFF, 0xFE, 0xFD]).expect("write invalid utf8 snippet in group");
+    fs::write(&bad_in_root, [0xFF, 0xFE, 0xFC]).expect("write invalid utf8 snippet in root");
+
+    let first = cache.reconcile(&folder, &config).expect("first reconcile");
+    assert_eq!(first.snippets_added, 1);
+    assert_eq!(first.snippets_removed, 0);
+    assert_eq!(
+        first
+            .warnings
+            .iter()
+            .filter(|w| w.kind == ReconcileWarningKind::InvalidSnippetMetadata)
+            .count(),
+        2
+    );
+    assert_eq!(cache.stats().expect("stats").snippet_count, 1);
+
+    // Subsequent reconciles with unchanged invalid files must skip rescanning snippets/ completely.
+    let second = cache.reconcile(&folder, &config).expect("second reconcile");
+    assert_eq!(second.snippets_added, 0);
+    assert_eq!(second.snippets_updated, 0);
+    assert_eq!(second.snippets_removed, 0);
+    assert_eq!(second.snippets_unchanged, 1);
+    assert!(
+        second.warnings.is_empty(),
+        "skipped snippets must not emit repeat warnings when unchanged: {:?}",
+        second.warnings
+    );
+
+    // Fixing one skipped file updates its mtime/size and triggers re-indexing cleanly.
+    fs::write(&bad_in_group, b"repaired snippet body").expect("fix bad snippet");
+    let third = cache.reconcile(&folder, &config).expect("third reconcile");
+    assert_eq!(third.snippets_added, 1);
+    assert_eq!(third.snippets_unchanged, 1);
+    assert_eq!(third.warnings.len(), 1);
+    assert_eq!(
+        third.warnings[0].relative_path, "snippets/root_bad.md",
+        "only the still-broken unchanged root file emits a warning during snippet rescan"
+    );
+    assert_eq!(cache.stats().expect("stats after fix").snippet_count, 2);
+}

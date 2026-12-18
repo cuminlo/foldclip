@@ -6,20 +6,20 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use super::remove_file_if_present;
 use super::schema::sqlite_err;
-use super::store::{delete_clip_row, sync_tracked_files};
+use super::store::{apply_tracked_file_delta, delete_clip_row};
 use super::LocalCache;
 use crate::clip::{
     current_utc_millis, is_supported_image_extension, is_supported_text_extension,
     parse_history_relative_path, to_posix_relative_path,
 };
-use crate::clip_scan::{scan_zone_clips, ParsedClip};
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
-use crate::model::ClipZone;
+use crate::self_write_guard::SelfWriteGuard;
 use crate::sidecar::{is_sidecar_path, sidecar_path_for, sidecar_stem};
 use crate::sync_folder::{is_syncthing_conflict, should_ignore_path, SyncFolder, HISTORY_DIR_NAME};
 
@@ -75,184 +75,188 @@ impl LocalCache {
         config: &SyncConfig,
         now_ms: i64,
     ) -> Result<GcReport, FoldclipError> {
+        let selection = self.select_gc_candidates(config, now_ms)?;
+        let disk = execute_gc_disk_cleanup(folder, &selection.synced_paths)?;
+        self.apply_gc_cache_updates(&selection, &disk)
+    }
+
+    pub(crate) fn select_gc_candidates(
+        &self,
+        config: &SyncConfig,
+        now_ms: i64,
+    ) -> Result<GcSelection, FoldclipError> {
         config.validate()?;
-        let local_files = self.load_local_file_clips_for_gc()?;
-        let selection = select_history_entries_to_remove(folder, config, now_ms, &local_files)?;
-        let mut report = GcReport::default();
-        let mut removed_tracked_paths: Vec<String> = Vec::new();
+        let max_items = usize::try_from(config.history.max_items).unwrap_or(usize::MAX);
+        let max_age_days = config.history.max_age_days;
+        if max_items == 0 && max_age_days == 0 {
+            return Ok(GcSelection::default());
+        }
 
-        for clip in &selection.synced_clips {
-            let clip_abs = folder.root().join(&clip.relative_path);
-            if remove_file_if_present(&clip_abs)? {
-                report.clips_removed += 1;
+        let cutoff_ms = i128::from(now_ms) - i128::from(max_age_days) * MS_PER_DAY;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT relative_path, created_at_ms, is_local_only \
+                 FROM clips WHERE zone = 'history' \
+                 ORDER BY created_at_ms DESC, relative_path ASC",
+            )
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            })
+            .map_err(sqlite_err)?;
+
+        let mut selection = GcSelection::default();
+        let mut standard_index = 0usize;
+        for row in rows {
+            let (relative_path, created_at_ms, is_local_only) = row.map_err(sqlite_err)?;
+            if !is_local_only && !is_standard_history_clip_relative_path(&relative_path) {
+                continue;
             }
-            removed_tracked_paths.push(clip.relative_path.clone());
-
-            if let Ok(sidecar_rel) = sidecar_path_for(Path::new(&clip.relative_path)) {
-                let sidecar_rel_str = to_posix_relative_path(&sidecar_rel);
-                if remove_file_if_present(&folder.root().join(&sidecar_rel))? {
-                    report.sidecars_removed += 1;
+            let exceeds_max_items = max_items != 0 && standard_index >= max_items;
+            let older_than_max_age = max_age_days != 0 && i128::from(created_at_ms) < cutoff_ms;
+            if exceeds_max_items || older_than_max_age {
+                if is_local_only {
+                    selection.local_file_paths.push(relative_path);
+                } else {
+                    selection.synced_paths.push(relative_path);
                 }
-                removed_tracked_paths.push(sidecar_rel_str);
             }
+            standard_index += 1;
         }
+        Ok(selection)
+    }
 
-        for orphan_rel in collect_orphan_history_sidecars(folder)? {
-            if remove_file_if_present(&folder.root().join(&orphan_rel))? {
-                report.sidecars_removed += 1;
-            }
-            removed_tracked_paths.push(orphan_rel);
-        }
-
-        for conflict_rel in collect_history_conflict_copies(folder)? {
-            if remove_file_if_present(&folder.root().join(&conflict_rel))? {
-                report.conflict_copies_removed += 1;
-            }
-        }
-
-        report.empty_date_dirs_removed = remove_empty_history_date_dirs(folder)?;
-
-        let tracked = self.load_tracked_entries()?;
-        let mut next_tracked = tracked.clone();
-        for relative_path in &removed_tracked_paths {
-            next_tracked.remove(relative_path);
-        }
+    pub(crate) fn apply_gc_cache_updates(
+        &mut self,
+        selection: &GcSelection,
+        disk: &GcDiskOutcome,
+    ) -> Result<GcReport, FoldclipError> {
+        let mut report = GcReport {
+            clips_removed: disk.clips_removed,
+            sidecars_removed: disk.sidecars_removed,
+            conflict_copies_removed: disk.conflict_copies_removed,
+            thumbnails_removed: 0,
+            empty_date_dirs_removed: disk.empty_date_dirs_removed,
+        };
 
         let tx = self.conn.transaction().map_err(sqlite_err)?;
-        for clip in &selection.synced_clips {
-            let _ = delete_clip_row(&tx, &clip.relative_path)?;
+        for rel in &selection.synced_paths {
+            let _ = delete_clip_row(&tx, rel)?;
         }
         for local_rel_path in &selection.local_file_paths {
             if delete_clip_row(&tx, local_rel_path)?.is_some() {
                 report.clips_removed += 1;
             }
         }
-        sync_tracked_files(&tx, &tracked, &next_tracked)?;
+        apply_tracked_file_delta(&tx, &disk.removed_tracked_paths, &[])?;
         tx.commit().map_err(sqlite_err)?;
         self.bump_mutation_generation();
 
-        for clip in &selection.synced_clips {
-            if !self.has_image_clip_with_hash(&clip.hash)? {
-                report.thumbnails_removed += self.remove_thumbnails_for(clip)?;
-            }
-        }
-        report.thumbnails_removed += self.sweep_orphan_thumbnails()?;
-
+        report.thumbnails_removed = self.sweep_orphan_thumbnails()?;
         Ok(report)
     }
+}
 
-    fn load_local_file_clips_for_gc(&self) -> Result<Vec<(String, i64)>, FoldclipError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT relative_path, created_at_ms FROM clips \
-                 WHERE zone = 'history' AND is_local_only = 1",
-            )
-            .map_err(sqlite_err)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(sqlite_err)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(sqlite_err)?);
+#[derive(Debug, Default)]
+pub(crate) struct GcSelection {
+    pub(crate) synced_paths: Vec<String>,
+    pub(crate) local_file_paths: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct GcDiskOutcome {
+    pub(crate) clips_removed: usize,
+    pub(crate) sidecars_removed: usize,
+    pub(crate) conflict_copies_removed: usize,
+    pub(crate) empty_date_dirs_removed: usize,
+    pub(crate) removed_tracked_paths: Vec<String>,
+    pub(crate) deleted_sync_paths: Vec<String>,
+}
+
+pub(crate) fn execute_gc_disk_cleanup(
+    folder: &SyncFolder,
+    synced_paths: &[String],
+) -> Result<GcDiskOutcome, FoldclipError> {
+    let mut outcome = GcDiskOutcome::default();
+
+    for clip_rel in synced_paths {
+        let clip_abs = folder.root().join(clip_rel);
+        if remove_file_if_present(&clip_abs)? {
+            outcome.clips_removed += 1;
+            outcome.deleted_sync_paths.push(clip_rel.clone());
         }
-        Ok(out)
+        outcome.removed_tracked_paths.push(clip_rel.clone());
+
+        if let Ok(sidecar_rel) = sidecar_path_for(Path::new(clip_rel)) {
+            let sidecar_rel_str = to_posix_relative_path(&sidecar_rel);
+            if remove_file_if_present(&folder.root().join(&sidecar_rel))? {
+                outcome.sidecars_removed += 1;
+                outcome.deleted_sync_paths.push(sidecar_rel_str.clone());
+            }
+            outcome.removed_tracked_paths.push(sidecar_rel_str);
+        }
     }
 
-    fn remove_thumbnails_for(&self, clip: &ParsedClip) -> Result<usize, FoldclipError> {
-        let thumbnail_dir = self.cache_dir.join(super::THUMBNAILS_DIR_NAME);
-        if !thumbnail_dir.is_dir() {
-            return Ok(0);
+    for orphan_rel in collect_orphan_history_sidecars(folder)? {
+        if remove_file_if_present(&folder.root().join(&orphan_rel))? {
+            outcome.sidecars_removed += 1;
+            outcome.deleted_sync_paths.push(orphan_rel.clone());
         }
-
-        let mut stems = vec![clip.hash.clone()];
-        if let Some(stem) = Path::new(&clip.relative_path)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-        {
-            if stem != clip.hash {
-                stems.push(stem.to_owned());
-            }
-        }
-
-        let mut removed = 0;
-        for stem in stems {
-            let thumbnail = thumbnail_dir.join(format!("{stem}.webp"));
-            if remove_file_if_present(&thumbnail)? {
-                removed += 1;
-            }
-        }
-        Ok(removed)
+        outcome.removed_tracked_paths.push(orphan_rel);
     }
+
+    for conflict_rel in collect_history_conflict_copies(folder)? {
+        if remove_file_if_present(&folder.root().join(&conflict_rel))? {
+            outcome.conflict_copies_removed += 1;
+            outcome.deleted_sync_paths.push(conflict_rel);
+        }
+    }
+
+    let removed_dirs = remove_empty_history_date_dirs(folder)?;
+    outcome.empty_date_dirs_removed = removed_dirs.len();
+    outcome.deleted_sync_paths.extend(removed_dirs);
+    Ok(outcome)
 }
 
-enum GcCandidate {
-    Synced(ParsedClip),
-    LocalFile(String),
-}
-
-struct GcEntry {
-    created_at_ms: i64,
-    relative_path: String,
-    candidate: GcCandidate,
-}
-
-struct GcSelection {
-    synced_clips: Vec<ParsedClip>,
-    local_file_paths: Vec<String>,
-}
-
-fn select_history_entries_to_remove(
+/// Runs `History Clip` garbage collection with short cache locks and unlocked filesystem cleanup,
+/// registering deleted sync paths in `SelfWriteGuard` after the SQLite transaction commits.
+pub(crate) fn run_gc_split(
+    cache: &Mutex<LocalCache>,
     folder: &SyncFolder,
     config: &SyncConfig,
     now_ms: i64,
-    local_files: &[(String, i64)],
-) -> Result<GcSelection, FoldclipError> {
-    let scan = scan_zone_clips(folder, config, ClipZone::History)?;
-    let max_items = usize::try_from(config.history.max_items).unwrap_or(usize::MAX);
-    let max_age_days = config.history.max_age_days;
-    let cutoff_ms = i128::from(now_ms) - i128::from(max_age_days) * MS_PER_DAY;
-
-    let mut timeline: Vec<GcEntry> = scan
-        .clips
-        .into_iter()
-        .filter(|clip| clip.is_standard_filename)
-        .map(|clip| GcEntry {
-            created_at_ms: clip.created_at_ms,
-            relative_path: clip.relative_path.clone(),
-            candidate: GcCandidate::Synced(clip),
-        })
-        .collect();
-    for (relative_path, created_at_ms) in local_files {
-        timeline.push(GcEntry {
-            created_at_ms: *created_at_ms,
-            relative_path: relative_path.clone(),
-            candidate: GcCandidate::LocalFile(relative_path.clone()),
-        });
-    }
-    timeline.sort_by(|a, b| {
-        b.created_at_ms
-            .cmp(&a.created_at_ms)
-            .then_with(|| a.relative_path.cmp(&b.relative_path))
-    });
-
-    let mut selection = GcSelection {
-        synced_clips: Vec::new(),
-        local_file_paths: Vec::new(),
+    guard: Option<&SelfWriteGuard>,
+) -> Result<GcReport, FoldclipError> {
+    config.validate()?;
+    let selection = {
+        let cache_guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache_guard.select_gc_candidates(config, now_ms)?
     };
-    for (index, entry) in timeline.into_iter().enumerate() {
-        let exceeds_max_items = max_items != 0 && index >= max_items;
-        let older_than_max_age = max_age_days != 0 && i128::from(entry.created_at_ms) < cutoff_ms;
-        if exceeds_max_items || older_than_max_age {
-            match entry.candidate {
-                GcCandidate::Synced(clip) => selection.synced_clips.push(clip),
-                GcCandidate::LocalFile(path) => selection.local_file_paths.push(path),
-            }
+    let disk = execute_gc_disk_cleanup(folder, &selection.synced_paths)?;
+    let report = {
+        let mut cache_guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache_guard.apply_gc_cache_updates(&selection, &disk)?
+    };
+    if let Some(guard) = guard {
+        for rel in &disk.deleted_sync_paths {
+            guard.record_deletion(rel);
         }
     }
-    Ok(selection)
+    Ok(report)
+}
+
+fn is_standard_history_clip_relative_path(relative_path: &str) -> bool {
+    let Some(parsed) = parse_history_relative_path(Path::new(relative_path)) else {
+        return false;
+    };
+    is_supported_text_extension(&parsed.extension)
+        || is_supported_image_extension(&parsed.extension)
 }
 
 /// Visits every `history/YYYY-MM-DD/` directory with its absolute path and root-relative path.
@@ -375,13 +379,13 @@ fn is_standard_history_clip_stem(dir_rel: &Path, stem: &str) -> bool {
     parse_history_relative_path(&dir_rel.join(format!("{stem}.txt"))).is_some()
 }
 
-fn remove_empty_history_date_dirs(folder: &SyncFolder) -> Result<usize, FoldclipError> {
+fn remove_empty_history_date_dirs(folder: &SyncFolder) -> Result<Vec<String>, FoldclipError> {
     let history_dir = folder.history_dir();
     if !history_dir.exists() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
-    let mut date_dirs: Vec<PathBuf> = Vec::new();
+    let mut date_dirs = Vec::new();
     for entry_result in fs::read_dir(&history_dir)? {
         let entry = entry_result?;
         if !entry.file_type()?.is_dir() {
@@ -391,18 +395,24 @@ fn remove_empty_history_date_dirs(folder: &SyncFolder) -> Result<usize, Foldclip
             continue;
         };
         if is_utc_date_dir_name(&name) {
-            date_dirs.push(entry.path());
+            date_dirs.push((name, entry.path()));
         }
     }
-    date_dirs.sort();
+    date_dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut removed = 0;
-    for date_dir in date_dirs {
+    let mut removed = Vec::new();
+    for (name, date_dir) in date_dirs {
         let mut entries = fs::read_dir(&date_dir)?;
         if entries.next().transpose()?.is_none() {
             match fs::remove_dir(&date_dir) {
-                Ok(()) => removed += 1,
-                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Ok(()) => removed.push(to_posix_relative_path(
+                    &Path::new(HISTORY_DIR_NAME).join(&name),
+                )),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+                    ) => {}
                 Err(err) => return Err(FoldclipError::Io(err)),
             }
         }

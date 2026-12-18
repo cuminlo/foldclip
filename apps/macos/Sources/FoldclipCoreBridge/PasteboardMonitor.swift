@@ -10,6 +10,11 @@ public protocol PasteboardSnapshotProviding: AnyObject {
 /// Reports the application that currently owns keyboard focus.
 public protocol FrontmostApplicationProviding: AnyObject {
     var frontmostApplication: SourceApplication? { get }
+    var frontmostRunningApplication: NSRunningApplication? { get }
+}
+
+public extension FrontmostApplicationProviding {
+    var frontmostRunningApplication: NSRunningApplication? { nil }
 }
 
 /// Writes Foldclip's own content to the pasteboard and returns the resulting `changeCount`.
@@ -95,8 +100,12 @@ public final class SystemPasteboard: PasteboardSnapshotProviding, PasteboardWrit
 public final class WorkspaceFrontmostApplicationProvider: FrontmostApplicationProviding {
     public init() {}
 
+    public var frontmostRunningApplication: NSRunningApplication? {
+        NSWorkspace.shared.frontmostApplication
+    }
+
     public var frontmostApplication: SourceApplication? {
-        guard let application = NSWorkspace.shared.frontmostApplication else {
+        guard let application = frontmostRunningApplication else {
             return nil
         }
         return SourceApplication(
@@ -132,6 +141,7 @@ public final class PasteboardMonitor {
     @ObservationIgnored private let filter: PasteboardFilter
     @ObservationIgnored private let preferences: @MainActor () -> LocalPreferences
     @ObservationIgnored private let deviceName: () -> String?
+    @ObservationIgnored private var cachedDeviceName: String??
     @ObservationIgnored private let pollingInterval: TimeInterval
     @ObservationIgnored private let onCapture: @MainActor (PasteboardCapture) -> Void
     @ObservationIgnored private var pollingTask: Task<Void, Never>?
@@ -193,7 +203,7 @@ public final class PasteboardMonitor {
         let context = PasteboardFilterContext(
             preferences: preferences(),
             sourceApplication: applicationProvider.frontmostApplication,
-            deviceName: deviceName()
+            deviceName: resolvedDeviceName()
         )
         switch filter.decide(snapshot, context: context) {
         case .ignored(let reason):
@@ -202,5 +212,14 @@ public final class PasteboardMonitor {
             onCapture(capture)
             return .captured(capture)
         }
+    }
+
+    private func resolvedDeviceName() -> String? {
+        if let cachedDeviceName {
+            return cachedDeviceName
+        }
+        let resolved = deviceName()
+        cachedDeviceName = resolved
+        return resolved
     }
 }

@@ -15,6 +15,7 @@ mod thumbnails;
 
 pub use clear::ClearHistoryReport;
 pub use file_clip::{is_local_file_clip_path, LOCAL_FILE_CLIP_PREFIX};
+pub(crate) use gc::run_gc_split;
 pub use gc::GcReport;
 #[cfg(not(test))]
 pub(crate) use split_reconcile::reconcile_split;
@@ -22,6 +23,7 @@ pub(crate) use split_reconcile::reconcile_split;
 pub(crate) use split_reconcile::reconcile_split_with_hooks;
 pub use thumbnails::{THUMBNAILS_DIR_NAME, THUMBNAIL_MAX_DIMENSION};
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -30,6 +32,7 @@ use rusqlite::Connection;
 
 use crate::error::FoldclipError;
 use crate::model::{ClipSummary, FoldGroup, SnippetSummary};
+use snapshot::FileStat;
 use thumbnails::ThumbnailQueue;
 
 pub(super) fn remove_file_if_present(path: &Path) -> Result<bool, FoldclipError> {
@@ -202,6 +205,7 @@ pub struct LocalCache {
     pub(super) thumbnails: ThumbnailQueue,
     pub(super) thumbnails_backfilled: bool,
     pub(super) mutation_generation: u64,
+    pub(in crate::local_cache) skipped_snippets: HashMap<String, FileStat>,
 }
 
 impl LocalCache {

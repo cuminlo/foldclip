@@ -122,19 +122,20 @@ pub(super) struct SnippetChangeStatus {
 
 pub(super) fn detect_snippet_changes(
     tracked: &HashMap<String, TrackedEntry>,
+    skipped_snippets: &HashMap<String, FileStat>,
     snapshot: &DiskSnapshot,
     db_group_ids: &HashSet<String>,
     folder: &SyncFolder,
 ) -> Result<SnippetChangeStatus, FoldclipError> {
     let group_meta_changed =
         has_entry_kind_changes(tracked, &snapshot.group_metas, EntryKind::GroupMeta);
-    let mut dirty = has_entry_kind_changes(tracked, &snapshot.snippets, EntryKind::Snippet)
+    let mut dirty = has_snippet_file_changes(tracked, skipped_snippets, &snapshot.snippets)
         || group_meta_changed;
 
     // Empty group directories are invisible to tracked_files, so compare the on-disk group set
     // (mirroring scan emission) against cached snippet_groups rows.
     if !dirty {
-        dirty = *db_group_ids != disk_snippet_group_ids(folder)?;
+        dirty = *db_group_ids != disk_snippet_group_ids(folder, skipped_snippets)?;
     }
 
     Ok(SnippetChangeStatus {
@@ -149,6 +150,7 @@ pub(super) struct SnippetUpdatePlan {
     pub(super) upserted_snippets: Vec<SnippetIndexEntry>,
     pub(super) removed_snippet_paths: Vec<String>,
     pub(super) next_snippet_tracked: HashMap<String, TrackedEntry>,
+    pub(super) next_skipped_snippets: HashMap<String, FileStat>,
     pub(super) warnings: Vec<ReconcileWarning>,
     pub(super) snippets_added: usize,
     pub(super) snippets_updated: usize,
@@ -163,7 +165,13 @@ pub(super) fn build_snippet_update_plan(
 ) -> Result<SnippetUpdatePlan, FoldclipError> {
     let catalog = scan_snippets(folder)?;
     let mut warnings = Vec::new();
+    let mut next_skipped_snippets = HashMap::new();
     for warning in catalog.warnings {
+        if warning.kind == SnippetWarningKind::SkippedFile {
+            if let Some(stat) = snapshot.snippets.get(&warning.relative_path) {
+                next_skipped_snippets.insert(warning.relative_path.clone(), *stat);
+            }
+        }
         warnings.push(ReconcileWarning {
             relative_path: warning.relative_path,
             kind: map_snippet_warning_kind(warning.kind),
@@ -242,6 +250,7 @@ pub(super) fn build_snippet_update_plan(
         upserted_snippets,
         removed_snippet_paths,
         next_snippet_tracked,
+        next_skipped_snippets,
         warnings,
         snippets_added,
         snippets_updated,
@@ -281,13 +290,23 @@ impl LocalCache {
 
         // Phase 2: Check whether any snippet or group metadata file (including conflict copies) changed.
         let db_group_ids = self.load_snippet_group_ids()?;
-        let snippet_status = detect_snippet_changes(&tracked, &snapshot, &db_group_ids, folder)?;
+        let snippet_status = detect_snippet_changes(
+            &tracked,
+            &self.skipped_snippets,
+            &snapshot,
+            &db_group_ids,
+            folder,
+        )?;
         let snippets_dirty = snippet_status.dirty;
         let group_meta_changed = snippet_status.group_meta_changed;
 
         if !snippets_dirty {
-            report.snippets_unchanged = snapshot.snippets.len();
+            let mut unchanged = 0usize;
             for (rel_path, stat) in &snapshot.snippets {
+                if self.skipped_snippets.contains_key(rel_path) {
+                    continue;
+                }
+                unchanged += 1;
                 next_tracked.insert(
                     rel_path.clone(),
                     TrackedEntry {
@@ -296,6 +315,7 @@ impl LocalCache {
                     },
                 );
             }
+            report.snippets_unchanged = unchanged;
             for (rel_path, stat) in &snapshot.group_metas {
                 next_tracked.insert(
                     rel_path.clone(),
@@ -402,6 +422,7 @@ impl LocalCache {
             }
         }
 
+        let mut next_skipped_snippets: Option<HashMap<String, FileStat>> = None;
         if snippets_dirty {
             let plan = build_snippet_update_plan(folder, &tracked, &snapshot)?;
             report.warnings.extend(plan.warnings);
@@ -410,6 +431,7 @@ impl LocalCache {
             report.snippets_unchanged += plan.snippets_unchanged;
             report.snippets_removed = plan.snippets_removed;
             next_tracked.extend(plan.next_snippet_tracked);
+            next_skipped_snippets = Some(plan.next_skipped_snippets);
 
             apply_snippet_group_changes(&tx, &plan.groups)?;
             if group_meta_changed {
@@ -421,6 +443,9 @@ impl LocalCache {
 
         sync_tracked_files(&tx, &tracked, &next_tracked)?;
         tx.commit().map_err(sqlite_err)?;
+        if let Some(skipped) = next_skipped_snippets {
+            self.skipped_snippets = skipped;
+        }
         self.bump_mutation_generation();
 
         for hash in thumbnail_hashes_to_prune {
@@ -459,19 +484,23 @@ impl LocalCache {
 /// when it directly contains a supported snippet file, a `_folder.toml`, or (top-level
 /// only) has no child directories; the root group is emitted when it directly contains
 /// a supported snippet file.
-fn disk_snippet_group_ids(folder: &SyncFolder) -> Result<HashSet<String>, FoldclipError> {
+fn disk_snippet_group_ids(
+    folder: &SyncFolder,
+    skipped_snippets: &HashMap<String, FileStat>,
+) -> Result<HashSet<String>, FoldclipError> {
     let mut ids = HashSet::new();
     let snippets_dir = folder.snippets_dir();
     if !snippets_dir.exists() {
         return Ok(ids);
     }
-    collect_group_ids(&snippets_dir, None, &mut ids)?;
+    collect_group_ids(&snippets_dir, None, skipped_snippets, &mut ids)?;
     Ok(ids)
 }
 
 fn collect_group_ids(
     dir: &Path,
     rel_under_snippets: Option<String>,
+    skipped_snippets: &HashMap<String, FileStat>,
     ids: &mut HashSet<String>,
 ) -> Result<(), FoldclipError> {
     let mut has_snippet = false;
@@ -503,7 +532,13 @@ fn collect_group_ids(
                 .and_then(|e| e.to_str())
                 .is_some_and(is_supported_snippet_extension)
             {
-                has_snippet = true;
+                let rel_posix = match &rel_under_snippets {
+                    None => format!("{SNIPPETS_DIR_NAME}/{name}"),
+                    Some(rel) => format!("{SNIPPETS_DIR_NAME}/{rel}/{name}"),
+                };
+                if !skipped_snippets.contains_key(&rel_posix) {
+                    has_snippet = true;
+                }
             }
         }
     }
@@ -523,9 +558,36 @@ fn collect_group_ids(
     }
 
     for (child_path, child_rel) in child_dirs {
-        collect_group_ids(&child_path, Some(child_rel), ids)?;
+        collect_group_ids(&child_path, Some(child_rel), skipped_snippets, ids)?;
     }
     Ok(())
+}
+
+fn has_snippet_file_changes(
+    tracked: &HashMap<String, TrackedEntry>,
+    skipped_snippets: &HashMap<String, FileStat>,
+    disk: &HashMap<String, FileStat>,
+) -> bool {
+    let tracked_matches = tracked.iter().all(|(path, entry)| {
+        entry.entry_kind != EntryKind::Snippet
+            || disk.get(path).is_some_and(|stat| *stat == entry.stat)
+    });
+    if !tracked_matches {
+        return true;
+    }
+    let skipped_matches = skipped_snippets
+        .iter()
+        .all(|(path, stat)| disk.get(path).is_some_and(|disk_stat| disk_stat == stat));
+    if !skipped_matches {
+        return true;
+    }
+    disk.iter().any(|(path, stat)| {
+        let matches_tracked = tracked
+            .get(path)
+            .is_some_and(|entry| entry.entry_kind == EntryKind::Snippet && entry.stat == *stat);
+        let matches_skipped = skipped_snippets.get(path) == Some(stat);
+        !matches_tracked && !matches_skipped
+    })
 }
 
 pub(super) fn has_entry_kind_changes(

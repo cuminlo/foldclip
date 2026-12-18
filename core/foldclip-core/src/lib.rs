@@ -3,6 +3,7 @@
 pub mod clip;
 pub mod clip_scan;
 pub mod config;
+pub mod engine;
 pub mod error;
 pub mod event;
 pub mod external_import;
@@ -32,6 +33,7 @@ pub use config::{
     ConfigLoadResult, ConfigWarning, DisplayConfig, HistoryConfig, SyncConfig,
     CURRENT_CONFIG_SCHEMA,
 };
+pub use engine::{FoldclipEngine, ManagedExternalImportSession};
 pub use error::FoldclipError;
 pub use event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
 pub use external_import::{

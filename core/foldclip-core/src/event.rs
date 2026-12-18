@@ -52,8 +52,10 @@ pub enum CoreEvent {
 
 /// Callback interface for core state-change events.
 ///
-/// Implementations must be safe to invoke from a background watcher thread. Callbacks should
-/// return quickly and hand lengthy work off to their own event loop or UI dispatcher.
+/// Implementations must be safe to invoke from a background watcher thread and synchronously from
+/// mutating engine calls. Callbacks must dispatch work asynchronously (never synchronously blocking
+/// on a thread that may call `FileWatcher::stop()` or `FoldclipEngine::close()`, such as a UI
+/// main thread / main looper), otherwise shutdown can deadlock while joining the watcher thread.
 pub trait CoreEventListener: Send + Sync {
     /// Handles a single core event.
     fn on_event(&self, event: CoreEvent);

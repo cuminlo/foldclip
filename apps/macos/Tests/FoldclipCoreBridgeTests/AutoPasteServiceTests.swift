@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import FoldclipCoreBridge
@@ -417,5 +418,53 @@ struct AutoPasteServiceTests {
             configure(&$0)
         }
         return preferences
+    }
+
+    @Test("WorkspaceFocusRestorer retains the exact running app instance and clears stale targets when Foldclip itself is frontmost")
+    func workspaceFocusRestorerRetainsInstanceAndClearsWhenSelfIsFrontmost() {
+        let currentApp = NSRunningApplication.current
+        var activatedApps: [NSRunningApplication] = []
+        let restorer = WorkspaceFocusRestorer(
+            currentProcessIdentifier: -1,
+            currentBundleIdentifier: "com.foldclip.test.other",
+            activateApplication: { app in
+                activatedApps.append(app)
+                return true
+            }
+        )
+
+        restorer.rememberFrontmostRunningApplication(currentApp)
+        #expect(restorer.rememberedApplication === currentApp)
+        #expect(restorer.restoreFrontmostApplication())
+        #expect(activatedApps.count == 1)
+        #expect(activatedApps[0] === currentApp)
+
+        // When Foldclip itself becomes frontmost (same PID), any stale remembered target is cleared.
+        let selfAwareRestorer = WorkspaceFocusRestorer(
+            currentProcessIdentifier: currentApp.processIdentifier,
+            currentBundleIdentifier: "com.foldclip.app",
+            activateApplication: { app in
+                activatedApps.append(app)
+                return true
+            }
+        )
+        let finderOrOther = NSWorkspace.shared.runningApplications.first {
+            $0.processIdentifier != currentApp.processIdentifier && $0.bundleIdentifier != "com.foldclip.app"
+        }
+        if let finderOrOther {
+            selfAwareRestorer.rememberFrontmostRunningApplication(finderOrOther)
+            #expect(selfAwareRestorer.rememberedApplication === finderOrOther)
+        }
+        selfAwareRestorer.rememberFrontmostRunningApplication(currentApp)
+        #expect(selfAwareRestorer.rememberedApplication == nil)
+        #expect(!selfAwareRestorer.restoreFrontmostApplication())
+
+        // Nil frontmost application also clears stale target.
+        if let finderOrOther {
+            selfAwareRestorer.rememberFrontmostRunningApplication(finderOrOther)
+            #expect(selfAwareRestorer.rememberedApplication === finderOrOther)
+        }
+        selfAwareRestorer.rememberFrontmostApplication(nil)
+        #expect(selfAwareRestorer.rememberedApplication == nil)
     }
 }

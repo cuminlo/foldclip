@@ -288,10 +288,10 @@ private struct ShortcutsTab: View {
                             shortcut: model.shortcut(for: action),
                             isRecording: model.recordingAction == action,
                             monitor: model.recorder,
+                            owner: action,
                             onRecord: { model.recordingAction = action },
                             onCapture: { shortcut in
-                                model.recordingAction = nil
-                                perform(model) { try model.assignShortcut(shortcut, to: action) }
+                                model.commitRecordedShortcut(shortcut, for: action)
                             },
                             onCancel: { model.recordingAction = nil },
                             onClear: { model.clearShortcut(for: action) }
@@ -438,7 +438,7 @@ private struct SyncStorageTab: View {
                 }
                 statRow("占用空间", value: ByteCountFormatter.string(fromByteCount: model.localCacheBytes, countStyle: .file))
                 Button("重建本机缓存") { perform(model) { try model.rebuildLocalCache() } }
-                    .disabled(model.isImporting)
+                    .disabled(model.isImportBusy)
                     .help("根据同步文件夹重新建立搜索索引，缩略图会在后台重新生成。")
                 Text("仅存本机的文件引用历史（File Clip）保存在本机缓存中，重建本机缓存或切换同步文件夹时会一并清空。")
                     .font(.caption)
@@ -451,16 +451,16 @@ private struct SyncStorageTab: View {
                 HStack(spacing: FoldclipTheme.Spacing.sm) {
                     if model.isMaccyImportAvailable {
                         Button("从 Maccy 导入") { beginMaccyImport() }
-                            .disabled(model.isImporting)
+                            .disabled(model.isImportBusy)
                     }
                     if model.isClipyImportAvailable {
                         Button("从 Clipy 导入") { beginClipyImport() }
-                            .disabled(model.isImporting)
+                            .disabled(model.isImportBusy)
                     }
                     Button("导入 Clipy snippets.xml…") { chooseClipySnippetsFile() }
-                        .disabled(model.isImporting)
+                        .disabled(model.isImportBusy)
                 }
-                if model.isImporting {
+                if model.isImportBusy {
                     HStack(spacing: FoldclipTheme.Spacing.sm) {
                         ProgressView()
                             .controlSize(.small)
@@ -545,7 +545,7 @@ private struct SyncStorageTab: View {
         beginDatabaseImport(
             needsAuthorization: model.maccyImportNeedsAuthorization,
             chooseFile: chooseMaccyDatabaseFile,
-            prepare: { try model.prepareMaccyImport() },
+            prepare: { _ = try await model.prepareMaccyImport() },
             present: { model.isMaccyImportPresented = true },
             isAuthorizationError: { error in
                 guard case MaccyImportError.authorizationRequired = error else { return false }
@@ -556,22 +556,24 @@ private struct SyncStorageTab: View {
 
     private func beginDatabaseImport(
         needsAuthorization: Bool,
-        chooseFile: () -> Void,
-        prepare: () throws -> Void,
-        present: () -> Void,
-        isAuthorizationError: (Error) -> Bool
+        chooseFile: @escaping @MainActor () -> Void,
+        prepare: @escaping @MainActor () async throws -> Void,
+        present: @escaping @MainActor () -> Void,
+        isAuthorizationError: @escaping (Error) -> Bool
     ) {
         if needsAuthorization {
             chooseFile()
             return
         }
-        do {
-            try prepare()
-            present()
-        } catch where isAuthorizationError(error) {
-            chooseFile()
-        } catch {
-            // The view model publishes the user-facing message in `importErrorMessage`.
+        Task { @MainActor in
+            do {
+                try await prepare()
+                present()
+            } catch where isAuthorizationError(error) {
+                chooseFile()
+            } catch {
+                // The view model publishes the user-facing message in `importErrorMessage`.
+            }
         }
     }
 
@@ -598,7 +600,7 @@ private struct SyncStorageTab: View {
         beginDatabaseImport(
             needsAuthorization: model.clipyImportNeedsAuthorization,
             chooseFile: chooseClipyDatabaseFile,
-            prepare: { try model.prepareClipyImport() },
+            prepare: { _ = try await model.prepareClipyImport() },
             present: { model.isClipyImportPresented = true },
             isAuthorizationError: { error in
                 guard case ClipyImportError.authorizationRequired = error else { return false }
@@ -611,7 +613,7 @@ private struct SyncStorageTab: View {
         chooseDatabaseFile(
             title: "选择 Clipy sqlite.db",
             directoryURL: model.clipyDatabaseURL?.deletingLastPathComponent(),
-            prepare: { try model.prepareClipyImport(from: $0) },
+            prepare: { _ = try await model.prepareClipyImport(from: $0) },
             present: { model.isClipyImportPresented = true }
         )
     }
@@ -620,7 +622,7 @@ private struct SyncStorageTab: View {
         chooseDatabaseFile(
             title: "选择 Maccy Storage.sqlite",
             directoryURL: model.maccyDatabaseURL?.deletingLastPathComponent(),
-            prepare: { try model.prepareMaccyImport(from: $0) },
+            prepare: { _ = try await model.prepareMaccyImport(from: $0) },
             present: { model.isMaccyImportPresented = true }
         )
     }
@@ -628,8 +630,8 @@ private struct SyncStorageTab: View {
     private func chooseDatabaseFile(
         title: String,
         directoryURL: URL?,
-        prepare: @escaping (URL) throws -> Void,
-        present: @escaping () -> Void
+        prepare: @escaping @MainActor (URL) async throws -> Void,
+        present: @escaping @MainActor () -> Void
     ) {
         let panel = makeImportOpenPanel(
             title: title,
@@ -638,8 +640,10 @@ private struct SyncStorageTab: View {
         )
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            if (try? prepare(url)) != nil {
-                present()
+            Task { @MainActor in
+                if (try? await prepare(url)) != nil {
+                    present()
+                }
             }
         }
     }

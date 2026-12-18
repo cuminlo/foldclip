@@ -214,21 +214,38 @@ private final class AdaptiveBorderEffectView: NSVisualEffectView {
 /// Brief non-blocking message at the bottom of the screen (degraded paste, deletions…).
 @MainActor
 public final class ToastController {
-    public init() {}
+    public typealias FadeOutAnimator = @MainActor (NSPanel, TimeInterval, @escaping @MainActor @Sendable () -> Void) -> Void
+
+    public init(animateFadeOut: FadeOutAnimator? = nil) {
+        self.animateFadeOut = animateFadeOut ?? Self.defaultFadeOutAnimator
+    }
     private static let height: CGFloat = 32
     private static let bottomInset: CGFloat = 24
     private static let visibleDuration = Duration.seconds(2.2)
     /// Toasts with an action stay longer so the user can read the text and click the button.
     private static let actionableDuration = Duration.seconds(6)
+    private static let defaultFadeOutAnimator: FadeOutAnimator = { panel, duration, completion in
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            panel.animator().alphaValue = 0
+        }) {
+            Task { @MainActor in
+                completion()
+            }
+        }
+    }
 
     /// Invoked on the main actor when the toast's action button is clicked.
     public var performAction: (@MainActor (ToastAction) -> Void)?
+    public var isVisible: Bool { panel?.isVisible ?? false }
 
+    private let animateFadeOut: FadeOutAnimator
     private var panel: NonKeyPanel?
     private var label: NSTextField?
     private var button: NSButton?
     private var currentAction: ToastAction?
     private var dismissTask: Task<Void, Never>?
+    private var presentationGeneration: UInt64 = 0
 
     public func show(_ message: ToastMessage, anchor: CGRect?, mouseLocation: CGPoint?, screens: [PanelScreen]) {
         let (panel, label, button) = ensurePanel()
@@ -256,6 +273,7 @@ public final class ToastController {
             width: width,
             height: Self.height
         )
+        presentationGeneration &+= 1
         panel.setFrame(frame, display: false)
         dismissTask?.cancel()
         if !panel.isVisible {
@@ -283,10 +301,9 @@ public final class ToastController {
         dismissTask?.cancel()
         currentAction = nil
         guard let panel, panel.isVisible else { return }
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.2
-            panel.animator().alphaValue = 0
-        }) {
+        let generation = presentationGeneration
+        animateFadeOut(panel, 0.2) { [weak self, weak panel] in
+            guard let self, let panel, self.presentationGeneration == generation else { return }
             panel.orderOut(nil)
         }
     }
@@ -547,7 +564,11 @@ public final class FloatingPanelController {
         let panel = ensurePanel()
         pointerLocationAtShow = dependencies.mouseLocation.mouseLocation
         hasPointerMovedSinceShow = false
-        dependencies.focusRestorer.rememberFrontmostApplication(dependencies.frontmostApplication.frontmostApplication)
+        if let runningApplication = dependencies.frontmostApplication.frontmostRunningApplication {
+            dependencies.focusRestorer.rememberFrontmostRunningApplication(runningApplication)
+        } else {
+            dependencies.focusRestorer.rememberFrontmostApplication(dependencies.frontmostApplication.frontmostApplication)
+        }
         syncStore()
         if isShown {
             switchMode(mode)

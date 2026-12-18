@@ -8,8 +8,10 @@ use crate::{CoreError, CoreEvent};
 ///
 /// Implemented in Swift / Kotlin. Methods are invoked from the background file-watcher thread and
 /// synchronously from mutating [`crate::CoreEngine`] methods; implementations must return quickly
-/// and hand lengthy work to their own UI dispatcher. Returning `Err` (or throwing) is logged by the
-/// engine and never stops file watching.
+/// and dispatch UI updates asynchronously. Never block synchronously on a thread that may call
+/// [`crate::CoreEngine::close`] (e.g. macOS main thread `sync` or Android main looper wait), or
+/// shutdown can deadlock while joining the watcher thread. Returning `Err` (or throwing) is
+/// logged by the engine and never stops file watching.
 #[uniffi::export(foreign)]
 pub trait CoreEventListener: Send + Sync {
     /// Handles one core event.

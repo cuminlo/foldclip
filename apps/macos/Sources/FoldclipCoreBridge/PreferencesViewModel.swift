@@ -129,6 +129,7 @@ public final class PreferencesViewModel {
     /// Called after every shortcut change so `GlobalHotKeyManager` re-registers right away
     /// instead of waiting for its preference observer.
     @ObservationIgnored private let notifyShortcutsChanged: () -> Void
+    @ObservationIgnored private let setHotKeysPaused: (Bool) -> Void
     @ObservationIgnored private let resolveApplication: @MainActor (String) -> ResolvedApplicationInfo
     @ObservationIgnored private let maccyDatabaseCandidates: [URL]
     @ObservationIgnored private let clipyDatabaseCandidates: [URL]
@@ -150,7 +151,9 @@ public final class PreferencesViewModel {
     /// Why the previous Sync Folder switch left data behind, shown until the next switch.
     public private(set) var syncFolderNotice: String?
     public var lastError: String?
+    public private(set) var isPreparingImport = false
     public private(set) var isImporting = false
+    public var isImportBusy: Bool { isImporting || isPreparingImport }
     public private(set) var importProgressMessage: String?
     public private(set) var lastImportReport: ExternalImportReport?
     public private(set) var importSummaryMessage: String?
@@ -174,7 +177,16 @@ public final class PreferencesViewModel {
     /// The group whose last recording collided with another group's shortcut.
     public private(set) var shortcutConflict: ShortcutConflict?
     /// The group currently being recorded by `ShortcutRecorderControl`.
-    public var recordingAction: HotkeyAction?
+    public var recordingAction: HotkeyAction? {
+        didSet {
+            if (oldValue != nil) != (recordingAction != nil) {
+                setHotKeysPaused(recordingAction != nil)
+            }
+            if recordingAction == nil {
+                recorder.stop()
+            }
+        }
+    }
 
     public init(
         store: FoldclipStore,
@@ -184,6 +196,7 @@ public final class PreferencesViewModel {
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
         copyToPasteboard: ((String) -> Void)? = nil,
         notifyShortcutsChanged: @escaping () -> Void = {},
+        setHotKeysPaused: @escaping (Bool) -> Void = { _ in },
         resolveApplication: @escaping @MainActor (String) -> ResolvedApplicationInfo = PreferencesViewModel.resolveWorkspaceApplication,
         maccyDatabaseCandidates: [URL] = PreferencesViewModel.defaultMaccyDatabaseURLs,
         clipyDatabaseCandidates: [URL] = PreferencesViewModel.defaultClipyDatabaseURLs,
@@ -194,8 +207,9 @@ public final class PreferencesViewModel {
         self.launchAtLoginController = launchAtLogin
         self.isAccessibilityTrusted = isAccessibilityTrusted
         self.openURL = openURL
-        self.copyToPasteboard = copyToPasteboard ?? { NSPasteboard.general.copyString($0) }
+        self.copyToPasteboard = copyToPasteboard ?? { _ = SystemPasteboard().write(text: $0, markingInternal: true) }
         self.notifyShortcutsChanged = notifyShortcutsChanged
+        self.setHotKeysPaused = setHotKeysPaused
         self.resolveApplication = resolveApplication
         self.maccyDatabaseCandidates = maccyDatabaseCandidates
         self.clipyDatabaseCandidates = clipyDatabaseCandidates
@@ -324,7 +338,7 @@ public final class PreferencesViewModel {
 
     /// Switches the Sync Folder; the previous folder is never touched, which the notice spells out.
     public func switchSyncFolder(to url: URL) {
-        guard !isImporting else {
+        guard !isImportBusy else {
             lastError = PreferencesActionError.importInProgress.errorDescription
             return
         }
@@ -354,7 +368,7 @@ public final class PreferencesViewModel {
 
     /// Uses the core default again (frees the custom path preference).
     public func useDefaultSyncFolder() {
-        guard !isImporting else {
+        guard !isImportBusy else {
             lastError = PreferencesActionError.importInProgress.errorDescription
             return
         }
@@ -446,6 +460,19 @@ public final class PreferencesViewModel {
         shortcutConflict = nil
         preferences.update { $0.hotkeys.setShortcut(shortcut, for: action) }
         notifyShortcutsChanged()
+    }
+
+    /// Commits a recorded shortcut for `action`, keeping `ShortcutConflict` scoped to
+    /// `shortcutConflict` rather than surfacing it in the global `lastError` banner.
+    public func commitRecordedShortcut(_ shortcut: HotkeyShortcut, for action: HotkeyAction) {
+        recordingAction = nil
+        do {
+            try assignShortcut(shortcut, to: action)
+        } catch is ShortcutConflict {
+            // Conflict is rendered locally inside the Shortcuts tab.
+        } catch {
+            lastError = FoldclipStore.userFacingErrorMessage(for: error)
+        }
     }
 
     /// Drops the conflict banner of the Shortcuts tab (shown again on the next collision).
@@ -575,7 +602,7 @@ public final class PreferencesViewModel {
     // MARK: - Sync & Storage
 
     public func rebuildLocalCache() throws {
-        guard !isImporting else {
+        guard !isImportBusy else {
             throw PreferencesActionError.importInProgress
         }
         try store.rebuildLocalCache()
@@ -621,7 +648,7 @@ public final class PreferencesViewModel {
 
     @discardableResult
     public func importClipySnippetsXML(from url: URL) throws -> ExternalImportReport {
-        guard !isImporting else {
+        guard !isImportBusy else {
             throw PreferencesActionError.importInProgress
         }
         isImporting = true
@@ -651,21 +678,27 @@ public final class PreferencesViewModel {
     }
 
     @discardableResult
-    public func prepareMaccyImport(from url: URL? = nil) throws -> MaccyImportPreview {
-        guard !isImporting else {
+    public func prepareMaccyImport(from url: URL? = nil) async throws -> MaccyImportPreview {
+        guard !isImportBusy else {
             throw PreferencesActionError.importInProgress
         }
         let sourceURL = url ?? maccyDatabaseURL
-        isImporting = true
-        defer { isImporting = false }
+        isPreparingImport = true
         clearImportFeedback()
+        importProgressMessage = "正在读取 Maccy 数据库摘要…"
         lastError = nil
+        defer {
+            importProgressMessage = nil
+            isPreparingImport = false
+        }
 
         do {
             guard let sourceURL else {
                 throw MaccyImportError.databaseNotFound
             }
-            let summary = try MaccyImporter.summary(from: sourceURL)
+            let summary = try await Task.detached(priority: .userInitiated) {
+                try MaccyImporter.summary(from: sourceURL)
+            }.value
             let history = try store.config().config.history
             let preview = MaccyImportPreview(
                 sourceURL: sourceURL,
@@ -692,7 +725,7 @@ public final class PreferencesViewModel {
 
     /// Starts the pending Maccy import in a background task that survives closing the Settings window.
     public func startMaccyImport() {
-        guard !isImporting else { return }
+        guard !isImportBusy else { return }
         activeImportTask = Task { @MainActor [weak self] in
             guard let self else { return }
             _ = try? await self.confirmMaccyImport()
@@ -701,7 +734,7 @@ public final class PreferencesViewModel {
 
     @discardableResult
     public func confirmMaccyImport() async throws -> ExternalImportReport {
-        guard !isImporting else {
+        guard !isImportBusy else {
             throw PreferencesActionError.importInProgress
         }
         guard let preview = pendingMaccyImport else {
@@ -754,21 +787,27 @@ public final class PreferencesViewModel {
     }
 
     @discardableResult
-    public func prepareClipyImport(from url: URL? = nil) throws -> ClipyImportPreview {
-        guard !isImporting else {
+    public func prepareClipyImport(from url: URL? = nil) async throws -> ClipyImportPreview {
+        guard !isImportBusy else {
             throw PreferencesActionError.importInProgress
         }
         let sourceURL = url ?? clipyDatabaseURL
-        isImporting = true
-        defer { isImporting = false }
+        isPreparingImport = true
         clearImportFeedback()
+        importProgressMessage = "正在读取 Clipy 数据库摘要…"
         lastError = nil
+        defer {
+            importProgressMessage = nil
+            isPreparingImport = false
+        }
 
         do {
             guard let sourceURL else {
                 throw ClipyImportError.databaseNotFound
             }
-            let summary = try ClipyImporter.summary(from: sourceURL)
+            let summary = try await Task.detached(priority: .userInitiated) {
+                try ClipyImporter.summary(from: sourceURL)
+            }.value
             let history = try store.config().config.history
             let preview = ClipyImportPreview(
                 sourceURL: sourceURL,
@@ -795,7 +834,7 @@ public final class PreferencesViewModel {
 
     /// Starts the pending Clipy import in a background task that survives closing the Settings window.
     public func startClipyImport() {
-        guard !isImporting else { return }
+        guard !isImportBusy else { return }
         activeImportTask = Task { @MainActor [weak self] in
             guard let self else { return }
             _ = try? await self.confirmClipyImport()
@@ -804,7 +843,7 @@ public final class PreferencesViewModel {
 
     @discardableResult
     public func confirmClipyImport() async throws -> ExternalImportReport {
-        guard !isImporting else {
+        guard !isImportBusy else {
             throw PreferencesActionError.importInProgress
         }
         guard let preview = pendingClipyImport else {
@@ -984,12 +1023,5 @@ extension Theme {
         case .light: NSApplication.shared.appearance = NSAppearance(named: .aqua)
         case .dark: NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
         }
-    }
-}
-
-extension NSPasteboard {
-    fileprivate func copyString(_ text: String) {
-        clearContents()
-        setString(text, forType: .string)
     }
 }

@@ -2154,3 +2154,221 @@ fn enabled_snippet_queries_filter_disabled_groups_and_items_while_full_lists_kee
         vec!["Active"]
     );
 }
+
+#[test]
+fn file_clip_unified_operations_and_gc_threshold_in_core_engine() {
+    let harness = open_engine();
+    let mut snapshot = harness.engine.config().expect("load config");
+    snapshot.config.history.max_items = 5;
+    snapshot.config.history.max_age_days = 0;
+    harness
+        .engine
+        .update_config(snapshot.config)
+        .expect("update config");
+
+    for index in 0..foldclip_core::GC_ADDED_HISTORY_THRESHOLD {
+        let outcome = harness
+            .engine
+            .write_file_clip(
+                vec![format!("/tmp/gc-file-{index:02}.txt")],
+                WriteClipOptions {
+                    created_at_ms: Some(BASE_MS + i64::try_from(index).expect("idx") * 1_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            )
+            .expect("write file clip");
+        assert!(matches!(outcome, ClipWriteOutcome::Written(_)));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while harness.engine.stats().expect("stats").history_count > 5 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for file clip GC"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        harness
+            .engine
+            .stats()
+            .expect("stats after gc")
+            .history_count,
+        5
+    );
+}
+
+#[test]
+fn delete_and_dedup_replacement_suppress_watcher_feedback_events() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    let ClipWriteOutcome::Written(first) = harness
+        .engine
+        .write_text_clip(
+            "dedup-suppress-target".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS),
+                sidecar: SidecarOption::Enabled(ClipOrigin {
+                    source_app: Some("com.example.App".into()),
+                    source_app_name: Some("App".into()),
+                    device: Some("Mac".into()),
+                }),
+            },
+        )
+        .expect("write first")
+    else {
+        panic!("expected Written");
+    };
+    harness.listener.take();
+
+    // Rewriting identical content at a newer timestamp deletes `first` and its sidecar.
+    let ClipWriteOutcome::Written(second) = harness
+        .engine
+        .write_text_clip(
+            "dedup-suppress-target".into(),
+            WriteClipOptions {
+                created_at_ms: Some(BASE_MS + 86_400_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("rewrite dedup")
+    else {
+        panic!("expected Written");
+    };
+    assert_eq!(second.replaced_paths, vec![first.relative_path]);
+    assert_eq!(count_matches(&harness.listener.take(), is_history_added), 1);
+
+    thread::sleep(WATCH_DEBOUNCE + Duration::from_millis(250));
+    let trailing_after_dedup = harness.listener.take();
+    assert!(
+        trailing_after_dedup.is_empty(),
+        "dedup replacement self-deletions must suppress watcher echo: {trailing_after_dedup:?}"
+    );
+
+    // Deleting `second` must also suppress watcher echo.
+    harness
+        .engine
+        .delete_clip(second.relative_path)
+        .expect("delete second");
+    assert_eq!(
+        count_matches(&harness.listener.take(), |e| matches!(
+            e,
+            CoreEvent::HistoryChanged { removed: 1, .. }
+        )),
+        1
+    );
+    thread::sleep(WATCH_DEBOUNCE + Duration::from_millis(250));
+    let trailing_after_delete = harness.listener.take();
+    assert!(
+        trailing_after_delete.is_empty(),
+        "delete_clip must suppress watcher echo: {trailing_after_delete:?}"
+    );
+}
+
+#[test]
+fn dropping_unfinished_external_import_session_returns_immediately_and_reconciles_async() {
+    let harness = open_engine();
+    harness.listener.take();
+
+    let session = harness
+        .engine
+        .begin_external_import()
+        .expect("begin external import");
+    session
+        .import_chunk(ExternalImportRequest {
+            clips: vec![ExternalImportClip {
+                zone: ClipZone::History,
+                payload: ExternalImportClipPayload::Text("async drop reconcile".into()),
+                created_at_ms: Some(BASE_MS + 1_000),
+                sidecar: SidecarOption::Disabled,
+            }],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        })
+        .expect("import chunk");
+
+    let started = Instant::now();
+    drop(session);
+    assert!(started.elapsed() < Duration::from_millis(50));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while harness.engine.stats().expect("stats").history_count != 1 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background reconcile after Drop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn external_import_finish_emits_reconcile_events_even_when_gc_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let harness = open_engine();
+    let mut snapshot = harness.engine.config().expect("load config");
+    snapshot.config.history.max_items = 1;
+    snapshot.config.history.max_age_days = 0;
+    harness
+        .engine
+        .update_config(snapshot.config)
+        .expect("update config");
+    harness.listener.take();
+
+    let session = harness
+        .engine
+        .begin_external_import()
+        .expect("begin external import");
+    session
+        .import_chunk(ExternalImportRequest {
+            clips: vec![
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("gc-fail-older".into()),
+                    created_at_ms: Some(BASE_MS),
+                    sidecar: SidecarOption::Disabled,
+                },
+                ExternalImportClip {
+                    zone: ClipZone::History,
+                    payload: ExternalImportClipPayload::Text("gc-fail-newer".into()),
+                    created_at_ms: Some(BASE_MS + 86_400_000),
+                    sidecar: SidecarOption::Disabled,
+                },
+            ],
+            snippet_groups: Vec::new(),
+            clipy_snippets_xml: None,
+        })
+        .expect("import chunk");
+
+    let old_rel =
+        history_relative_path(BASE_MS, &blake3_hex(b"gc-fail-older"), "txt").expect("old rel");
+    let old_date_dir = harness
+        .folder
+        .root()
+        .join(old_rel.parent().expect("date dir"));
+    std::fs::set_permissions(&old_date_dir, std::fs::Permissions::from_mode(0o555))
+        .expect("make old date dir read-only");
+
+    let finish_result = session.finish();
+    std::fs::set_permissions(&old_date_dir, std::fs::Permissions::from_mode(0o755))
+        .expect("restore old date dir permissions");
+
+    assert!(
+        matches!(finish_result, Err(CoreError::Io { .. })),
+        "expected GC permission failure, got {finish_result:?}"
+    );
+    let events = harness.listener.take();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            CoreEvent::HistoryChanged {
+                added: 2,
+                updated: 0,
+                removed: 0
+            }
+        )),
+        "reconcile event must still be emitted when GC fails: {events:?}"
+    );
+}

@@ -348,6 +348,7 @@ public final class GlobalHotKeyManager {
     /// Actions whose registration failed, with the Carbon status (or `duplicateIgnoredStatus`).
     public private(set) var registrationErrors: [HotkeyAction: Int] = [:]
     public private(set) var isStarted = false
+    public private(set) var isPaused = false
     public private(set) var lastError: String?
 
     @ObservationIgnored private let registrar: any HotKeyRegistering
@@ -386,6 +387,7 @@ public final class GlobalHotKeyManager {
 
     /// Unregisters every hotkey and removes the handler. Idempotent.
     public func stop() {
+        isPaused = false
         guard isStarted else { return }
         isStarted = false
         registrar.shutdown()
@@ -393,9 +395,25 @@ public final class GlobalHotKeyManager {
         registrationErrors = [:]
     }
 
+    /// Temporarily unregisters all hotkeys while recording a shortcut so pressing an existing
+    /// combination reaches the local recorder instead of firing the global hotkey.
+    public func setPaused(_ paused: Bool) {
+        guard isPaused != paused else { return }
+        isPaused = paused
+        guard isStarted else { return }
+        if paused {
+            for action in HotkeyAction.allCases {
+                registrar.unregister(action: action)
+            }
+            registeredActions = []
+        } else {
+            refresh()
+        }
+    }
+
     /// Re-reads the bindings and re-registers them (also used after a settings change).
     public func refresh() {
-        guard isStarted else { return }
+        guard isStarted, !isPaused else { return }
         for action in HotkeyAction.allCases {
             registrar.unregister(action: action)
         }

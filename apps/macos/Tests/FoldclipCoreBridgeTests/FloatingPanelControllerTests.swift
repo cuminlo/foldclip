@@ -1833,4 +1833,31 @@ struct FloatingPanelControllerTests {
         _ = harness.state.handle(.right)
         #expect(harness.state.flyoutRows.compactMap(\.snippet?.relativePath) == [active.summary.relativePath])
     }
+
+    @Test("ToastController generation guard prevents a stale fade-out completion from hiding a newly shown toast")
+    func toastGenerationGuardPreventsStaleDismiss() {
+        var pendingCompletions: [@MainActor @Sendable () -> Void] = []
+        let toast = ToastController { _, _, completion in
+            pendingCompletions.append(completion)
+        }
+
+        toast.show("第一条提示", anchor: nil, mouseLocation: nil, screens: [])
+        #expect(toast.isVisible)
+        toast.dismiss()
+        #expect(pendingCompletions.count == 1)
+
+        // Show a second toast before the first fade-out finishes.
+        toast.show("第二条提示", anchor: nil, mouseLocation: nil, screens: [])
+        #expect(toast.isVisible)
+
+        // Firing the stale completion must not orderOut the second toast.
+        pendingCompletions[0]()
+        #expect(toast.isVisible)
+
+        // Dismissing the second toast and running its completion hides it.
+        toast.dismiss()
+        #expect(pendingCompletions.count == 2)
+        pendingCompletions[1]()
+        #expect(!toast.isVisible)
+    }
 }
