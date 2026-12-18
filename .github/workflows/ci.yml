@@ -171,6 +171,7 @@ jobs:
         run: |
           echo "rust=$(rustc --version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
           echo "xcode=$(xcodebuild -version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "swift=$(swift --version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
       # Cache the final XCFramework and installed Swift bindings, not just Cargo's target dir.
       # Exact key: never restore an XCFramework built for different Rust/UniFFI inputs.
@@ -215,7 +216,7 @@ jobs:
         if: always()
         run: |
           du -sh apps/macos/.build 2>/dev/null || true
-          du -sh apps/macos/.build/out/* apps/macos/.build/index-build 2>/dev/null | sort -h || true
+          du -sh apps/macos/.build/* apps/macos/.build/arm64-apple-macosx/* 2>/dev/null | sort -h || true
 
       - name: Run XCTest performance measurements
         if: github.event_name == 'workflow_dispatch' && inputs.run_performance
