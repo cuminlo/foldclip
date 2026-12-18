@@ -241,7 +241,10 @@ class CoreEngineRunnerTest {
         assertEquals(listOf("beforeOpen", "open:/b"), timeline)
 
         timeline.clear()
-        val failed = runner.open("/c", "/cache", beforeOpen = { throw IllegalStateException("cache busy") })
+        val failed = runner.open("/c", "/cache", beforeOpen = {
+            timeline += "beforeOpen"
+            throw IllegalStateException("cache busy")
+        })
         assertTrue(failed is CoreOpenResult.Failed)
         assertEquals(listOf("beforeOpen"), timeline)
         assertEquals(2, openerCalls)

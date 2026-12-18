@@ -16,7 +16,8 @@ class FormatsTest {
         assertEquals("1.5 MB", Formats.fileSize(1_536uL * 1_024uL))
         assertEquals("120 MB", Formats.fileSize(120uL * 1_024uL * 1_024uL))
         assertEquals("1.5 GB", Formats.fileSize(1_536uL * 1_024uL * 1_024uL))
-        assertEquals("2.0 TB", Formats.fileSize(2uL * 1_024uL * 1_024uL * 1_024uL))
+        assertEquals("2.0 GB", Formats.fileSize(2uL * 1_024uL * 1_024uL * 1_024uL))
+        assertEquals("2.0 TB", Formats.fileSize(2uL * 1_024uL * 1_024uL * 1_024uL * 1_024uL))
     }
 
     @Test

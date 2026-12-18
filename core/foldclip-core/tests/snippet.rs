@@ -1018,7 +1018,7 @@ fn move_snippet_adjacent_swaps_explicit_orders_and_preserves_enabled_state() {
         create_snippet(&folder, &req).expect("create snippet")
     };
     let a = make("Alpha", 1, false);
-    let _b = make("Beta", 2, true);
+    let b = make("Beta", 2, true);
     let _c = make("Gamma", 3, true);
 
     let outcome = move_snippet(
@@ -1032,9 +1032,11 @@ fn move_snippet_adjacent_swaps_explicit_orders_and_preserves_enabled_state() {
     )
     .expect("swap alpha and beta");
 
-    assert!(outcome
-        .deleted_relative_paths
-        .contains(&a.summary.relative_path));
+    // Both swapped files are rewritten in place; without a title in the request nothing renames.
+    assert!(outcome.deleted_relative_paths.is_empty());
+    for rewritten in [&a.summary.relative_path, &b.summary.relative_path] {
+        assert!(outcome.written_relative_paths.contains(rewritten));
+    }
     let snippets = list_snippets(&folder).expect("list snippets");
     assert_eq!(
         snippets

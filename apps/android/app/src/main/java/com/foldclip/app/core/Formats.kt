@@ -17,6 +17,8 @@ object Formats {
     fun fileSize(bytes: ULong): String {
         var scaled = bytes.toDouble()
         if (scaled < KIB) return "$bytes B"
+        // The first division lands on KB (index 0); keep dividing while the value still fills the next unit.
+        scaled /= KIB
         var unit = 0
         while (scaled >= KIB && unit < SIZE_UNITS.lastIndex) {
             scaled /= KIB
