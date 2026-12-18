@@ -172,7 +172,7 @@ jobs:
             gh release create "$release_tag" "$zip_path" "$ffi_zip_path" "$ffi_checksum_path" \
               --repo "$RELEASE_REPO" \
               --title "Foldclip v${version}" \
-              --notes "Foldclip v${version} (macOS arm64, self-signed). Upgrading from 0.1.0 (ad-hoc signed): macOS does not prompt, so open System Settings > Privacy & Security > Accessibility, turn Foldclip off and on again, then relaunch Foldclip; later upgrades keep the grant. Release assets include FoldclipFFI.xcframework.zip and its SHA-256 checksum."
+              --notes "Foldclip v${version} (macOS arm64, self-signed). Release assets include FoldclipFFI.xcframework.zip and its SHA-256 checksum."
           fi
 
       - name: Checkout Homebrew Tap repository

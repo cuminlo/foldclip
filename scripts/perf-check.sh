@@ -84,7 +84,7 @@ PY
   fi
 fi
 
-if [[ "$MODE" == "update" && "$IDLE_SECONDS" != "600" ]]; then
+if [[ "$MODE" == "update" ]] && [[ ! "$IDLE_SECONDS" =~ ^600([.]0+)?$ ]]; then
   echo "perf-check: --update-baseline requires the full 600 second idle window" >&2
   exit 2
 fi

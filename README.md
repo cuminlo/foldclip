@@ -50,6 +50,8 @@ The default global hotkeys can be changed in Settings.
 | `⌘1`–`⌘9`, `⌘0` | Quick-paste slot 1–9 or 10 (History, while not searching) |
 | `Esc` | Clear search → close side list → close panel |
 
+A third global shortcut triggers **Sequential Paste**; it is unbound by default and can be recorded, cleared, or reset in Settings → Shortcuts.
+
 Selecting a clip writes it to the system clipboard. When auto-paste is enabled and Accessibility permission is granted, Foldclip reactivates the previous app and sends `⌘V`; otherwise the clip is copied with a notice.
 
 ## How it works
@@ -74,7 +76,7 @@ The default Sync Folder is `~/.config/foldclip` (configurable in Settings):
         └── 01_Email address.md
 ```
 
-Because everything is a regular file, you can drag a file into `pinned/` to pin it, move it out to unpin it, or edit any snippet with your own editor. Local-only data — the search index (`index.db`), thumbnails, and device preferences — stays outside the Sync Folder in `~/Library/Caches/com.foldclip.app/` and `~/Library/Application Support/com.foldclip.app/`.
+Because everything is a regular file, you can drag a file into `pinned/` to pin it, move it out to unpin it, or edit any snippet with your own editor. Local-only data — the search index (`index.db`), thumbnails, and device preferences — stays outside the Sync Folder: the cache lives in `~/Library/Caches/com.foldclip.app/`, and local preferences are stored in `UserDefaults` (`~/Library/Preferences/com.foldclip.app.plist`).
 
 The `foldclip-cli` binary in `core/` is an advanced utility for scripting a Sync Folder and exercising the core end to end.
 
@@ -134,7 +136,7 @@ Any tool that syncs normal files without rewriting them: Syncthing, iCloud Drive
 
 ### I already use Maccy or Clipy. Can I bring my data?
 
-Yes. In Settings → Import Data, Foldclip can import from Maccy (`Storage.sqlite`: history and pinned clips) and Clipy (`sqlite.db`: history, snippet groups, and snippets). Import is one-way and read-only on the source. For old Clipy versions that store data in Realm, export `snippets.xml` from Clipy and use the "Import Clipy snippets.xml…" action instead.
+Yes. In Settings → Sync & Storage → Data Import, Foldclip can import from Maccy (`Storage.sqlite`: history and pinned clips) and Clipy (`sqlite.db`: history, snippet groups, and snippets). Import is one-way and read-only on the source. For old Clipy versions that store data in Realm, export `snippets.xml` from Clipy and use the "Import Clipy snippets.xml…" action instead.
 
 ### Do I need to grant Accessibility permission?
 

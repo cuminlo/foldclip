@@ -6,7 +6,6 @@ import SwiftUI
 public enum FoldclipTheme {
     public enum Radius {
         public static let panel: CGFloat = 12
-        public static let card: CGFloat = 10
         public static let control: CGFloat = 8
         public static let row: CGFloat = 6
         public static let keycap: CGFloat = 5
@@ -153,21 +152,9 @@ public enum FoldclipTheme {
             return colorScheme == .dark ? 0.12 : 0.09
         }
 
-        public static func slotBadgeFillColor(isSelected: Bool, for colorScheme: ColorScheme) -> Color {
-            primaryTextColor(isSelected: isSelected).opacity(
-                slotBadgeFillAlpha(isSelected: isSelected, for: colorScheme)
-            )
-        }
-
         public static func guideLineAlpha(isSelected: Bool, for colorScheme: ColorScheme) -> CGFloat {
             if isSelected { return 0.28 }
             return colorScheme == .dark ? 0.14 : 0.12
-        }
-
-        public static func guideLineColor(isSelected: Bool, for colorScheme: ColorScheme) -> Color {
-            primaryTextColor(isSelected: isSelected).opacity(
-                guideLineAlpha(isSelected: isSelected, for: colorScheme)
-            )
         }
     }
 }

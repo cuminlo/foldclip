@@ -346,11 +346,6 @@ public final class FoldclipStore {
         try requireEngine().clearHistory()
     }
 
-    @discardableResult
-    public func runGarbageCollection() throws -> GcReport {
-        try requireEngine().runGc()
-    }
-
     // MARK: - Queries
 
     public func foldGroupClips(groupIndex: UInt32) throws -> [ClipSummary] {
@@ -627,6 +622,31 @@ public final class FoldclipStore {
         }
         lastError = nil
         refresh()
+        migrateLegacyPromoteOnPasteIfNeeded()
+    }
+
+    /// One-time migration of the legacy device-local `promoteOnPaste` flag into the shared
+    /// `history.move_to_top_on_paste`. Only an explicit `false` in an old preferences document
+    /// is carried over; a missing or legacy `true` value keeps the existing shared config
+    /// authoritative.
+    private func migrateLegacyPromoteOnPasteIfNeeded() {
+        guard preferencesStore.preferences.hasPendingPromoteOnPasteMigration,
+              let engine
+        else {
+            return
+        }
+        do {
+            var config = try engine.config().config
+            if config.history.moveToTopOnPaste {
+                config.history.moveToTopOnPaste = false
+                _ = try engine.updateConfig(config: config)
+            }
+            preferencesStore.completePromoteOnPasteMigration()
+            refresh()
+        } catch {
+            // Keep the pending marker so the next launch retries without blocking startup.
+            lastError = describe(error)
+        }
     }
 
     private func wipeLocalCache() throws {

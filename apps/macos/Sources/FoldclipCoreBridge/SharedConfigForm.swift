@@ -79,6 +79,7 @@ public struct SharedConfigForm: Equatable, Sendable {
     public var maxAgeDays = ""
     public var maxImageSizeMb = ""
     public var maxTextSizeMb = ""
+    public var moveToTopOnPaste = true
 
     public init() {}
 
@@ -89,6 +90,7 @@ public struct SharedConfigForm: Equatable, Sendable {
         maxAgeDays = String(config.history.maxAgeDays)
         maxImageSizeMb = String(config.history.maxImageSizeMb)
         maxTextSizeMb = String(config.history.maxTextSizeMb)
+        moveToTopOnPaste = config.history.moveToTopOnPaste
     }
 
     public subscript(field: SharedConfigField) -> String {
@@ -147,8 +149,7 @@ public struct SharedConfigForm: Equatable, Sendable {
         issues.isEmpty
     }
 
-    /// The edited limits as a `SyncConfig`, keeping the schema version and
-    /// `history.move_to_top_on_paste` from `base`.
+    /// The edited values as a `SyncConfig`, keeping the schema version from `base`.
     public func syncConfig(base: SyncConfig) throws -> SyncConfig {
         SyncConfig(
             schema: base.schema,
@@ -157,7 +158,7 @@ public struct SharedConfigForm: Equatable, Sendable {
                 maxAgeDays: try validatedValue(for: .maxAgeDays),
                 maxImageSizeMb: try validatedValue(for: .maxImageSizeMb),
                 maxTextSizeMb: try validatedValue(for: .maxTextSizeMb),
-                moveToTopOnPaste: base.history.moveToTopOnPaste
+                moveToTopOnPaste: moveToTopOnPaste
             ),
             display: DisplayConfig(
                 defaultVisibleHistory: try validatedValue(for: .defaultVisibleHistory),

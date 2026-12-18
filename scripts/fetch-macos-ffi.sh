@@ -4,7 +4,7 @@
 #
 # By default the bindings come from the latest successful GitHub Actions `ci.yml` run for the
 # current branch (requires gh authentication). On `main`, CI does not re-run after merge, so the
-# script resolves the run for the merged PR's head commit instead. Pass `--release <tag>` to
+# script resolves the run for the most recently merged PR's head commit instead. Pass `--release <tag>` to
 # download the `FoldclipFFI.xcframework.zip` asset and verify its published SHA-256 checksum from
 # the public GitHub Release (no authentication required, assets do not expire).
 #
@@ -149,16 +149,29 @@ else
   find_latest_success_run() {
     local target_branch="$1"
     if [ "$target_branch" = "main" ]; then
-      # main 合并不再触发 CI；合并提交的第二父提交是被 pull_request CI 验证过的 PR HEAD。
-      local merged_head=""
-      merged_head=$(git rev-parse --verify --quiet "refs/remotes/origin/main^2" 2>/dev/null || true)
-      if [ -z "$merged_head" ]; then
-        merged_head=$(git rev-parse --verify --quiet "refs/heads/main^2" 2>/dev/null || true)
+      # main 合并不再触发 CI；按合并时间倒序查询最近合并 PR 的 head commit（不依赖 merge commit 拓扑）。
+      local head_oid=""
+      while IFS= read -r head_oid; do
+        [ -n "$head_oid" ] || continue
+        local run_id=""
+        run_id=$(gh run list --workflow ci.yml --commit "$head_oid" --status success --limit 1 \
+          --json databaseId --jq '.[0].databaseId // empty')
+        if [ -n "$run_id" ]; then
+          printf '%s\n' "$run_id"
+          return 0
+        fi
+      done < <(gh pr list --state merged --base main --limit 20 \
+        --json mergedAt,headRefOid --jq 'sort_by(.mergedAt) | reverse | .[].headRefOid' 2>/dev/null || true)
+
+      # Fallback for repositories whose local main still records merge commits.
+      head_oid=$(git rev-parse --verify --quiet "refs/remotes/origin/main^2" 2>/dev/null || true)
+      if [ -z "$head_oid" ]; then
+        head_oid=$(git rev-parse --verify --quiet "refs/heads/main^2" 2>/dev/null || true)
       fi
-      if [ -z "$merged_head" ]; then
+      if [ -z "$head_oid" ]; then
         return 0
       fi
-      gh run list --workflow ci.yml --commit "$merged_head" --status success --limit 1 \
+      gh run list --workflow ci.yml --commit "$head_oid" --status success --limit 1 \
         --json databaseId --jq '.[0].databaseId // empty'
       return
     fi
@@ -215,4 +228,4 @@ echo "  - apps/macos/Sources/FoldclipCoreBridge/Generated/foldclip_ffi.swift"
 echo ""
 echo "Next steps:"
 echo "  swift build --package-path apps/macos"
-echo "  swift test --package-path apps/macos"
+echo "  swift test --package-path apps/macos -Xswiftc -warnings-as-errors"

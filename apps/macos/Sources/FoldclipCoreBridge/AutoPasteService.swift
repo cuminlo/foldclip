@@ -454,8 +454,9 @@ public final class AutoPasteService: AutoPasteControlling {
     private func promoteIfNeeded(_ request: AutoPasteRequest) -> String? {
         guard request.isHistoryClip,
               let relativePath = request.sourceRelativePath,
-              preferences.preferences.promoteOnPaste,
-              let store
+              let store,
+              let snapshot = try? store.config(),
+              snapshot.config.history.moveToTopOnPaste
         else {
             return nil
         }

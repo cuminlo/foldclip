@@ -8,8 +8,8 @@ struct LocalPreferencesTests {
     @Test("Defaults match the product spec")
     func defaults() {
         let prefs = LocalPreferences()
-        #expect(LocalPreferences.currentSchemaVersion == 2)
-        #expect(prefs.schemaVersion == 2)
+        #expect(LocalPreferences.currentSchemaVersion == 3)
+        #expect(prefs.schemaVersion == 3)
         #expect(prefs.schemaVersion == LocalPreferences.currentSchemaVersion)
         #expect(prefs.customSyncFolderPath == nil)
         #expect(prefs.hotkeys.openHistory == .openHistoryDefault)
@@ -19,7 +19,7 @@ struct LocalPreferencesTests {
         #expect(prefs.lastPanelOrigin == nil)
         #expect(PanelPositionMode.allCases.contains(.rememberLastPosition))
         #expect(prefs.autoPasteEnabled == false)
-        #expect(prefs.promoteOnPaste)
+        #expect(!prefs.hasPendingPromoteOnPasteMigration)
         #expect(prefs.includeSnippetsInHistorySearch == false)
         #expect(prefs.plainNumberKeySelectionEnabled == false)
         #expect(prefs.theme == .system)
@@ -55,7 +55,6 @@ struct LocalPreferencesTests {
         prefs.panelPositionMode = .rememberLastPosition
         prefs.lastPanelOrigin = PanelOrigin(x: 120.5, y: 340.25)
         prefs.autoPasteEnabled = true
-        prefs.promoteOnPaste = false
         prefs.includeSnippetsInHistorySearch = true
         prefs.plainNumberKeySelectionEnabled = true
         prefs.theme = .dark
@@ -139,10 +138,11 @@ struct LocalPreferencesTests {
         let store = LocalPreferencesStore(defaults: defaults)
         #expect(store.preferences == decoded)
 
-        store.update { $0.promoteOnPaste = false }
+        store.update { $0.includeSnippetsInHistorySearch = true }
         let persistedData = try #require(defaults.data(forKey: LocalPreferences.defaultsKey))
         let persistedJSON = try #require(try JSONSerialization.jsonObject(with: persistedData) as? [String: Any])
         #expect(persistedJSON["recordingPaused"] == nil)
+        #expect(persistedJSON["promoteOnPaste"] == nil)
         let persistedHotkeys = try #require(persistedJSON["hotkeys"] as? [String: Any])
         #expect(persistedHotkeys["toggleRecording"] == nil)
     }
@@ -228,7 +228,7 @@ struct LocalPreferencesTests {
         """
 
         let prefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(json.utf8))
-        #expect(prefs.schemaVersion == 2)
+        #expect(prefs.schemaVersion == 3)
         #expect(prefs.hotkeys.openHistory == .openHistoryDefault)
         #expect(prefs.hotkeys.openSnippets == .openSnippetsDefault)
     }
@@ -251,7 +251,7 @@ struct LocalPreferencesTests {
         """
 
         let prefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(json.utf8))
-        #expect(prefs.schemaVersion == 2)
+        #expect(prefs.schemaVersion == 3)
         #expect(prefs.hotkeys.openHistory == swappedHistory)
         #expect(prefs.hotkeys.openSnippets == swappedSnippets)
     }
@@ -268,7 +268,7 @@ struct LocalPreferencesTests {
         }
         """
         let explicitNullPrefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(explicitNullJson.utf8))
-        #expect(explicitNullPrefs.schemaVersion == 2)
+        #expect(explicitNullPrefs.schemaVersion == 3)
         #expect(explicitNullPrefs.hotkeys.openHistory == nil)
         #expect(explicitNullPrefs.hotkeys.openSnippets == .openSnippetsDefault)
 
@@ -281,7 +281,7 @@ struct LocalPreferencesTests {
         }
         """
         let omittedKeyPrefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(omittedKeyJson.utf8))
-        #expect(omittedKeyPrefs.schemaVersion == 2)
+        #expect(omittedKeyPrefs.schemaVersion == 3)
         #expect(omittedKeyPrefs.hotkeys.openHistory == .openHistoryDefault)
         #expect(omittedKeyPrefs.hotkeys.openSnippets == nil)
     }
@@ -302,10 +302,70 @@ struct LocalPreferencesTests {
             }
             """
             let prefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(json.utf8))
-            #expect(prefs.schemaVersion == version)
+            #expect(prefs.schemaVersion == LocalPreferences.currentSchemaVersion)
             #expect(prefs.hotkeys.openHistory == legacyHistory)
             #expect(prefs.hotkeys.openSnippets == legacySnippets)
         }
+    }
+
+    @Test("Legacy explicit promoteOnPaste=false stays pending at schema v2; legacy true and current documents drop it")
+    func legacyPromoteOnPasteDecoding() throws {
+        let legacyFalse = """
+        {"schemaVersion": 2, "promoteOnPaste": false}
+        """
+        let pending = try JSONDecoder().decode(LocalPreferences.self, from: Data(legacyFalse.utf8))
+        #expect(pending.schemaVersion == 2)
+        #expect(pending.hasPendingPromoteOnPasteMigration)
+        let pendingJSON = try #require(
+            try JSONSerialization.jsonObject(with: try pending.encodedData()) as? [String: Any]
+        )
+        #expect(pendingJSON["schemaVersion"] as? Int == 2)
+        #expect(pendingJSON["promoteOnPaste"] as? Bool == false)
+
+        let legacyTrue = """
+        {"schemaVersion": 2, "promoteOnPaste": true}
+        """
+        let dropped = try JSONDecoder().decode(LocalPreferences.self, from: Data(legacyTrue.utf8))
+        #expect(dropped.schemaVersion == 3)
+        #expect(!dropped.hasPendingPromoteOnPasteMigration)
+        let droppedJSON = try #require(
+            try JSONSerialization.jsonObject(with: try dropped.encodedData()) as? [String: Any]
+        )
+        #expect(droppedJSON["promoteOnPaste"] == nil)
+
+        let current = """
+        {"schemaVersion": 3, "promoteOnPaste": false}
+        """
+        let currentPrefs = try JSONDecoder().decode(LocalPreferences.self, from: Data(current.utf8))
+        #expect(currentPrefs.schemaVersion == 3)
+        #expect(!currentPrefs.hasPendingPromoteOnPasteMigration)
+        let currentJSON = try #require(
+            try JSONSerialization.jsonObject(with: try currentPrefs.encodedData()) as? [String: Any]
+        )
+        #expect(currentJSON["promoteOnPaste"] == nil)
+    }
+
+    @MainActor
+    @Test("Store keeps a pending legacy promote flag across unrelated updates")
+    func storePreservesPendingPromoteMigration() throws {
+        let suite = TestFixtures.makeUserDefaults()
+        let defaults = suite.defaults
+        defer { defaults.removePersistentDomain(forName: suite.suiteName) }
+        let legacy = """
+        {"schemaVersion": 2, "promoteOnPaste": false}
+        """
+        defaults.set(Data(legacy.utf8), forKey: LocalPreferences.defaultsKey)
+
+        let store = LocalPreferencesStore(defaults: defaults)
+        #expect(store.preferences.schemaVersion == 2)
+        #expect(store.preferences.hasPendingPromoteOnPasteMigration)
+        store.update { $0.theme = .dark }
+
+        let persistedData = try #require(defaults.data(forKey: LocalPreferences.defaultsKey))
+        let persistedJSON = try #require(try JSONSerialization.jsonObject(with: persistedData) as? [String: Any])
+        #expect(persistedJSON["schemaVersion"] as? Int == 2)
+        #expect(persistedJSON["promoteOnPaste"] as? Bool == false)
+        #expect(LocalPreferencesStore(defaults: defaults).preferences.hasPendingPromoteOnPasteMigration)
     }
 
     @MainActor
@@ -327,23 +387,23 @@ struct LocalPreferencesTests {
         defaults.set(Data(v1Json.utf8), forKey: LocalPreferences.defaultsKey)
 
         let store = LocalPreferencesStore(defaults: defaults)
-        #expect(store.preferences.schemaVersion == 2)
+        #expect(store.preferences.schemaVersion == 3)
         #expect(store.preferences.hotkeys.openHistory == .openHistoryDefault)
         #expect(store.preferences.hotkeys.openSnippets == .openSnippetsDefault)
 
         let persistedData = try #require(defaults.data(forKey: LocalPreferences.defaultsKey))
         let persistedJSON = try #require(try JSONSerialization.jsonObject(with: persistedData) as? [String: Any])
-        #expect(persistedJSON["schemaVersion"] as? Int == 2)
+        #expect(persistedJSON["schemaVersion"] as? Int == 3)
 
         let legacyHistory = HotkeyShortcut(keyCode: 0x09, modifiers: [.control, .shift])
         store.update { $0.hotkeys.openHistory = legacyHistory }
 
         let reloaded = LocalPreferencesStore(defaults: defaults)
-        #expect(reloaded.preferences.schemaVersion == 2)
+        #expect(reloaded.preferences.schemaVersion == 3)
         #expect(reloaded.preferences.hotkeys.openHistory == legacyHistory)
 
         reloaded.reset()
-        #expect(reloaded.preferences.schemaVersion == 2)
+        #expect(reloaded.preferences.schemaVersion == 3)
         #expect(reloaded.preferences.hotkeys.openHistory == .openHistoryDefault)
         #expect(reloaded.preferences.hotkeys.openSnippets == .openSnippetsDefault)
     }

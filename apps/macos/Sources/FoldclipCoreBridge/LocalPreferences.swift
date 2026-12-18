@@ -112,7 +112,7 @@ public struct HotkeyBindings: Codable, Equatable, Hashable, Sendable {
 /// their defaults so an older or newer document never prevents the app from launching.
 public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     /// Bump when a persisted field is renamed or changes meaning.
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 3
     /// `UserDefaults` key that holds the JSON document.
     public static let defaultsKey = "localPreferences"
 
@@ -142,8 +142,11 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public var lastPanelOrigin: PanelOrigin?
     /// Off by default; when enabled, confirming a Clip also sends ⌘V to the previously frontmost app.
     public var autoPasteEnabled: Bool = false
-    /// Move a History Clip back to the top after it is pasted.
-    public var promoteOnPaste: Bool = true
+    /// Legacy v2 value awaiting one-time sync into `history.move_to_top_on_paste`.
+    var legacyPromoteOnPaste: Bool?
+    public var hasPendingPromoteOnPasteMigration: Bool {
+        legacyPromoteOnPaste != nil
+    }
     public var includeSnippetsInHistorySearch: Bool = false
     /// Select results with plain number keys while the search field is empty.
     public var plainNumberKeySelectionEnabled: Bool = false
@@ -162,7 +165,9 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, customSyncFolderPath, hotkeys, panelPositionMode, lastPanelOrigin
-        case autoPasteEnabled, promoteOnPaste, includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
+        case autoPasteEnabled
+        case legacyPromoteOnPaste = "promoteOnPaste"
+        case includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
         case showShortcutHints
         case theme, respectSensitiveMarkers, blockedBundleIdentifiers, recordSourceApplication, recordDeviceName
         case snippetEditorUsesMonospace
@@ -177,6 +182,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         if let version: Int = value(.schemaVersion) {
             schemaVersion = version
         }
+        let storedPromoteOnPaste: Bool? = value(.legacyPromoteOnPaste)
         customSyncFolderPath = Self.normalizeSyncFolderPath(value(.customSyncFolderPath) as String?)
         if let bindings: HotkeyBindings = value(.hotkeys) {
             hotkeys = bindings
@@ -189,9 +195,6 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         }
         if let enabled: Bool = value(.autoPasteEnabled) {
             autoPasteEnabled = enabled
-        }
-        if let promote: Bool = value(.promoteOnPaste) {
-            promoteOnPaste = promote
         }
         if let include: Bool = value(.includeSnippetsInHistorySearch) {
             includeSnippetsInHistorySearch = include
@@ -222,13 +225,20 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         }
 
         if schemaVersion < Self.currentSchemaVersion {
-            if hotkeys.openHistory == Self.legacyV1OpenHistoryDefault {
-                hotkeys.openHistory = .openHistoryDefault
+            if schemaVersion < 2 {
+                if hotkeys.openHistory == Self.legacyV1OpenHistoryDefault {
+                    hotkeys.openHistory = .openHistoryDefault
+                }
+                if hotkeys.openSnippets == Self.legacyV1OpenSnippetsDefault {
+                    hotkeys.openSnippets = .openSnippetsDefault
+                }
             }
-            if hotkeys.openSnippets == Self.legacyV1OpenSnippetsDefault {
-                hotkeys.openSnippets = .openSnippetsDefault
+            if schemaVersion < 3, storedPromoteOnPaste == false {
+                legacyPromoteOnPaste = false
+                schemaVersion = 2
+            } else {
+                schemaVersion = Self.currentSchemaVersion
             }
-            schemaVersion = Self.currentSchemaVersion
             (decoder.userInfo[Self.migrationFlagKey] as? MigrationFlag)?.didMigrate = true
         }
     }
@@ -295,13 +305,22 @@ public final class LocalPreferencesStore {
     public func update(_ mutate: (inout LocalPreferences) -> Void) {
         var next = preferences
         mutate(&next)
-        next.schemaVersion = LocalPreferences.currentSchemaVersion
+        if !next.hasPendingPromoteOnPasteMigration {
+            next.schemaVersion = LocalPreferences.currentSchemaVersion
+        }
         preferences = next
         persist()
     }
 
     public func reset() {
         preferences = LocalPreferences()
+        persist()
+    }
+
+    func completePromoteOnPasteMigration() {
+        guard preferences.hasPendingPromoteOnPasteMigration else { return }
+        preferences.legacyPromoteOnPaste = nil
+        preferences.schemaVersion = LocalPreferences.currentSchemaVersion
         persist()
     }
 

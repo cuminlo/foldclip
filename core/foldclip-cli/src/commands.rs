@@ -3,7 +3,7 @@
 //! Commands that read clips and snippets reconcile the `Local Cache` first so their output
 //! reflects the `Sync Folder` on disk, and commands that mutate clips or snippets reconcile
 //! afterwards so the cache is consistent when the process exits. Purely file-backed commands
-//! (`config`, snippet listing and showing) and `snippets group-add` touch only the `Sync Folder`.
+//! (`config`, snippet listing and showing) touch only the `Sync Folder`.
 //! Output is line-oriented and escapes control characters so tests can match it deterministically.
 
 use std::fs;
@@ -46,7 +46,9 @@ pub(crate) fn execute(
         } => search(sync_folder, cache_dir, &query, scope, limit),
         Command::SnippetsList => snippets_list(sync_folder),
         Command::SnippetsShow { relative_path } => snippets_show(sync_folder, &relative_path),
-        Command::SnippetsGroupAdd { name, order } => snippets_group_add(sync_folder, &name, order),
+        Command::SnippetsGroupAdd { name, order } => {
+            snippets_group_add(sync_folder, cache_dir, &name, order)
+        }
         Command::SnippetsAdd {
             title,
             body,
@@ -600,11 +602,19 @@ fn snippets_show(sync_folder: &Path, relative_path: &Path) -> Result<(), String>
 }
 
 /// `snippets group-add`: creates a `Snippet Group` under `snippets/`.
-fn snippets_group_add(sync_folder: &Path, name: &str, order: Option<i32>) -> Result<(), String> {
+fn snippets_group_add(
+    sync_folder: &Path,
+    cache_dir: Option<&Path>,
+    name: &str,
+    order: Option<i32>,
+) -> Result<(), String> {
     let folder = open_folder(sync_folder)?;
+    let config = load_config(&folder)?;
     let mut request = CreateSnippetGroupRequest::new(name);
     request.order = order;
     let group = create_snippet_group(&folder, &request).map_err(|err| err.to_string())?;
+    let (_, mut cache) = open_cache(&folder, cache_dir)?;
+    reconcile_cache(&mut cache, &folder, &config.config)?;
     println!("Created Snippet Group: {}", group.name);
     println!("  id: {}", group.id);
     Ok(())
@@ -613,10 +623,12 @@ fn snippets_group_add(sync_folder: &Path, name: &str, order: Option<i32>) -> Res
 /// Resolves a `--group` selector (id, directory name, or display name) to a group id.
 fn resolve_group_id(folder: &SyncFolder, selector: &str) -> Result<String, String> {
     let groups = list_snippet_groups(folder).map_err(|err| err.to_string())?;
-    match groups
+    let matched = groups
         .iter()
-        .find(|group| group.id == selector || group.dir_name == selector || group.name == selector)
-    {
+        .find(|group| group.id == selector)
+        .or_else(|| groups.iter().find(|group| group.dir_name == selector))
+        .or_else(|| groups.iter().find(|group| group.name == selector));
+    match matched {
         Some(group) => Ok(group.id.clone()),
         None => {
             let available: Vec<&str> = groups.iter().map(|group| group.id.as_str()).collect();

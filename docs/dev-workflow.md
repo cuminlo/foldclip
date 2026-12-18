@@ -64,3 +64,11 @@ Foldclip 通过个人 Tap 仓库 [`cuminlo/homebrew-tap`](https://github.com/cum
 - **Cask 校验**：校验配方 DSL 合法性需对已 tap 名称执行只读 `brew audit --cask --strict cuminlo/tap/foldclip`（Homebrew 7+ 禁止直接对本地 `.rb` 文件路径运行 `brew audit`）。
 - **公开 Release 的 FFI 产物**：
   - 贡献者可用 `scripts/fetch-macos-ffi.sh --release v0.1.0` 从公开 GitHub Release 下载 `FoldclipFFI.xcframework.zip`、校验其 sha256 并解压到 `apps/macos/Vendor`，无需 `gh` 认证，也不会过期。
+
+## 5. 本地 Git 钩子（可选）
+
+仓库在 `.githooks/pre-commit` 提供提交前检查：拒绝本地残留 `core/target/`、对暂存的 `*.rs` 执行 `rustfmt --edition 2021 --check`，并禁止在 `sidecar.rs` 之外用 `format!()` 拼接 `.meta.toml` 路径（应使用 `sidecar_path_for()`）。在克隆中启用：
+
+```bash
+git config core.hooksPath .githooks
+```

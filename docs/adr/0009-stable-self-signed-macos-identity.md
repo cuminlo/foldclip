@@ -1,5 +1,7 @@
 # macOS 应用使用自签名代码签名证书固定签名身份
 
+Status: Accepted
+
 Foldclip 的辅助功能（Accessibility）与完全磁盘访问授权由 macOS TCC 按签名的指定需求（designated requirement）绑定；ad-hoc 签名的身份就是每次构建都不同的 cdhash，因此通过 Homebrew Cask 升级或重装后授权即失效，**Auto-Paste** 与 **Sequential Paste** 随之退化为仅复制到剪贴板。构建与发布流程改为使用一把自签名的代码签名证书（钥匙串访问「证书助理」或 `openssl` 生成后导入钥匙串均可，无需 Apple 开发者账号），标识固定为 `identifier "com.foldclip.app" and certificate leaf = H"<证书哈希>"`，只要证书不变，所有构建共享同一身份，TCC 授权跨版本保留；本地开发未配置该证书时仍回退 ad-hoc 签名。不启用 hardened runtime、时间戳与公证：当前分发渠道（Cask 已清除隔离属性）不要求，引入它们只会增加发布复杂度。
 
 ## Considered Options

@@ -46,7 +46,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use foldclip_core::SearchScope;
+    use foldclip_core::{SearchOptions, SearchScope};
 
     use super::*;
     use crate::args::*;
@@ -225,6 +225,58 @@ mod tests {
         );
         assert!(parsed.sync_folder_flag.is_none());
         assert!(parsed.sync_folder_positional.is_none());
+    }
+
+    #[test]
+    fn accepts_negative_positionals_leading_double_dash_and_default_snippets_list() {
+        let parsed = parse(&["search", "-5", "--scope", "clips"]);
+        assert_eq!(
+            parsed.command,
+            Command::Search {
+                query: "-5".to_owned(),
+                scope: SearchScope::ClipsOnly,
+                limit: SearchOptions::default().limit,
+            }
+        );
+        let parsed = parse(&["add", "text", "-42"]);
+        assert_eq!(
+            parsed.command,
+            Command::AddText {
+                text: "-42".to_owned()
+            }
+        );
+
+        let parsed = parse(&["--", "list"]);
+        assert_eq!(parsed.command, Command::List { expand: None });
+        assert!(parsed.sync_folder_positional.is_none());
+
+        let parsed = parse(&["--", "add", "text", "--sync-folder"]);
+        assert_eq!(
+            parsed.command,
+            Command::AddText {
+                text: "--sync-folder".to_owned()
+            }
+        );
+        assert!(parsed.sync_folder_flag.is_none());
+
+        let parsed = parse(&["snippets", "/tmp/sync"]);
+        assert_eq!(parsed.command, Command::SnippetsList);
+        assert_eq!(
+            parsed.sync_folder_positional.as_deref(),
+            Some(Path::new("/tmp/sync"))
+        );
+        let parsed = parse(&["--", "snippets", "/tmp/sync"]);
+        assert_eq!(parsed.command, Command::SnippetsList);
+        assert_eq!(
+            parsed.sync_folder_positional.as_deref(),
+            Some(Path::new("/tmp/sync"))
+        );
+        let parsed = parse(&["snippets", "--", "/tmp/sync"]);
+        assert_eq!(parsed.command, Command::SnippetsList);
+        assert_eq!(
+            parsed.sync_folder_positional.as_deref(),
+            Some(Path::new("/tmp/sync"))
+        );
     }
 
     #[test]

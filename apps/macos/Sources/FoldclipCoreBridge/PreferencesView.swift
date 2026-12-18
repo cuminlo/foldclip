@@ -131,7 +131,6 @@ private struct GeneralTab: View {
             }
             Section("粘贴行为") {
                 Toggle("选中条目后自动粘贴", isOn: model.preferences.preferenceBinding(\.autoPasteEnabled))
-                Toggle("粘贴历史条目后移至顶部", isOn: model.preferences.preferenceBinding(\.promoteOnPaste))
                 if model.preferences.preferences.autoPasteEnabled {
                     LabeledContent("辅助功能权限") {
                         HStack(spacing: 6) {
@@ -169,6 +168,16 @@ private struct GeneralTab: View {
     }
 }
 
+private struct ConfigFooterModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct HistoryDisplayTab: View {
     @Bindable var model: PreferencesViewModel
 
@@ -188,10 +197,16 @@ private struct HistoryDisplayTab: View {
                     Text("历史保留策略")
                 } footer: {
                     Text("以上限制写入同步文件夹中的 config.toml，所有共享该目录的设备均会生效。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .modifier(ConfigFooterModifier())
+                }
+                Section {
+                    Toggle("粘贴历史条目后移至顶部", isOn: Binding(
+                        get: { model.configForm.moveToTopOnPaste },
+                        set: { model.configForm.moveToTopOnPaste = $0 }
+                    ))
+                } footer: {
+                    Text("此开关写入同步文件夹中的 config.toml，所有共享该目录的设备均会生效。")
+                        .modifier(ConfigFooterModifier())
                 }
                 if !model.configWarnings.isEmpty {
                     Section("配置警告") {

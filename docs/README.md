@@ -20,6 +20,8 @@ English index of Foldclip's technical documentation. The technical documents the
 - [ADR 0005 — Android sideload and hybrid capture](adr/0005-android-sideload-and-hybrid-capture.md)
 - [ADR 0006 — Local-only file clip](adr/0006-local-only-file-clip.md)
 - [ADR 0007 — Snippet filename follows title](adr/0007-placeholder-snippet-filename-yields-to-title.md)
+- [ADR 0008 — Sequential paste state in client](adr/0008-sequential-paste-state-in-client.md)
+- [ADR 0009 — Stable self-signed macOS identity](adr/0009-stable-self-signed-macos-identity.md)
 
 ## Product and development
 
@@ -29,6 +31,7 @@ English index of Foldclip's technical documentation. The technical documents the
 ## Research notes
 
 - [Maccy and Clipy sync comparison](research/maccy-clipy-sync.md)
+- [macOS AutoFill helper research](research/macos-autofill-helper.md)
 - [Module size limits](research/module-size-limits.md)
 - [SQLite query and index optimization](research/sqlite-query-and-index-optimization.md)
 

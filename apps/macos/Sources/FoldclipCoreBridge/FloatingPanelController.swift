@@ -706,10 +706,6 @@ public final class FloatingPanelController {
         }
     }
 
-    func movePanel(to frame: CGRect) {
-        panel?.setFrame(frame, display: true)
-    }
-
     func handlePanelDidMove() {
         guard isShown, let panel else { return }
         if state.isFlyoutOpen, let activeGroup = state.activeFlyoutGroup {

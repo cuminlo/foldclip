@@ -240,12 +240,15 @@ struct AutoPasteServiceTests {
         #expect(store.overview?.visibleHistory.first?.previewText == "older")
     }
 
-    @Test("Promotion is skipped when the preference is off")
+    @Test("Promotion is skipped when the shared config disables move_to_top_on_paste")
     func promotionOptional() throws {
         let root = try TestFixtures.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let preferences = try makePreferencesWithStore(root) { $0.promoteOnPaste = false }
+        let preferences = try makePreferencesWithStore(root)
         let store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true))
+        var config = try store.config().config
+        config.history.moveToTopOnPaste = false
+        _ = try store.updateConfig(config)
         let written = try store.writeText("clip")
         guard case let .written(clip) = written else {
             Issue.record("expected written")

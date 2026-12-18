@@ -26,6 +26,7 @@
 | `local_cache/split_reconcile.rs` | 后台分阶段 Reconcile：锁外磁盘扫描与解析、分批事务提交与 `mutation_generation` 并发写保护 | `reconcile_split`, `RECONCILE_BATCH_SIZE` |
 | `local_cache/gc.rs` | 索引选人 + 锁外磁盘清理 + 短锁更新 `Local Cache`（严格限定在 `history/`，含孤立 Sidecar、冲突副本、空日期目录与孤立缩略图清扫） | `LocalCache::run_gc`, `LocalCache::run_gc_at`, `GcReport` |
 | `local_cache/thumbnails.rs` | 后台线程生成有界 WebP 缩略图（`Local Cache/thumbnails/<hash>.webp`）、缩略图清理与内存回收 | `LocalCache::enqueue_thumbnail`, `LocalCache::generate_thumbnail`, `LocalCache::trim_memory` |
+| `external_import/` | 第三方剪贴板工具（Maccy、Clipy 及 Clipy `snippets.xml`）的只读 **External Import**：载荷校验、Clip 去重、Snippet Group 合并与 Snippet 重名后缀、原子批写入与会话生命周期 | `import_external_batch`, `ExternalImportSession`, `parse_clipy_snippets_xml`, `ExternalImportRequest` |
 | `engine.rs` | 高层状态协调引擎：统一封装 Clip / File Clip / Snippet 路由、写入后自写防回环登记、GC 计数与非阻塞外部导入会话生命周期 | `FoldclipEngine`, `ManagedExternalImportSession` |
 | `watcher.rs` | `notify` 文件监听、300 ms 防抖、单飞后台 Reconcile 调度、5 分钟空闲兜底、错误自愈调度、事件分发与分锁 GC 调度 | `FileWatcher::start`, `FileWatcher::request_reconcile`, `FileWatcher::run_gc`, `record_self_write` |
 | `self_write_guard.rs` | 引擎自写路径的 BLAKE3 哈希 + TTL 抑制缓存 | `SelfWriteGuard`, `SELF_WRITE_TTL` |
@@ -33,7 +34,7 @@
 
 ## `foldclip-ffi` 模块职责
 
-以下路径均位于 `core/foldclip-ffi/src/`。`foldclip-core` 不依赖 `uniffi`；跨边界的每个类型都在此镜像（字段同名），并在需要的方向上提供 `From` 或缓存感知的 `from_core` 转换。
+除另注明的 `uniffi-bindgen.rs`（位于 crate 根目录 `core/foldclip-ffi/uniffi-bindgen.rs`）外，以下路径均位于 `core/foldclip-ffi/src/`。`foldclip-core` 不依赖 `uniffi`；跨边界的每个类型都在此镜像（字段同名），并在需要的方向上提供 `From` 或缓存感知的 `from_core` 转换。
 
 | 模块 | 职责 | 主要入口 |
 | --- | --- | --- |
@@ -41,7 +42,8 @@
 | `listener.rs` | `CoreEventListener`（`#[uniffi::export(foreign)]`）与把外部实现适配为 core 监听器的 `ListenerBridge` | `CoreEventListener::on_event` |
 | `types.rs` | 领域类型的 UniFFI Record / Enum 镜像（`ClipSummary`、`CoreEvent`、`SyncConfig`、`ConfigSnapshot`、请求对象等）与 `usize` ↔ `u32` 收窄 | `ClipSummary`, `Snippet`, `WriteClipOptions`, `SyncConfig` |
 | `error.rs` | `CoreError`（`#[derive(uniffi::Error)]`，带字段的扁平错误）与 `From<FoldclipError>` 的映射（覆盖全部变体，4 个序列化变体合并为 `Serialization`） | `CoreError` |
-| `uniffi-bindgen.rs` | 工作区内置的 `uniffi-bindgen` 二进制（需 `cli` feature），保证生成的绑定与 `Cargo.lock` 中的 `uniffi` 版本一致 | `cargo run -p foldclip-ffi --features cli --bin uniffi-bindgen` |
+| `external_import_session.rs` | External Import 批会话的 UniFFI 包装：逐块导入、完成汇总与中止清理 | `ExternalImportSession::{import_chunk, finish, abort}` |
+| `uniffi-bindgen.rs`（crate 根目录） | 工作区内置的 `uniffi-bindgen` 二进制（需 `cli` feature），保证生成的绑定与 `Cargo.lock` 中的 `uniffi` 版本一致 | `cargo run -p foldclip-ffi --features cli --bin uniffi-bindgen` |
 | 顶层函数 | 无状态导出：core 版本、支持的 `config.toml` schema 版本、Sync Folder 路径解析 | `core_version`, `core_config_schema`, `resolve_sync_folder_path`, `default_sync_folder_path` |
 
 约束：

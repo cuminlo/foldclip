@@ -50,6 +50,8 @@ brew install --cask cuminlo/tap/foldclip
 | `⌘1`–`⌘9`、`⌘0` | 快速粘贴第 1–9 或第 10 项（仅历史视图且未搜索时） |
 | `Esc` | 清空搜索 → 关闭侧边列表 → 关闭面板 |
 
+第三个全局快捷键用于**依次粘贴**，默认未绑定，可在「设置 → 快捷键」中录制、清除与恢复默认。
+
 选中条目会先写入系统剪贴板。开启自动粘贴并授予辅助功能权限后，Foldclip 会切回上一个应用并发送 `⌘V`；否则只填入剪贴板并给出提示。
 
 ## 工作原理
@@ -74,7 +76,7 @@ Foldclip 的**同步文件夹**是唯一数据源。macOS 应用从不直接扫�
         └── 01_个人邮箱.md
 ```
 
-因为这些文件都是普通文件，你可以直接把文件拖进 `pinned/` 置顶，拖出即取消置顶；也可以随时用任意编辑器修改片段。本机私有数据——搜索索引 `index.db`、缩略图与设备本地偏好——不会写入同步文件夹，而是保存在 `~/Library/Caches/com.foldclip.app/` 与 `~/Library/Application Support/com.foldclip.app/`。
+因为这些文件都是普通文件，你可以直接把文件拖进 `pinned/` 置顶，拖出即取消置顶；也可以随时用任意编辑器修改片段。本机私有数据——搜索索引 `index.db`、缩略图与设备本地偏好——不会写入同步文件夹：缓存位于 `~/Library/Caches/com.foldclip.app/`，本地偏好保存在 `UserDefaults`（`~/Library/Preferences/com.foldclip.app.plist`）。
 
 `core/` 中的 `foldclip-cli` 是高级工具，可用于脚本化操作同步文件夹，以及端到端验证核心行为。
 
@@ -134,7 +136,7 @@ xattr -dr com.apple.quarantine /Applications/Foldclip.app
 
 ### 已经在用 Maccy 或 Clipy，可以迁移数据吗？
 
-可以。在「设置 → 数据导入」中，Foldclip 支持从 Maccy（`Storage.sqlite`：历史与置顶）和 Clipy（`sqlite.db`：历史、片段分组与片段）导入。导入是单向的，对源文件只读。旧版 Clipy 使用 Realm 存储，需先在 Clipy 中导出 `snippets.xml`，再使用「导入 Clipy snippets.xml…」。
+可以。在「设置 → 同步与存储 → 数据导入」中，Foldclip 支持从 Maccy（`Storage.sqlite`：历史与置顶）和 Clipy（`sqlite.db`：历史、片段分组与片段）导入。导入是单向的，对源文件只读。旧版 Clipy 使用 Realm 存储，需先在 Clipy 中导出 `snippets.xml`，再使用「导入 Clipy snippets.xml…」。
 
 ### 必须授予辅助功能权限吗？
 
