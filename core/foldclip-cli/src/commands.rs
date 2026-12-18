@@ -799,6 +799,10 @@ fn gc(sync_folder: &Path, cache_dir: Option<&Path>) -> Result<(), String> {
     println!("GC ({})", folder.root().display());
     println!("  Clips removed: {}", report.clips_removed);
     println!("  Sidecars removed: {}", report.sidecars_removed);
+    println!(
+        "  Conflict copies removed: {}",
+        report.conflict_copies_removed
+    );
     println!("  Thumbnails removed: {}", report.thumbnails_removed);
     println!(
         "  Empty date dirs removed: {}",

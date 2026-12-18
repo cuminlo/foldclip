@@ -32,6 +32,8 @@ pub struct GcReport {
     pub clips_removed: usize,
     /// Number of paired or orphaned `Sidecar` files removed.
     pub sidecars_removed: usize,
+    /// Number of Syncthing conflict copies (`*.sync-conflict-*`) removed from `history/`.
+    pub conflict_copies_removed: usize,
     /// Number of cached thumbnail files removed from the `Local Cache`.
     pub thumbnails_removed: usize,
     /// Number of emptied `history/YYYY-MM-DD/` directories removed.
@@ -44,7 +46,8 @@ impl LocalCache {
     /// Strictly confined to `history/`: retains the newest `max_items` entries (0 unlimited),
     /// removes entries older than `max_age_days` (0 unlimited), deletes each removed clip's
     /// source file, paired `Sidecar`, `Local Cache` row, and cached thumbnail, cleans orphaned
-    /// history `Sidecar` files, and reclaims empty `history/YYYY-MM-DD/` directories.
+    /// history `Sidecar` files and Syncthing conflict copies, and reclaims empty
+    /// `history/YYYY-MM-DD/` directories.
     ///
     /// # Errors
     ///
@@ -99,6 +102,12 @@ impl LocalCache {
                 report.sidecars_removed += 1;
             }
             removed_tracked_paths.push(orphan_rel);
+        }
+
+        for conflict_rel in collect_history_conflict_copies(folder)? {
+            if remove_file_if_present(&folder.root().join(&conflict_rel))? {
+                report.conflict_copies_removed += 1;
+            }
         }
 
         report.empty_date_dirs_removed = remove_empty_history_date_dirs(folder)?;
@@ -246,12 +255,15 @@ fn select_history_entries_to_remove(
     Ok(selection)
 }
 
-fn collect_orphan_history_sidecars(folder: &SyncFolder) -> Result<Vec<String>, FoldclipError> {
+/// Visits every `history/YYYY-MM-DD/` directory with its absolute path and root-relative path.
+fn for_each_history_date_dir(
+    folder: &SyncFolder,
+    mut visit: impl FnMut(&Path, &Path) -> Result<(), FoldclipError>,
+) -> Result<(), FoldclipError> {
     let history_dir = folder.history_dir();
     if !history_dir.exists() {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let mut orphans = Vec::new();
     for entry in fs::read_dir(&history_dir)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
@@ -264,10 +276,39 @@ fn collect_orphan_history_sidecars(folder: &SyncFolder) -> Result<Vec<String>, F
             continue;
         }
         let dir_rel = Path::new(HISTORY_DIR_NAME).join(&name);
-        collect_orphan_sidecars_in_date_dir(&entry.path(), &dir_rel, &mut orphans)?;
+        visit(&entry.path(), &dir_rel)?;
     }
+    Ok(())
+}
+
+fn collect_orphan_history_sidecars(folder: &SyncFolder) -> Result<Vec<String>, FoldclipError> {
+    let mut orphans = Vec::new();
+    for_each_history_date_dir(folder, |dir_abs, dir_rel| {
+        collect_orphan_sidecars_in_date_dir(dir_abs, dir_rel, &mut orphans)
+    })?;
     orphans.sort();
     Ok(orphans)
+}
+
+/// Syncthing conflict copies (`*.sync-conflict-*`) in `history/` date directories. They are
+/// never indexed or shown, so no client can recover them; GC removes them on sight.
+fn collect_history_conflict_copies(folder: &SyncFolder) -> Result<Vec<String>, FoldclipError> {
+    let mut conflicts = Vec::new();
+    for_each_history_date_dir(folder, |dir_abs, dir_rel| {
+        for entry in fs::read_dir(dir_abs)? {
+            let entry = entry?;
+            let rel_path = dir_rel.join(entry.file_name());
+            if entry.file_type()?.is_file()
+                && is_syncthing_conflict(&rel_path)
+                && !should_ignore_path(&rel_path)
+            {
+                conflicts.push(to_posix_relative_path(&rel_path));
+            }
+        }
+        Ok(())
+    })?;
+    conflicts.sort();
+    Ok(conflicts)
 }
 
 fn collect_orphan_sidecars_in_date_dir(

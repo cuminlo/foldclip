@@ -86,7 +86,7 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 | **打开片段列表** | `Cmd + Shift + B` (`⌘⇧B`) | 直达片段模式 |
 | **依次粘贴** | 未绑定 | 逐条粘贴 **History Clip**（最新→最旧），规则见 §3 第 8 条 |
 
-**Clear History**（清空历史）不提供全局快捷键，仅通过菜单栏「清空历史…」触发且始终二次确认：删除全部 **History Clip**（含 **File Clip**）并同步删除到所有设备，保留 **Pinned Clip** 与 **Snippet**。
+**Clear History**（清空历史）不提供全局快捷键，仅通过菜单栏「清空历史…」触发且始终二次确认：删除全部 **History Clip**（含 **File Clip**）及其 **Sidecar**、`history/` 内的 Syncthing 冲突副本，并同步删除到所有设备，保留 **Pinned Clip** 与 **Snippet**。
 
 ### 2.2 macOS 设置窗口结构（Foldclip 设置）
 
@@ -163,7 +163,7 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
   1. **历史 Tab**：顶部搜索栏 + 置顶横条 + 最近 10 条直出 + **Fold Group** 折叠分段（`11–20`、`21–30`）+ 点击复制 + 长按菜单（置顶、转存 **Snippet**、预览详情、分享、删除）。
   2. **片段 Tab**：按 **Snippet Group** 折叠列表 + 全局搜标题与正文 + 新建分组/片段与简洁 `.md` 编辑页。
   3. **设置页**：**Sync Folder** 选择、手动 **Reconcile**、同步策略配置（读写 `config.toml`）、磁贴/悬浮窗引导、Shizuku 开关与诊断信息。
-- **切回前台自动 Reconcile**：鉴于系统省电策略可能在后台挂起进程，每次 `ON_RESUME` 自动触发一次快速 **Reconcile**（`< 50 ms`），保证界面始终与最新同步文件一致。
+- **切回前台自动 Reconcile**：鉴于系统省电策略可能在后台挂起进程，每次 `ON_RESUME` 自动触发一次快速 **Reconcile**（10,000 条约 150 ms 预算），保证界面始终与最新同步文件一致。
 
 ---
 

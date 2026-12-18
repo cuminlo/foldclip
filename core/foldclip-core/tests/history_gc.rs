@@ -135,6 +135,7 @@ fn gc_enforces_max_items_and_removes_sidecar_cache_row_thumbnail_and_empty_date_
         GcReport {
             clips_removed: 1,
             sidecars_removed: 1,
+            conflict_copies_removed: 0,
             thumbnails_removed: 3,
             empty_date_dirs_removed: 1,
         }
@@ -272,6 +273,66 @@ fn gc_removes_orphan_history_sidecars_and_empty_date_dirs_only() {
     assert!(malformed_date.is_dir());
     assert!(invalid_date_orphan.is_file());
     assert!(invalid_date.is_dir());
+}
+
+#[test]
+fn gc_removes_history_syncthing_conflict_copies_only() {
+    let (_sync_temp, folder, _cache_temp, mut cache, mut config) = setup_env();
+    set_limits(&mut config, 0, 0);
+
+    let history = folder.history_dir();
+    let date_dir = history.join("2020-02-02");
+    fs::create_dir_all(&date_dir).expect("create date dir");
+    let live_clip = date_dir.join("030405000_aaaaaaaa.txt");
+    let live_sidecar = date_dir.join("030405000_aaaaaaaa.meta.toml");
+    fs::write(&live_clip, b"live clip").expect("write live clip");
+    fs::write(&live_sidecar, b"schema = 1\n").expect("write live sidecar");
+    let clip_conflict =
+        date_dir.join("030405000_aaaaaaaa.sync-conflict-20261215-010203-ABCDEF.txt");
+    let sidecar_conflict =
+        date_dir.join("030405000_aaaaaaaa.meta.sync-conflict-20261215-010203-ABCDEF.toml");
+    fs::write(&clip_conflict, b"conflicting clip").expect("write clip conflict copy");
+    fs::write(&sidecar_conflict, b"schema = 1\n").expect("write sidecar conflict copy");
+
+    // A conflict copy alone in its date dir: removing it also reclaims the directory.
+    let conflict_only_dir = history.join("2020-03-03");
+    fs::create_dir_all(&conflict_only_dir).expect("create conflict-only date dir");
+    let lone_conflict =
+        conflict_only_dir.join("030405000_bbbbbbbb.sync-conflict-20261215-010203-ABCDEF.txt");
+    fs::write(&lone_conflict, b"lone conflict").expect("write lone conflict copy");
+
+    // Conflict copies outside history/ date directories are not GC's business.
+    fs::create_dir_all(folder.pinned_dir()).expect("create pinned dir");
+    let pinned_conflict = folder
+        .pinned_dir()
+        .join("keep.sync-conflict-20261215-010203-ABCDEF.md");
+    fs::write(&pinned_conflict, b"pinned conflict").expect("write pinned conflict copy");
+    let non_date_dir = history.join("notes");
+    fs::create_dir_all(&non_date_dir).expect("create non-date dir");
+    let stray_conflict = non_date_dir.join("stray.sync-conflict-20261215-010203-ABCDEF.txt");
+    fs::write(&stray_conflict, b"stray conflict").expect("write stray conflict copy");
+
+    let report = cache
+        .run_gc_at(&folder, &config, BASE_TS_MS)
+        .expect("run gc");
+
+    assert_eq!(
+        report,
+        GcReport {
+            clips_removed: 0,
+            sidecars_removed: 0,
+            conflict_copies_removed: 3,
+            thumbnails_removed: 0,
+            empty_date_dirs_removed: 1,
+        }
+    );
+    assert!(live_clip.is_file());
+    assert!(live_sidecar.is_file());
+    assert!(!clip_conflict.exists());
+    assert!(!sidecar_conflict.exists());
+    assert!(!conflict_only_dir.exists());
+    assert!(pinned_conflict.is_file());
+    assert!(stray_conflict.is_file());
 }
 
 #[test]
@@ -644,6 +705,16 @@ fn clear_history_removes_all_history_preserves_pinned_snippets_and_config_and_up
     )
     .expect("write orphan sidecar");
 
+    // Syncthing conflict copies: two beside real clips, one alone in its own date dir.
+    for conflict_rel in [
+        "history/2026-12-10/235959000_deadbeef.sync-conflict-20261215-010203-ABCDEF.txt",
+        "history/2026-12-10/235959000_deadbeef.meta.sync-conflict-20261215-010203-ABCDEF.toml",
+        "history/2020-03-03/030405000_aaaaaaaa.sync-conflict-20261215-010203-ABCDEF.md",
+    ] {
+        atomic_write(&folder.root().join(conflict_rel), b"conflict copy")
+            .expect("write conflict copy");
+    }
+
     // Unique history image + shared image whose hash is also in pinned/.
     let unique_img = common::sample_png_bytes(16, 16);
     let shared_img = common::sample_png_bytes(32, 24);
@@ -722,10 +793,11 @@ fn clear_history_removes_all_history_preserves_pinned_snippets_and_config_and_up
     assert_eq!(
         report,
         ClearHistoryReport {
-            clips_removed: 4,      // h1, h2, manual_note.md, unique_img
-            sidecars_removed: 2,   // h1 sidecar + orphan sidecar
+            clips_removed: 4,    // h1, h2, manual_note.md, unique_img
+            sidecars_removed: 2, // h1 sidecar + orphan sidecar
+            conflict_copies_removed: 3,
             thumbnails_removed: 1, // unique_thumb removed; shared_thumb preserved
-            empty_date_dirs_removed: 3,
+            empty_date_dirs_removed: 4, // + 2020-03-03, emptied by conflict removal
         }
     );
 

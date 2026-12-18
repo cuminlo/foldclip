@@ -362,6 +362,8 @@ pub struct GcReport {
     pub clips_removed: u32,
     /// Paired or orphaned `Sidecar` files removed.
     pub sidecars_removed: u32,
+    /// Syncthing conflict copies (`*.sync-conflict-*`) removed from `history/`.
+    pub conflict_copies_removed: u32,
     /// Cached thumbnails removed from the `Local Cache`.
     pub thumbnails_removed: u32,
     /// Emptied `history/YYYY-MM-DD/` directories removed.
@@ -373,6 +375,7 @@ impl From<fc::GcReport> for GcReport {
         Self {
             clips_removed: narrow(report.clips_removed),
             sidecars_removed: narrow(report.sidecars_removed),
+            conflict_copies_removed: narrow(report.conflict_copies_removed),
             thumbnails_removed: narrow(report.thumbnails_removed),
             empty_date_dirs_removed: narrow(report.empty_date_dirs_removed),
         }
@@ -386,6 +389,8 @@ pub struct ClearHistoryReport {
     pub clips_removed: u32,
     /// Paired or orphaned `Sidecar` files removed from `history/`.
     pub sidecars_removed: u32,
+    /// Syncthing conflict copies (`*.sync-conflict-*`) removed from `history/`.
+    pub conflict_copies_removed: u32,
     /// Cached thumbnails removed from the `Local Cache`.
     pub thumbnails_removed: u32,
     /// Emptied `history/` subdirectories removed.
@@ -397,6 +402,7 @@ impl From<fc::ClearHistoryReport> for ClearHistoryReport {
         Self {
             clips_removed: narrow(report.clips_removed),
             sidecars_removed: narrow(report.sidecars_removed),
+            conflict_copies_removed: narrow(report.conflict_copies_removed),
             thumbnails_removed: narrow(report.thumbnails_removed),
             empty_date_dirs_removed: narrow(report.empty_date_dirs_removed),
         }
