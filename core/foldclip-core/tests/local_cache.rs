@@ -846,3 +846,149 @@ fn reconcile_never_renames_snippet_files_to_match_their_title_alias() {
     assert!(folder.root().join(rel).is_file());
     assert!(!folder.root().join("snippets/查询并优化.md").exists());
 }
+
+#[test]
+fn reconcile_succeeds_and_clears_cache_when_snippets_dir_is_missing() {
+    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Work"))
+        .expect("create group");
+    let _snippet = create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: group.id,
+            title: "Greeting".to_owned(),
+            body: "hello".to_owned(),
+            order: None,
+            enabled: true,
+        },
+    )
+    .expect("create snippet");
+
+    cache
+        .reconcile(&folder, &config)
+        .expect("initial reconcile");
+    assert_eq!(cache.stats().expect("stats").snippet_group_count, 1);
+    assert_eq!(cache.stats().expect("stats").snippet_count, 1);
+
+    fs::remove_dir_all(folder.snippets_dir()).expect("remove snippets dir");
+
+    let report = cache
+        .reconcile(&folder, &config)
+        .expect("reconcile with missing snippets dir must succeed");
+    assert_eq!(report.snippets_removed, 1);
+    assert_eq!(
+        cache
+            .stats()
+            .expect("stats after removal")
+            .snippet_group_count,
+        0
+    );
+    assert_eq!(cache.stats().expect("stats after removal").snippet_count, 0);
+    assert!(cache
+        .query_enabled_snippet_groups()
+        .expect("query enabled groups")
+        .is_empty());
+    assert!(cache
+        .query_enabled_snippet_summaries()
+        .expect("query enabled summaries")
+        .is_empty());
+
+    // Subsequent reconcile with snippets/ still missing stays clean.
+    let second = cache
+        .reconcile(&folder, &config)
+        .expect("second reconcile with missing snippets dir");
+    assert_eq!(second.snippets_removed, 0);
+}
+
+#[test]
+fn query_enabled_snippets_filters_disabled_groups_and_items_and_counts_accurately() {
+    let (_sync_temp, folder, _cache_temp, mut cache, config) = setup_env();
+
+    let mixed_group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Mixed"))
+        .expect("create mixed group");
+    let _enabled_in_mixed = create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: mixed_group.id.clone(),
+            title: "Active".to_owned(),
+            body: "active body".to_owned(),
+            order: Some(1),
+            enabled: true,
+        },
+    )
+    .expect("create active");
+    let _disabled_in_mixed = create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: mixed_group.id.clone(),
+            title: "Muted".to_owned(),
+            body: "muted body".to_owned(),
+            order: Some(2),
+            enabled: false,
+        },
+    )
+    .expect("create muted");
+
+    let empty_enabled_group =
+        create_snippet_group(&folder, &CreateSnippetGroupRequest::new("AllMuted"))
+            .expect("create all-muted group");
+    let _only_disabled = create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: empty_enabled_group.id.clone(),
+            title: "Hidden".to_owned(),
+            body: "hidden body".to_owned(),
+            order: None,
+            enabled: false,
+        },
+    )
+    .expect("create hidden");
+
+    let disabled_group = create_snippet_group(
+        &folder,
+        &CreateSnippetGroupRequest {
+            name: "DisabledGroup".to_owned(),
+            order: None,
+            enabled: false,
+        },
+    )
+    .expect("create disabled group");
+    let _child_of_disabled = create_snippet(
+        &folder,
+        &CreateSnippetRequest {
+            group_id: disabled_group.id,
+            title: "ChildOfDisabled".to_owned(),
+            body: "body".to_owned(),
+            order: None,
+            enabled: true,
+        },
+    )
+    .expect("create child of disabled group");
+
+    cache.reconcile(&folder, &config).expect("reconcile");
+
+    let enabled_groups = cache
+        .query_enabled_snippet_groups()
+        .expect("query enabled groups");
+    assert_eq!(
+        enabled_groups
+            .iter()
+            .map(|g| (g.id.as_str(), g.snippet_count))
+            .collect::<Vec<_>>(),
+        vec![
+            (empty_enabled_group.id.as_str(), 0),
+            (mixed_group.id.as_str(), 1),
+        ]
+    );
+
+    let enabled_summaries = cache
+        .query_enabled_snippet_summaries()
+        .expect("query enabled summaries");
+    assert_eq!(
+        enabled_summaries
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Active"]
+    );
+}

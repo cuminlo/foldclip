@@ -2039,3 +2039,118 @@ fn file_clip_lifecycle_via_core_engine() {
         Err(CoreError::NotFound { .. })
     ));
 }
+
+#[test]
+fn enabled_snippet_queries_filter_disabled_groups_and_items_while_full_lists_keep_all() {
+    let harness = open_engine();
+
+    let mixed = harness
+        .engine
+        .create_snippet_group(CreateSnippetGroupRequest {
+            name: "Mixed".into(),
+            order: Some(1),
+            enabled: true,
+        })
+        .expect("create mixed group");
+    let _active = harness
+        .engine
+        .create_snippet(CreateSnippetRequest {
+            group_id: mixed.id.clone(),
+            title: "Active".into(),
+            body: "active body".into(),
+            order: Some(1),
+            enabled: true,
+        })
+        .expect("create active snippet");
+    let _disabled = harness
+        .engine
+        .create_snippet(CreateSnippetRequest {
+            group_id: mixed.id.clone(),
+            title: "Disabled".into(),
+            body: "disabled body".into(),
+            order: Some(2),
+            enabled: false,
+        })
+        .expect("create disabled snippet");
+
+    let all_disabled = harness
+        .engine
+        .create_snippet_group(CreateSnippetGroupRequest {
+            name: "AllDisabled".into(),
+            order: Some(2),
+            enabled: true,
+        })
+        .expect("create all-disabled group");
+    let _hidden = harness
+        .engine
+        .create_snippet(CreateSnippetRequest {
+            group_id: all_disabled.id.clone(),
+            title: "Hidden".into(),
+            body: "hidden body".into(),
+            order: None,
+            enabled: false,
+        })
+        .expect("create hidden snippet");
+
+    let disabled_group = harness
+        .engine
+        .create_snippet_group(CreateSnippetGroupRequest {
+            name: "DisabledGroup".into(),
+            order: Some(3),
+            enabled: false,
+        })
+        .expect("create disabled group");
+    let _inherited_disabled = harness
+        .engine
+        .create_snippet(CreateSnippetRequest {
+            group_id: disabled_group.id.clone(),
+            title: "InDisabledGroup".into(),
+            body: "inherited disabled".into(),
+            order: None,
+            enabled: true,
+        })
+        .expect("create snippet in disabled group");
+
+    // Management APIs retain all groups and snippets.
+    assert_eq!(
+        harness
+            .engine
+            .list_snippet_groups()
+            .expect("list all groups")
+            .len(),
+        3
+    );
+    assert_eq!(
+        harness
+            .engine
+            .list_snippets()
+            .expect("list all snippets")
+            .len(),
+        3
+    );
+
+    // Panel-facing enabled-only APIs hide disabled group & snippets and compute enabled counts.
+    let enabled_groups = harness
+        .engine
+        .list_enabled_snippet_groups()
+        .expect("list enabled groups");
+    assert_eq!(
+        enabled_groups
+            .iter()
+            .map(|g| (g.id.as_str(), g.snippet_count))
+            .collect::<Vec<_>>(),
+        vec![(mixed.id.as_str(), 1), (all_disabled.id.as_str(), 0)]
+    );
+
+    let enabled_summaries = harness
+        .engine
+        .list_enabled_snippet_summaries()
+        .expect("list enabled summaries");
+    assert_eq!(
+        enabled_summaries
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Active"]
+    );
+}

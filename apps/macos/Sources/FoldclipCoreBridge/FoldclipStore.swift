@@ -124,6 +124,8 @@ public final class FoldclipStore {
     public private(set) var stats: SyncFolderStats?
     public private(set) var snippetGroups: [SnippetGroup] = []
     public private(set) var snippets: [Snippet] = []
+    public private(set) var enabledSnippetGroups: [SnippetGroup] = []
+    public private(set) var enabledSnippetSummaries: [SnippetSummary] = []
     public private(set) var snippetConflicts: [SnippetConflictNotice] = []
     public private(set) var configWarnings: [ConfigWarning] = []
     public private(set) var lastError: String?
@@ -585,6 +587,8 @@ public final class FoldclipStore {
                 snippetGroups = try engine.listSnippetGroups()
                 let loadedSnippets = try engine.listSnippets()
                 snippets = loadedSnippets
+                enabledSnippetGroups = try engine.listEnabledSnippetGroups()
+                enabledSnippetSummaries = try engine.listEnabledSnippetSummaries()
                 snippetBodyByPath = Dictionary(
                     loadedSnippets.map { ($0.summary.relativePath, $0.body) },
                     uniquingKeysWith: { _, latest in latest }
@@ -763,5 +767,89 @@ public final class SystemWakeReconcileObserver {
         guard let observer else { return }
         notificationCenter.removeObserver(observer)
         self.observer = nil
+    }
+}
+
+/// Observes the application's own active/inactive lifecycle notifications (never workspace-wide
+/// activation for other apps) to pause and resume the inactivity memory trim timer.
+@MainActor
+public final class ApplicationActivityObserver {
+    private let notificationCenter: NotificationCenter
+    private let onBecomeActive: @MainActor () -> Void
+    private let onBecomeInactive: @MainActor () -> Void
+    private var observers: [NSObjectProtocol] = []
+
+    public init(
+        notificationCenter: NotificationCenter = .default,
+        onBecomeActive: @escaping @MainActor () -> Void,
+        onBecomeInactive: @escaping @MainActor () -> Void
+    ) {
+        self.notificationCenter = notificationCenter
+        self.onBecomeActive = onBecomeActive
+        self.onBecomeInactive = onBecomeInactive
+    }
+
+    deinit {
+        for observer in observers {
+            notificationCenter.removeObserver(observer)
+        }
+    }
+
+    public func start() {
+        guard observers.isEmpty else { return }
+        let activeObserver = notificationCenter.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onBecomeActive()
+            }
+        }
+        let inactiveObserver = notificationCenter.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onBecomeInactive()
+            }
+        }
+        observers = [activeObserver, inactiveObserver]
+    }
+
+    public func stop() {
+        for observer in observers {
+            notificationCenter.removeObserver(observer)
+        }
+        observers.removeAll()
+    }
+}
+
+/// Runs service bootstrap during application launch and routes fatal initialization errors
+/// through a visible error handler rather than swallowing them silently.
+@MainActor
+public enum StartupBootstrap {
+    public static func run<Services>(
+        makeServices: @MainActor () throws -> Services,
+        onFailure: @MainActor (Error) -> Void = presentFatalStartupErrorAndTerminate
+    ) -> Services? {
+        do {
+            return try makeServices()
+        } catch {
+            onFailure(error)
+            return nil
+        }
+    }
+
+    public static func presentFatalStartupErrorAndTerminate(_ error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "无法启动 Foldclip"
+        alert.informativeText = FoldclipStore.userFacingErrorMessage(for: error)
+        alert.addButton(withTitle: "退出")
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        alert.runModal()
+        NSApplication.shared.terminate(nil)
     }
 }

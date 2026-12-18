@@ -189,11 +189,14 @@ fn write_history_clip_inner(
     )?;
 
     let new_abs_path = folder.root().join(&new_rel_path);
+    let new_rel_posix_lower = to_posix_relative_path(&new_rel_path).to_lowercase();
 
     let new_parent = new_abs_path.parent();
     let mut replaced_paths = Vec::new();
     for (old_rel, old_abs) in duplicate_olds {
-        if old_abs == new_abs_path {
+        if old_abs == new_abs_path
+            || to_posix_relative_path(&old_rel).to_lowercase() == new_rel_posix_lower
+        {
             continue;
         }
         remove_file_if_exists(&old_abs)?;
