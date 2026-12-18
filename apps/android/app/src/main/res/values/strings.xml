@@ -19,6 +19,50 @@
     <string name="action_save_as_snippet">保存为片段</string>
     <string name="action_share">分享</string>
     <string name="action_unpin">取消固定</string>
+    <string name="action_undo">撤回</string>
+
+    <!-- Capture -->
+    <string name="tile_label">存入历史</string>
+    <string name="capture_focus_unavailable">无法读取剪贴板：未获得窗口焦点</string>
+    <string name="capture_empty">剪贴板没有可保存的内容</string>
+    <string name="capture_sensitive_ignored">已忽略敏感剪贴板内容</string>
+    <string name="capture_unsupported">剪贴板内容暂不支持</string>
+    <string name="capture_read_failed">读取剪贴板失败</string>
+    <string name="capture_permission_missing">需要授予所有文件访问权限后才能保存到 Sync Folder</string>
+    <string name="capture_not_initialized">请先打开 Foldclip 并选择 Sync Folder</string>
+    <string name="capture_engine_failed">Core 操作失败：%1$s</string>
+    <string name="capture_engine_failed_generic">Core 操作失败，请稍后重试</string>
+    <string name="capture_saved_text">已存入历史</string>
+    <string name="capture_saved_image">图片已存入历史</string>
+    <string name="capture_self_write">已忽略 Foldclip 自己复制的内容</string>
+    <string name="capture_duplicate">该剪贴板内容已处理</string>
+    <string name="capture_skipped_pinned">相同内容已固定，未重复存入</string>
+    <string name="capture_text_too_large">文本超过 %1$d MB 上限，未存入历史</string>
+    <string name="capture_image_too_large">图片超过 %1$d MB 上限，未存入历史</string>
+    <string name="capture_failed">存入历史失败：%1$s</string>
+    <string name="capture_tile_launch_failed">无法打开剪贴板保存窗口</string>
+
+    <!-- Share receiver -->
+    <string name="share_sheet_title">分享到 Foldclip</string>
+    <string name="share_image_count">共 %1$d 张图片</string>
+    <string name="share_action_store_history">存入历史</string>
+    <string name="share_action_store_snippet">存为 Snippet</string>
+    <string name="share_action_close_snippet">收起 Snippet 选项</string>
+    <string name="share_save_snippet">保存 Snippet</string>
+    <string name="share_action_close">关闭</string>
+    <string name="share_groups_loading">正在加载片段组…</string>
+    <string name="share_groups_retry">重试加载片段组</string>
+    <string name="share_select_group_hint">选择片段组</string>
+    <string name="share_new_group_action">新建片段组</string>
+    <string name="share_use_existing_group_action">使用已有片段组</string>
+    <string name="share_snippet_title_hint">留空则使用默认标题</string>
+    <string name="share_error_group_name_required">请输入片段组名称</string>
+    <string name="share_error_group_required">请选择一个片段组</string>
+    <string name="share_unsupported_no_text">分享内容没有可保存的文本</string>
+    <string name="share_unsupported_no_image">分享内容没有可保存的图片</string>
+    <string name="share_unsupported_invalid_uri">分享的图片地址无效</string>
+    <string name="share_unsupported_type">暂不支持此分享内容类型</string>
+    <string name="share_unsupported_action">暂不支持此分享操作</string>
 
     <!-- Tabs -->
     <string name="tab_history">历史</string>

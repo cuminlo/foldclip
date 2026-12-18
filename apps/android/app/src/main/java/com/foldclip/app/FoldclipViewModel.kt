@@ -5,11 +5,11 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.foldclip.app.core.ConfigDraft
-import com.foldclip.app.core.CoreEngineRunner
-import com.foldclip.app.core.CoreEventDispatcher
 import com.foldclip.app.core.CoreEventFormatter
+import com.foldclip.app.core.CoreFailureFormatter
 import com.foldclip.app.core.CoreOpenResult
 import com.foldclip.app.core.CoreResult
+import com.foldclip.app.core.FoldclipCore
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.core.HistoryUiState
 import com.foldclip.app.core.LocalCache
@@ -20,7 +20,11 @@ import com.foldclip.app.core.Reordering
 import com.foldclip.app.core.SnippetsUiState
 import com.foldclip.app.data.FoldclipPreferences
 import com.foldclip.app.platform.AllFilesAccess
+import com.foldclip.app.platform.AndroidClipboardReader
 import com.foldclip.app.platform.AndroidStoragePaths
+import com.foldclip.app.platform.ClipboardCaptureOutcome
+import com.foldclip.app.platform.ClipboardCapturePipeline
+import com.foldclip.app.platform.ClipboardContent
 import com.foldclip.app.platform.ClipboardWriter
 import com.foldclip.app.platform.ShareFiles
 import com.foldclip.app.platform.ThumbnailCache
@@ -118,6 +122,7 @@ data class FoldclipUiState(
     val snippets: SnippetsUiState = SnippetsUiState(),
     val settings: SettingsUiState = SettingsUiState(),
     val notice: String? = null,
+    val undoCapturePath: String? = null,
     val dialog: ConfirmDialog? = null,
     val previewClip: ClipSummary? = null,
     val saveAsSnippet: SaveAsSnippetState? = null,
@@ -133,9 +138,8 @@ sealed interface UiEffect {
 
 class FoldclipViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = FoldclipPreferences(application)
-    private val eventDispatcher = CoreEventDispatcher()
-    private val runner = CoreEngineRunner(eventDispatcher)
-    val repository = FoldclipRepository(runner)
+    private val runtime = FoldclipCore.shared
+    val repository: FoldclipRepository get() = runtime.repository
     private val defaultSyncFolder = AndroidStoragePaths.defaultSyncFolderPath()
     private val localCacheDir = AndroidStoragePaths.localCacheDir(application)
     private val shareFiles = ShareFiles(application)
@@ -157,6 +161,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
 
     private var searchJob: Job? = null
     private var reconcileJob: Job? = null
+    private var captureJob: Job? = null
 
     init {
         refreshPermission()
@@ -255,7 +260,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun openSession(syncFolderPath: String, rebuildCache: Boolean, persist: Boolean) {
-        when (val result = runner.open(syncFolderPath, localCacheDir, beforeOpen = { if (rebuildCache) rebuildCacheDir() })) {
+        when (val result = runtime.open(syncFolderPath, localCacheDir, beforeOpen = { if (rebuildCache) rebuildCacheDir() })) {
             is CoreOpenResult.Opened -> {
                 if (persist) {
                     try {
@@ -348,11 +353,76 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun consumeNotice() {
-        _uiState.update { it.copy(notice = null) }
+        _uiState.update { it.copy(notice = null, undoCapturePath = null) }
     }
 
     private fun showNotice(message: String) {
-        _uiState.update { it.copy(notice = message) }
+        _uiState.update { it.copy(notice = message, undoCapturePath = null) }
+    }
+
+    /**
+     * Channel 1: capture whatever is on the clipboard when the main window gains focus, unless
+     * the app itself just copied it. Skipped while dialogs own the screen so undo/save flows win.
+     */
+    fun onWindowFocusGained() {
+        val state = _uiState.value
+        if (!state.hasPermission || state.openStatus !is OpenStatus.Open || state.isEditingSyncFolder) return
+        if (state.dialog != null || state.previewClip != null || state.saveAsSnippet != null ||
+            state.snippetEditor != null || state.groupEditor != null
+        ) {
+            return
+        }
+        if (captureJob?.isActive == true) return
+        val content = AndroidClipboardReader.read(getApplication())
+        if (content !is ClipboardContent.Text && content !is ClipboardContent.Image) return
+        captureJob = viewModelScope.launch {
+            val captured = try {
+                runtime.withOpenSession { repository ->
+                    ClipboardCapturePipeline.captureClipboardContent(getApplication(), content, repository)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                ClipboardCaptureOutcome.Failed(CoreFailureFormatter.describe(t))
+            }
+            val outcome = captured ?: return@launch
+            when (outcome) {
+                is ClipboardCaptureOutcome.Written -> _uiState.update {
+                    it.copy(notice = "已自动存入历史", undoCapturePath = outcome.relativePath)
+                }
+
+                is ClipboardCaptureOutcome.SkippedPinned -> showNotice("相同内容已固定，未重复存入")
+                is ClipboardCaptureOutcome.TooLarge -> {
+                    val limitMb = outcome.maxBytes / (1024L * 1024L)
+                    showNotice(
+                        if (outcome.image) "图片超过 ${limitMb} MB 上限，未存入历史"
+                        else "文本超过 ${limitMb} MB 上限，未存入历史",
+                    )
+                }
+
+                is ClipboardCaptureOutcome.Failed -> showNotice("存入历史失败：${outcome.message}")
+                ClipboardCaptureOutcome.UnsupportedContent -> showNotice("剪贴板图片地址不受支持")
+                ClipboardCaptureOutcome.Empty,
+                ClipboardCaptureOutcome.Sensitive,
+                ClipboardCaptureOutcome.SelfWrite,
+                ClipboardCaptureOutcome.Duplicate,
+                -> Unit
+            }
+        }
+    }
+
+    /** Undo action for the capture snackbar; deletion always goes through CoreEngine. */
+    fun undoCapturedClip(relativePath: String) {
+        viewModelScope.launch {
+            val result = runtime.withOpenSession { repository -> repository.deleteClip(relativePath) }
+            when (result) {
+                is CoreResult.Ok -> showNotice("已撤回")
+                is CoreResult.Failed -> showNotice("撤回失败：${result.message}")
+                CoreResult.Unavailable,
+                null,
+                -> showNotice("Sync Folder 尚未打开")
+            }
+        }
     }
 
     // ---- Data refresh --------------------------------------------------------------------------
@@ -401,7 +471,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
 
     private fun observeEvents() {
         viewModelScope.launch {
-            runner.events.collectLatest { event ->
+            runtime.events.collectLatest { event ->
                 recordEvent(event)
                 // The core emits while it is still mutating; a short delay coalesces bursts.
                 delay(EVENT_REFRESH_DEBOUNCE_MS)
@@ -491,7 +561,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
             when (val result = repository.imageForCopy(clip.relativePath, moveToTop)) {
                 is CoreResult.Ok -> when (val shared = runCatching { shareFiles.writeImage(result.value.second, result.value.first) }) {
                     is kotlin.Result.Success -> {
-                        ClipboardWriter.copyImage(getApplication(), shared.value.uri)
+                        ClipboardWriter.copyImage(getApplication(), shared.value.uri, result.value.first)
                         showNotice("已复制图片")
                     }
                     is kotlin.Result.Failure -> showNotice("复制图片失败：${shared.exception.message ?: "未知错误"}")
@@ -841,7 +911,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
 
     private fun loadCoreVersion() {
         viewModelScope.launch {
-            val version = runner.readCoreVersion() ?: return@launch
+            val version = runtime.readCoreVersion() ?: return@launch
             _uiState.update { state ->
                 if (state.coreVersion == null) state.copy(coreVersion = version) else state
             }
@@ -849,7 +919,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
-        runner.closeAsync()
+        runtime.closeAsync()
         super.onCleared()
     }
 

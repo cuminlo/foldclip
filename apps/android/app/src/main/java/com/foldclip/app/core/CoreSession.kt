@@ -1,6 +1,7 @@
 package com.foldclip.app.core
 
 import uniffi.foldclip_ffi.ClipSummary
+import uniffi.foldclip_ffi.ClipWriteOutcome
 import uniffi.foldclip_ffi.ConfigSnapshot
 import uniffi.foldclip_ffi.CoreEngine
 import uniffi.foldclip_ffi.CoreEventListener
@@ -18,6 +19,7 @@ import uniffi.foldclip_ffi.SyncConfig
 import uniffi.foldclip_ffi.SyncFolderStats
 import uniffi.foldclip_ffi.UpdateSnippetGroupRequest
 import uniffi.foldclip_ffi.UpdateSnippetRequest
+import uniffi.foldclip_ffi.WriteClipOptions
 
 /**
  * App-facing view of an open CoreEngine. Every method blocks on the Sync Folder and must run
@@ -43,6 +45,8 @@ interface CoreSession {
     fun unpinClip(path: String): MovedClip
     fun deleteClip(path: String)
     fun promoteHistoryClip(path: String): PromoteClipOutcome
+    fun writeTextClip(text: String, options: WriteClipOptions): ClipWriteOutcome
+    fun writeImageClip(bytes: ByteArray, options: WriteClipOptions): ClipWriteOutcome
 
     fun listSnippetGroups(): List<SnippetGroup>
     fun listSnippets(): List<Snippet>
@@ -94,6 +98,11 @@ class NativeCoreSession(private val engine: CoreEngine) : CoreSession {
     override fun unpinClip(path: String): MovedClip = engine.`unpinClip`(path)
     override fun deleteClip(path: String) = engine.`deleteClip`(path)
     override fun promoteHistoryClip(path: String): PromoteClipOutcome = engine.`promoteHistoryClip`(path)
+    override fun writeTextClip(text: String, options: WriteClipOptions): ClipWriteOutcome =
+        engine.`writeTextClip`(text, options)
+
+    override fun writeImageClip(bytes: ByteArray, options: WriteClipOptions): ClipWriteOutcome =
+        engine.`writeImageClip`(bytes, options)
 
     override fun listSnippetGroups(): List<SnippetGroup> = engine.`listSnippetGroups`()
     override fun listSnippets(): List<Snippet> = engine.`listSnippets`()

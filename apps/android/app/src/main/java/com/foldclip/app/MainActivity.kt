@@ -21,6 +21,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) viewModel.onWindowFocusGained()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         viewModel.onTrimMemory()
