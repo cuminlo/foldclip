@@ -348,8 +348,8 @@ fn config_prints_defaults_then_toml_values_and_warns_on_bad_fields() {
         format!(
             "Sync Folder: {sync}\n\
              config.toml: missing (using defaults)\n\
-             history.max_items = 1000\n\
-             history.max_age_days = 90\n\
+             history.max_items = 10000\n\
+             history.max_age_days = 365\n\
              history.max_image_size_mb = 10\n\
              history.max_text_size_mb = 10\n\
              history.move_to_top_on_paste = true\n\
@@ -369,7 +369,7 @@ fn config_prints_defaults_then_toml_values_and_warns_on_bad_fields() {
     );
     assert!(out.contains("display.fold_group_size = 4\n"), "{out}");
     assert!(
-        out.contains("history.max_age_days = 90\n"),
+        out.contains("history.max_age_days = 365\n"),
         "untouched fields keep defaults:\n{out}"
     );
 
@@ -387,9 +387,9 @@ fn config_prints_defaults_then_toml_values_and_warns_on_bad_fields() {
     );
     assert_eq!(
         warnings.next(),
-        Some("warning [history.max_items]: expected integer, got string; using default 1000")
+        Some("warning [history.max_items]: expected integer, got string; using default 10000")
     );
-    assert!(stdout(&output).contains("history.max_items = 1000\n"));
+    assert!(stdout(&output).contains("history.max_items = 10000\n"));
 }
 
 // --- add / dedup ------------------------------------------------------------
@@ -727,7 +727,7 @@ fn gc_enforces_history_limits_from_config() {
     assert_eq!(
         out,
         format!(
-            "GC ({})\n  Clips removed: 1\n  Sidecars removed: 0\n  Thumbnails removed: 0\n  Empty date dirs removed: 0\n",
+            "GC ({})\n  Clips removed: 1\n  Sidecars removed: 0\n  Conflict copies removed: 0\n  Thumbnails removed: 0\n  Empty date dirs removed: 0\n",
             fixture.sync_str()
         )
     );

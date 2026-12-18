@@ -157,8 +157,8 @@ git fetch --all && git reset --hard origin/main
 schema = 1
 
 [history]
-max_items = 1000            # history/ 最大保留条数（0 表示不限）
-max_age_days = 90           # history/ 最大保留天数（0 表示不限）
+max_items = 10000           # history/ 最大保留条数（0 表示不限）
+max_age_days = 365          # history/ 最大保留天数（0 表示不限）
 max_image_size_mb = 10      # 单张图片最大允许落盘体积（MB）
 max_text_size_mb = 10       # 单条文本最大允许落盘体积（MB）
 move_to_top_on_paste = true # 粘贴旧 History Clip 时是否刷新时间戳顶到最新
@@ -185,7 +185,7 @@ fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
 文件监听与扫描器强制忽略以下路径（注意：**以下忽略规则仅针对相对于 Sync Folder 根目录的相对路径生效**，绝不得将包含 `.config` 等隐藏祖先目录的绝对路径直接传入过滤）：
 - 所有以 `.` 开头的文件与目录（如 `.git/`、`.stfolder/`、`.foldclip-tmp-*`、`.DS_Store`、`.syncthing.*.tmp`）；
 - `Thumbs.db`、`desktop.ini`；
-- 匹配 `*.sync-conflict-*` 的 Syncthing 冲突文件：对于 `snippets/` 中出现的冲突文件，索引器保留读取并触发冲突提醒事件，提示用户在界面中比对合并。
+- 匹配 `*.sync-conflict-*` 的 Syncthing 冲突文件：对于 `snippets/` 中出现的冲突文件，索引器保留读取并触发冲突提醒事件，提示用户在界面中比对合并；`history/` 中出现的冲突副本不索引、不展示，由 **GC** 与 **Clear History** 顺带删除。
 
 ### 6.2 双向防回环状态机
 
@@ -203,11 +203,13 @@ fold_group_size = 10         # 更早历史按 Fold Group 分段的每组条数
   - **File Clip** 按规范化后的有序路径列表计算 BLAKE3 哈希，在 **Local Cache** 内完成去重并刷新时间戳顶置，不产生重复条目。
 - **自动清理**：
   - 启动完成首次 **Reconcile** 延迟 15 秒后，以及每累计新增 20 条 **History Clip** 时节流触发。
-  - 严格限定在 `history/` 内（同步型 **History Clip**）及 **Local Cache** 内的本机 **File Clip**，共同受 `config.toml` 的 `max_items` 与 `max_age_days` 滚动清理管控；执行 **Clear History** 时一并清除。同步型条目清理时删除对应原始文件、**Sidecar**、索引行及缓存缩略图，并清理变空的 `YYYY-MM-DD/` 目录。
+  - 范围严格限定在 `history/` 内（同步型 **History Clip**）及 **Local Cache** 内的本机 **File Clip**；两者共用同一份 `max_items` 额度和同一条按创建时间排序的时间线，`max_age_days` 按创建时间而非最后访问时间计算。只有**标准命名**文件参与计数、过期与去重；手动放入 `history/` 的非标准命名文件会被索引展示，但不受保留策略影响。执行 **Clear History** 时一并清除。
+  - 同步型条目被清理时**永久删除**对应原始文件（不进废纸篓）及其 **Sidecar**、索引行与缓存缩略图，删除经同步传播到所有设备；需要长期保留的条目必须置顶为 **Pinned Clip**。本机 **File Clip** 只删 **Local Cache** 行，源文件不动。每次清理后回收变空的 `YYYY-MM-DD/` 目录，并顺带删除孤立 **Sidecar** 与 `*.sync-conflict-*` 冲突副本（二者都不进索引，应用内无法找回）。
+  - 默认值 `max_items = 10000`、`max_age_days = 365`（一年）的依据：10,000 条时列表、搜索与预览查询最慢约 20 ms，`index.db` 约 158 MiB；条数上限只限制条目数量，单条体积由 `max_image_size_mb` / `max_text_size_mb` 单独限制。`config.toml` 中的值不做上限校验，`0` 表示不限；偏好设置表单的 `100,000` 条 / `36,500` 天上限只是客户端防手滑。
 
 ### 6.4 **Reconcile**（全量对账）
 
 在 App 冷启动（同步首轮对账）、文件监听防抖、系统休眠唤醒（macOS `NSWorkspace.didWakeNotification`）、Android 切回前台、5 分钟空闲兜底或用户低频排障触发时执行：
 1. **锁外快照与增量比对**：先短暂加锁读取 **Local Cache** 的 `tracked_files` 快照与当前内存态 `mutation_generation` 后立即释放锁；在锁外遍历 **Sync Folder**（仅 `stat` 路径、大小与 `mtime`）并与之比对；增量比对与删旧清理仅针对来自 **Sync Folder** 的追踪文件，保留 **Local Cache** 中标记为本机专属的 **File Clip** 不被误删；
 2. **分批事务提交与并发写保护**：新增或变更文件在锁外流式读取并计算 BLAKE3、解析元数据与正文（`> 2 MiB` 文本仅截取前 `64 KiB` 索引），再按批次（默认每批最多 `100` 条且受字节上限约束）短暂加锁提交 SQLite 事务、更新索引与缩略图队列并在批次间释放锁；每次提交前校验 `mutation_generation`，若扫描期间发生过本地写入或删除则放弃过期批次并由单飞队列补跑一次；已删文件移除索引与缩略图缓存；
-3. **单飞合并与性能目标**：同一时间最多运行一个后台 **Reconcile** 任务，并发触发与空闲周期检查合并为至多一次后续补跑（过去 5 分钟内已完成过任意一次对账则跳过周期兜底）；1000 个文件的无变更快速 **Reconcile** 目标耗时 `< 50 ms`。
+3. **单飞合并与性能目标**：同一时间最多运行一个后台 **Reconcile** 任务，并发触发与空闲周期检查合并为至多一次后续补跑（过去 5 分钟内已完成过任意一次对账则跳过周期兜底）；10,000 个文件的无变更快速 **Reconcile** 目标耗时 `< 50 ms`。

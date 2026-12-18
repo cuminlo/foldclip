@@ -52,8 +52,8 @@ pub struct HistoryConfig {
 impl Default for HistoryConfig {
     fn default() -> Self {
         Self {
-            max_items: 1000,
-            max_age_days: 90,
+            max_items: 10_000,
+            max_age_days: 365,
             max_image_size_mb: 10,
             max_text_size_mb: 10,
             move_to_top_on_paste: true,

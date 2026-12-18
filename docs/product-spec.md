@@ -86,7 +86,7 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 | **打开片段列表** | `Cmd + Shift + B` (`⌘⇧B`) | 直达片段模式 |
 | **依次粘贴** | 未绑定 | 逐条粘贴 **History Clip**（最新→最旧），规则见 §3 第 8 条 |
 
-**Clear History**（清空历史）不提供全局快捷键，仅通过菜单栏「清空历史…」触发且始终二次确认：删除全部 **History Clip**（含 **File Clip**）并同步删除到所有设备，保留 **Pinned Clip** 与 **Snippet**。
+**Clear History**（清空历史）不提供全局快捷键，仅通过菜单栏「清空历史…」触发且始终二次确认：删除全部 **History Clip**（含 **File Clip**）及其 **Sidecar**、`history/` 内的 Syncthing 冲突副本，并同步删除到所有设备，保留 **Pinned Clip** 与 **Snippet**。
 
 ### 2.2 macOS 设置窗口结构（Foldclip 设置）
 

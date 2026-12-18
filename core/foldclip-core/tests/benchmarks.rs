@@ -19,7 +19,7 @@ use foldclip_core::{
 use tempfile::TempDir;
 
 /// Number of `History Clip` files in the benchmark `Sync Folder`.
-const CLIP_COUNT: usize = 1_000;
+const CLIP_COUNT: usize = 10_000;
 /// Payload per clip; large enough to make preview and search work realistic, small enough to
 /// stay fully indexed by FTS5.
 const CLIP_BYTES: usize = 4 * 1024;
