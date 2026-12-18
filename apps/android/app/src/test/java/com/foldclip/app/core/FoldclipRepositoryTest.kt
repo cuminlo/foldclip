@@ -32,7 +32,7 @@ class FoldclipRepositoryTest {
         h.session.promoteOutcome = { PromoteClipOutcome.Promoted(TestFixtures.movedClip(it, "new.md")) }
 
         val copied = h.repository.textForCopy("old.md", moveToTopOnPaste = true)
-        assertEquals(TextForCopy("body", "new.md"), (copied as CoreResult.Ok).value)
+        assertEquals(TextForCopy("body", "new.md"), (copied as CoreResult.Ok<TextForCopy>).value)
         assertEquals(listOf("promote:old.md", "loadText:new.md"), h.session.calls)
     }
 
@@ -43,7 +43,7 @@ class FoldclipRepositoryTest {
         h.session.textByPath["old.md"] = "body"
 
         val copied = h.repository.textForCopy("old.md", moveToTopOnPaste = false)
-        assertEquals(TextForCopy("body", "old.md"), (copied as CoreResult.Ok).value)
+        assertEquals(TextForCopy("body", "old.md"), (copied as CoreResult.Ok<TextForCopy>).value)
         assertEquals(listOf("loadText:old.md"), h.session.calls)
     }
 
@@ -55,8 +55,8 @@ class FoldclipRepositoryTest {
         h.session.promoteOutcome = { PromoteClipOutcome.Skipped(it, PromoteSkipReason.PINNED) }
 
         val copied = h.repository.textForCopy("pinned/a.md", moveToTopOnPaste = true)
-        assertEquals("pinned/a.md", (copied as CoreResult.Ok).value.relativePath)
-        assertEquals("body", (copied as CoreResult.Ok).value.text)
+        assertEquals("pinned/a.md", (copied as CoreResult.Ok<TextForCopy>).value.relativePath)
+        assertEquals("body", (copied as CoreResult.Ok<TextForCopy>).value.text)
     }
 
     @Test

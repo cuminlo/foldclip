@@ -2,6 +2,7 @@
 # conflicts with `kotlin.Exception.message` and fails Kotlin compilation. Rename those fields in
 # the Kotlin bindings only; Swift and the Rust API are unchanged.
 [bindings.kotlin.rename]
+"CoreEngine.close" = "closeEngine"
 "CoreError.Io.message" = "detail"
 "CoreError.InvalidPath.message" = "detail"
 "CoreError.InvalidConfig.message" = "detail"

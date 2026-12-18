@@ -14,11 +14,11 @@ import kotlinx.coroutines.withContext
  */
 class ThumbnailCache(
     private val loader: (path: String, targetPx: Int) -> Bitmap? = ::decodeDiskThumbnail,
-    maxBytes: Long = MAX_BYTES,
+    maxBytes: Int = MAX_BYTES,
 ) {
     private val cache = IdleLruCache<String, Bitmap>(
         maxBytes = maxBytes,
-        sizeOf = { it.byteCount.toLong() },
+        sizeOf = { it.byteCount },
         clock = System::currentTimeMillis,
     )
     private val mutex = Mutex()
@@ -42,7 +42,7 @@ class ThumbnailCache(
 
     companion object {
         private const val IDLE_MS = 15_000L
-        private const val MAX_BYTES = 24L * 1024 * 1024
+        private const val MAX_BYTES = 24 * 1024 * 1024
 
         /** Decodes roughly [targetPx] wide without ever materializing the full-size image. */
         fun decodeDiskThumbnail(path: String, targetPx: Int): Bitmap? {
