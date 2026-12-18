@@ -38,7 +38,8 @@ class HistoryStateTest {
         val rows = HistoryUiState(overview = overview, expandedGroups = setOf(0u), groupClips = mapOf(0u to listOf(groupClip))).rows()
         assertEquals(HistoryRow.Fold(groups[0], expanded = true, loading = false), rows[5])
         assertEquals(HistoryRow.Clip(groupClip), rows[6])
-        assertEquals(7, rows.size)
+        assertEquals(HistoryRow.Fold(groups[1], expanded = false, loading = false), rows[7])
+        assertEquals(8, rows.size)
     }
 
     @Test

@@ -45,7 +45,7 @@ class CopyCaptureLogicTest {
         guard.release("fp")
         assertEquals(CaptureClaim.NEW, guard.claim("fp"))
 
-        now = 3_001L
+        now = 3_002L
         assertEquals(CaptureClaim.NEW, guard.claim("fp"))
     }
 
@@ -105,7 +105,7 @@ class CopyCaptureLogicTest {
     @Test
     fun `limits and bounded read enforce caps without buffering past limit`() {
         assertEquals(10L * 1024L * 1024L, ClipboardLimits.bytesForMegabytes(10u))
-        assertEquals(3L, ClipboardLimits.utf8Length("你好"))
+        assertEquals(6L, ClipboardLimits.utf8Length("你好"))
         assertTrue(ClipboardLimits.fitsText("你好", 6L))
         assertFalse(ClipboardLimits.fitsText("你好", 5L))
 

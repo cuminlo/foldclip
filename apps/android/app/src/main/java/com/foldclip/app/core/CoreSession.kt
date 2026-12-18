@@ -50,6 +50,7 @@ interface CoreSession {
 
     fun listSnippetGroups(): List<SnippetGroup>
     fun listSnippets(): List<Snippet>
+    fun listEnabledSnippetSummaries(): List<SnippetSummary>
     fun readSnippet(path: String): Snippet
     fun createSnippetGroup(request: CreateSnippetGroupRequest): SnippetGroup
     fun updateSnippetGroup(groupId: String, request: UpdateSnippetGroupRequest): SnippetGroup
@@ -81,7 +82,7 @@ sealed interface CoreOpenResult {
 class NativeCoreSession(private val engine: CoreEngine) : CoreSession {
     override val syncFolderPath: String get() = engine.`syncFolderPath`()
     override val cacheDirPath: String get() = engine.`cacheDirPath`()
-    override fun close() = engine.`close`()
+    override fun close() = engine.closeEngine()
 
     override fun historyOverview(): HistoryOverview = engine.`historyOverview`()
     override fun foldGroupClips(groupIndex: UInt): List<ClipSummary> = engine.`foldGroupClips`(groupIndex)
@@ -106,6 +107,7 @@ class NativeCoreSession(private val engine: CoreEngine) : CoreSession {
 
     override fun listSnippetGroups(): List<SnippetGroup> = engine.`listSnippetGroups`()
     override fun listSnippets(): List<Snippet> = engine.`listSnippets`()
+    override fun listEnabledSnippetSummaries(): List<SnippetSummary> = engine.`listEnabledSnippetSummaries`()
     override fun readSnippet(path: String): Snippet = engine.`readSnippet`(path)
     override fun createSnippetGroup(request: CreateSnippetGroupRequest): SnippetGroup = engine.`createSnippetGroup`(request)
     override fun updateSnippetGroup(groupId: String, request: UpdateSnippetGroupRequest): SnippetGroup =

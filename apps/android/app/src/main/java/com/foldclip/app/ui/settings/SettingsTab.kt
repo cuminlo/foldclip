@@ -40,6 +40,7 @@ import com.foldclip.app.core.ConfigDraft
 import com.foldclip.app.core.ConfigField
 import com.foldclip.app.core.ShizukuStatus
 import com.foldclip.app.core.StatsFormatting
+import com.foldclip.app.overlay.OverlayDisabledReason
 import com.foldclip.app.ui.CoreVersionChip
 import com.foldclip.app.ui.InfoBullet
 import com.foldclip.app.ui.PathValue
@@ -62,6 +63,7 @@ fun SettingsTab(
     onShizukuReconnect: () -> Unit,
     onShizukuBlacklistChange: (String) -> Unit,
     onSaveShizukuBlacklist: () -> Unit,
+    onToggleOverlay: (Boolean) -> Unit,
     recentEvents: List<String>,
     modifier: Modifier = Modifier,
 ) {
@@ -139,6 +141,32 @@ fun SettingsTab(
                     }
                 }
                 InfoBullet(text = stringResource(R.string.settings_local_cache_hint))
+            }
+        }
+
+        SectionCard {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = stringResource(R.string.settings_overlay_title), style = MaterialTheme.typography.titleMedium)
+                        InfoBullet(text = stringResource(R.string.settings_overlay_hint))
+                    }
+                    Switch(checked = state.overlayEnabled, onCheckedChange = onToggleOverlay)
+                }
+                val disabledReason = state.overlayDisabledReason
+                when {
+                    disabledReason != null -> InfoBullet(text = stringResource(overlayStatusText(disabledReason)))
+                    !state.overlayPermissionGranted ->
+                        InfoBullet(text = stringResource(R.string.settings_overlay_permission_missing))
+                    state.overlayRunning ->
+                        InfoBullet(text = stringResource(R.string.settings_overlay_status_running))
+                    state.overlayEnabled ->
+                        InfoBullet(text = stringResource(R.string.settings_overlay_status_starting))
+                }
             }
         }
 
@@ -342,6 +370,13 @@ private fun ConfigFieldInput(
         supportingText = if (error != null) ({ Text(error) }) else null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
     )
+}
+
+private fun overlayStatusText(reason: OverlayDisabledReason): Int = when (reason) {
+    OverlayDisabledReason.PermissionMissing -> R.string.settings_overlay_status_permission_missing
+    OverlayDisabledReason.PermissionRevoked -> R.string.settings_overlay_status_permission_revoked
+    OverlayDisabledReason.WindowError -> R.string.settings_overlay_status_window_error
+    OverlayDisabledReason.ServiceStartFailed -> R.string.settings_overlay_status_service_failed
 }
 
 private const val MAX_EVENTS_SHOWN = 8
