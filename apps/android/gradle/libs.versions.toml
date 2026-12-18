@@ -8,7 +8,7 @@ lifecycle = "2.10.0"
 # Compose 1.10 / Material3 1.4 compile against API 35–36, matching compileSdk 36.
 composeBom = "2025.12.01"
 datastore = "1.2.1"
-androidxCore = "1.19.0"
+androidxCore = "1.18.0"
 jna = "5.17.0"
 junit = "4.13.2"
 coroutines = "1.9.0"
