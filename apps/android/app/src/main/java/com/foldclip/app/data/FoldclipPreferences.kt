@@ -3,6 +3,7 @@ package com.foldclip.app.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -35,7 +36,21 @@ class FoldclipPreferences internal constructor(
         }
     }
 
+    /** Optional overlay bubble preference; defaults to off and never leaves app-private storage. */
+    val overlayEnabled: Flow<Boolean> = dataStore.data
+        .catch { error ->
+            if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .map { preferences -> preferences[OVERLAY_ENABLED_KEY] ?: false }
+
+    suspend fun setOverlayEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[OVERLAY_ENABLED_KEY] = enabled
+        }
+    }
+
     companion object {
         val SYNC_FOLDER_KEY = stringPreferencesKey("sync_folder_path")
+        val OVERLAY_ENABLED_KEY = booleanPreferencesKey("overlay_bubble_enabled")
     }
 }

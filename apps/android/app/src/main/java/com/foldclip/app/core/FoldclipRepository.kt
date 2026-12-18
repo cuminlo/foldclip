@@ -33,6 +33,7 @@ class FoldclipRepository(
         runner.call { it.search(query, scope, limit) }
     suspend fun loadClipText(path: String) = runner.call { it.loadClipText(path) }
     suspend fun loadClipImage(path: String) = runner.call { it.loadClipImage(path) }
+    suspend fun readSnippet(path: String) = runner.call { it.readSnippet(path) }
     suspend fun stats() = runner.call { it.stats() }
     suspend fun config() = runner.call { it.config() }
     suspend fun updateConfig(config: SyncConfig) = runner.call { it.updateConfig(config) }
@@ -76,6 +77,7 @@ class FoldclipRepository(
 
     suspend fun listSnippetGroups() = runner.call { it.listSnippetGroups() }
     suspend fun listSnippets() = runner.call { it.listSnippets() }
+    suspend fun listEnabledSnippetSummaries() = runner.call { it.listEnabledSnippetSummaries() }
 
     suspend fun saveTextAsSnippet(path: String, groupId: String, title: String): CoreResult<Snippet> = runner.call { session ->
         val text = session.loadClipText(path)

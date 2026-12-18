@@ -88,7 +88,7 @@ class TrampolineActivity : ComponentActivity() {
             }) {
                 is CaptureSessionResult.Completed -> Toast.makeText(
                     context,
-                    outcomeMessage(context, session.value),
+                    captureOutcomeMessage(context, session.value),
                     Toast.LENGTH_SHORT,
                 ).show()
 
@@ -117,28 +117,6 @@ class TrampolineActivity : ComponentActivity() {
         }
     }
 
-    private fun outcomeMessage(context: Context, outcome: ClipboardCaptureOutcome): String = when (outcome) {
-        ClipboardCaptureOutcome.Empty -> context.getString(R.string.capture_empty)
-        ClipboardCaptureOutcome.Sensitive -> context.getString(R.string.capture_sensitive_ignored)
-        ClipboardCaptureOutcome.SelfWrite -> context.getString(R.string.capture_self_write)
-        ClipboardCaptureOutcome.Duplicate -> context.getString(R.string.capture_duplicate)
-        ClipboardCaptureOutcome.UnsupportedContent -> context.getString(R.string.capture_unsupported)
-        is ClipboardCaptureOutcome.Written -> context.getString(
-            if (outcome.image) R.string.capture_saved_image else R.string.capture_saved_text,
-        )
-
-        is ClipboardCaptureOutcome.SkippedPinned -> context.getString(R.string.capture_skipped_pinned)
-        is ClipboardCaptureOutcome.TooLarge -> {
-            val limitMb = outcome.maxBytes / (1024L * 1024L)
-            context.getString(
-                if (outcome.image) R.string.capture_image_too_large else R.string.capture_text_too_large,
-                limitMb,
-            )
-        }
-
-        is ClipboardCaptureOutcome.Failed -> context.getString(R.string.capture_failed, outcome.message)
-    }
-
     override fun onDestroy() {
         handler.removeCallbacks(finishFallback)
         super.onDestroy()
@@ -147,6 +125,28 @@ class TrampolineActivity : ComponentActivity() {
     private companion object {
         const val FINISH_DEADLINE_MS = 150L
     }
+}
+
+internal fun captureOutcomeMessage(context: Context, outcome: ClipboardCaptureOutcome): String = when (outcome) {
+    ClipboardCaptureOutcome.Empty -> context.getString(R.string.capture_empty)
+    ClipboardCaptureOutcome.Sensitive -> context.getString(R.string.capture_sensitive_ignored)
+    ClipboardCaptureOutcome.SelfWrite -> context.getString(R.string.capture_self_write)
+    ClipboardCaptureOutcome.Duplicate -> context.getString(R.string.capture_duplicate)
+    ClipboardCaptureOutcome.UnsupportedContent -> context.getString(R.string.capture_unsupported)
+    is ClipboardCaptureOutcome.Written -> context.getString(
+        if (outcome.image) R.string.capture_saved_image else R.string.capture_saved_text,
+    )
+
+    is ClipboardCaptureOutcome.SkippedPinned -> context.getString(R.string.capture_skipped_pinned)
+    is ClipboardCaptureOutcome.TooLarge -> {
+        val limitMb = outcome.maxBytes / (1024L * 1024L)
+        context.getString(
+            if (outcome.image) R.string.capture_image_too_large else R.string.capture_text_too_large,
+            limitMb,
+        )
+    }
+
+    is ClipboardCaptureOutcome.Failed -> context.getString(R.string.capture_failed, outcome.message)
 }
 
 /** Redirects to the trampoline; kept here so the tile service has no activity-lifecycle code. */
