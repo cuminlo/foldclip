@@ -1,4 +1,96 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Foldclip</string>
+
+    <!-- Shared actions -->
+    <string name="action_cancel">取消</string>
+    <string name="action_clear_search">清除搜索</string>
+    <string name="action_close">关闭</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_copy">复制</string>
+    <string name="action_delete">删除</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_move_down">下移</string>
+    <string name="action_move_up">上移</string>
+    <string name="action_pin">固定</string>
+    <string name="action_preview">预览</string>
+    <string name="action_rename">重命名</string>
+    <string name="action_save">保存</string>
+    <string name="action_save_as_snippet">保存为片段</string>
+    <string name="action_share">分享</string>
+    <string name="action_unpin">取消固定</string>
+
+    <!-- Tabs -->
+    <string name="tab_history">历史</string>
+    <string name="tab_snippets">片段</string>
+    <string name="tab_settings">设置</string>
+
+    <!-- History -->
+    <string name="history_search_hint">搜索历史与片段</string>
+    <string name="history_more_actions">更多操作</string>
+    <string name="history_empty_clip">此条目没有可复制的文本</string>
+    <string name="history_text_clip">文本</string>
+    <string name="history_image_clip">图片</string>
+    <string name="history_fold_group">第 %1$d 组 · 共 %2$d 条</string>
+    <string name="history_fold_expand">展开此组</string>
+    <string name="history_fold_collapse">收起此组</string>
+    <string name="snippet_result">片段搜索结果</string>
+    <string name="preview_truncated">内容过长，已显示前 %2$d / %1$d 个字符</string>
+
+    <!-- Save as snippet -->
+    <string name="snippet_title_label">片段标题</string>
+    <string name="snippet_group_label">所属片段组</string>
+    <string name="snippet_group_none">未分组</string>
+    <string name="snippet_title_placeholder_hint">留空则使用「%1$s」</string>
+
+    <!-- Snippets -->
+    <string name="snippets_search_hint">搜索片段</string>
+    <string name="snippets_new_group">新建片段组</string>
+    <string name="snippets_new_snippet">新建片段</string>
+    <string name="snippets_conflict_banner">%1$d 个片段存在同步冲突，已在 Sync Folder 中标记</string>
+    <string name="snippets_conflict">同步冲突</string>
+    <string name="snippets_uncategorized">未分组</string>
+    <string name="snippets_empty_body">（空片段）</string>
+    <string name="snippets_in_group">片段组「%1$s」</string>
+    <string name="snippets_edit_snippet">编辑片段</string>
+    <string name="snippets_edit_group">编辑片段组</string>
+    <string name="snippet_body_label">片段内容</string>
+    <string name="snippet_enabled">启用此片段</string>
+    <string name="snippet_group_name_label">片段组名称</string>
+    <string name="snippet_group_enabled">启用此片段组</string>
+
+    <!-- Settings -->
+    <string name="settings_sync_folder">Sync Folder</string>
+    <string name="settings_core_open">Core 已就绪</string>
+    <string name="settings_refresh_permission">刷新权限</string>
+    <string name="settings_change_sync_folder">更改 Sync Folder</string>
+    <string name="settings_sync_folder_switch_hint">切换 Sync Folder 时会重新扫描并重建 Local Cache；旧文件夹中的数据保持不变。</string>
+    <string name="settings_sync_folder_readonly_hint">应用不会扫描或解析 Sync Folder，所有读取都经由本地 Foldclip Core 完成。</string>
+    <string name="settings_local_cache">Local Cache</string>
+    <string name="settings_reconcile_now">手动 reconcile</string>
+    <string name="settings_reconciling">正在 reconcile…</string>
+    <string name="settings_rebuild_cache">重建 Local Cache</string>
+    <string name="settings_rebuilding_cache">正在重建…</string>
+    <string name="settings_local_cache_hint">Local Cache 只存放缩略图与预览缓存，可随时删除重建；永远不会写入 Sync Folder。</string>
+    <string name="settings_config_title">config.toml</string>
+    <string name="settings_config_loading">正在读取 config.toml…</string>
+    <string name="settings_config_missing">Sync Folder 中还没有 config.toml，保存后将使用默认值创建。</string>
+    <string name="settings_move_to_top">粘贴后移到最前</string>
+    <string name="settings_move_to_top_hint">对应 history.move_to_top_on_paste，固定条目不会被移动。</string>
+    <string name="settings_save_config">保存 config.toml</string>
+    <string name="settings_diagnostics">诊断</string>
+    <string name="settings_app_version">App 版本 %1$s</string>
+    <string name="settings_diagnostics_hint">Core 在后台线程运行；下列为最近收到的 Core 事件。</string>
+    <string name="settings_no_events">尚无 Core 事件</string>
+    <string name="settings_recent_events">最近事件</string>
+
+    <!-- Confirmation dialogs -->
+    <string name="confirm_delete_clip_title">删除此条目？</string>
+    <string name="confirm_delete_clip_body">将删除 Sync Folder 中的对应文件，此操作无法撤销。</string>
+    <string name="confirm_delete_snippet_title">删除片段？</string>
+    <string name="confirm_delete_snippet_body">「%1$s」将从 Sync Folder 中删除。</string>
+    <string name="confirm_delete_group_title">删除片段组？</string>
+    <string name="confirm_delete_group_body">片段组「%1$s」及其全部片段将从 Sync Folder 中删除。</string>
+    <string name="confirm_rebuild_cache_title">重建 Local Cache？</string>
+    <string name="confirm_rebuild_cache_body">将清空本地缓存目录并重新扫描 Sync Folder，可能需要一些时间。</string>
 </resources>
