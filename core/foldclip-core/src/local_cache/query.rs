@@ -263,13 +263,39 @@ impl LocalCache {
         for row in rows {
             snippets.push(row.map_err(sqlite_err)?);
         }
-        snippets.sort_by(|a, b| {
-            (a.order, a.title.to_lowercase(), &a.relative_path).cmp(&(
-                b.order,
-                b.title.to_lowercase(),
-                &b.relative_path,
-            ))
-        });
+        sort_snippet_summaries(&mut snippets);
+        Ok(snippets)
+    }
+
+    /// Returns every cached `SnippetSummary` (enabled and disabled, in enabled and disabled
+    /// groups), sorted in the same display order as [`crate::snippet::list_snippets`].
+    ///
+    /// Bodies are never loaded; callers read one snippet lazily when editing or copying.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::LocalCache`] if the SQLite query fails.
+    pub fn query_snippet_summaries(&self) -> Result<Vec<SnippetSummary>, FoldclipError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT s.id, s.group_id, s.group_name, s.title, s.sort_order, s.enabled,
+                       s.relative_path, s.has_conflict
+                FROM snippets s
+                ",
+            )
+            .map_err(sqlite_err)?;
+
+        let rows = stmt
+            .query_map([], map_snippet_summary)
+            .map_err(sqlite_err)?;
+
+        let mut snippets = Vec::new();
+        for row in rows {
+            snippets.push(row.map_err(sqlite_err)?);
+        }
+        sort_snippet_summaries(&mut snippets);
         Ok(snippets)
     }
 
@@ -483,6 +509,16 @@ impl LocalCache {
         }
         Ok(snippets)
     }
+}
+
+fn sort_snippet_summaries(snippets: &mut [SnippetSummary]) {
+    snippets.sort_by(|a, b| {
+        (a.order, a.title.to_lowercase(), &a.relative_path).cmp(&(
+            b.order,
+            b.title.to_lowercase(),
+            &b.relative_path,
+        ))
+    });
 }
 
 fn build_fts_match_query(terms: &[&str]) -> String {

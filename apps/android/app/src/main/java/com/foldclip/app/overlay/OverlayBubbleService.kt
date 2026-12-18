@@ -1,9 +1,6 @@
 package com.foldclip.app.overlay
 
 import android.app.AppOpsManager
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -18,9 +15,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
-import android.text.TextUtils
 import android.text.TextWatcher
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -40,17 +35,11 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.app.NotificationCompat
-import com.foldclip.app.MainActivity
 import com.foldclip.app.R
-import com.foldclip.app.capture.captureOutcomeMessage
 import uniffi.foldclip_ffi.ClipKind
 import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.platform.AndroidClipboardReader
-import com.foldclip.app.platform.CaptureSessionResult
-import com.foldclip.app.platform.ClipboardCapturePipeline
-import com.foldclip.app.platform.ClipboardContent
 import com.foldclip.app.platform.ClipboardWriter
 import com.foldclip.app.platform.OverlayPermission
 import com.foldclip.app.platform.ShareFiles
@@ -77,6 +66,9 @@ import uniffi.foldclip_ffi.SnippetSummary
  */
 class OverlayBubbleService : Service() {
     private lateinit var windowManager: WindowManager
+    private lateinit var notificationFactory: OverlayNotificationFactory
+    private lateinit var captureProcessor: OverlayCaptureProcessor
+    private lateinit var panelRenderer: OverlayPanelRenderer
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val shareFiles by lazy { ShareFiles(applicationContext) }
@@ -123,9 +115,16 @@ class OverlayBubbleService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WindowManager::class.java)
-        createNotificationChannel()
+        notificationFactory = OverlayNotificationFactory(this)
+        captureProcessor = OverlayCaptureProcessor(this, scope) { !disabled && !destroyed }
+        panelRenderer = OverlayPanelRenderer(
+            this,
+            onRowTapped = { onPanelRowTapped(it) },
+            bindThumbnail = { imageView, path -> bindThumbnail(imageView, path) },
+        )
+        notificationFactory.createChannel()
         try {
-            startForeground(NOTIFICATION_ID, buildNotification())
+            startForeground(NOTIFICATION_ID, notificationFactory.build())
         } catch (_: Throwable) {
             disableBubble(OverlayDisabledReason.ServiceStartFailed)
             return
@@ -536,7 +535,7 @@ class OverlayBubbleService : Service() {
         val view = bubbleView ?: return
         val params = bubbleParams ?: return
         if (view.hasWindowFocus()) {
-            processClipboardContent(AndroidClipboardReader.read(this))
+            captureProcessor.process(AndroidClipboardReader.read(this))
             return
         }
         if (clipboardFocusPending) return
@@ -572,7 +571,7 @@ class OverlayBubbleService : Service() {
         if (!clipboardFocusPending || disabled || destroyed) return
         val content = AndroidClipboardReader.read(this)
         restoreClipboardFocus()
-        if (!disabled && !destroyed) processClipboardContent(content)
+        if (!disabled && !destroyed) captureProcessor.process(content)
     }
 
     private fun restoreClipboardFocus() {
@@ -600,66 +599,6 @@ class OverlayBubbleService : Service() {
         clipboardFocusListener = null
         val observer = bubbleView?.viewTreeObserver ?: return
         runCatching { observer.removeOnWindowFocusChangeListener(listener) }
-    }
-
-    private fun processClipboardContent(content: ClipboardContent) {
-        if (disabled) return
-        if (content !is ClipboardContent.Text && content !is ClipboardContent.Image) {
-            val messageRes = when (content) {
-                ClipboardContent.Empty -> R.string.capture_empty
-                ClipboardContent.Sensitive -> R.string.capture_sensitive_ignored
-                ClipboardContent.Unsupported -> R.string.capture_unsupported
-                is ClipboardContent.Failed -> R.string.capture_read_failed
-                else -> null
-            }
-            if (messageRes != null) Toast.makeText(this, messageRes, Toast.LENGTH_SHORT).show()
-            return
-        }
-        scope.launch {
-            try {
-                when (
-                    val session = withCaptureSession(this@OverlayBubbleService) { repository ->
-                        ClipboardCapturePipeline.captureClipboardContent(
-                            this@OverlayBubbleService,
-                            content,
-                            repository,
-                        )
-                    }
-                ) {
-                    is CaptureSessionResult.Completed -> Toast.makeText(
-                        this@OverlayBubbleService,
-                        captureOutcomeMessage(this@OverlayBubbleService, session.value),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-
-                    CaptureSessionResult.PermissionMissing -> Toast.makeText(
-                        this@OverlayBubbleService,
-                        R.string.capture_permission_missing,
-                        Toast.LENGTH_SHORT,
-                    ).show()
-
-                    CaptureSessionResult.NotInitialized -> Toast.makeText(
-                        this@OverlayBubbleService,
-                        R.string.capture_not_initialized,
-                        Toast.LENGTH_SHORT,
-                    ).show()
-
-                    is CaptureSessionResult.EngineFailed -> Toast.makeText(
-                        this@OverlayBubbleService,
-                        getString(R.string.capture_engine_failed, session.message),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                Toast.makeText(
-                    this@OverlayBubbleService,
-                    R.string.capture_engine_failed_generic,
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }
     }
 
     // ---- Mini floating panel ----------------------------------------------------------------
@@ -874,7 +813,7 @@ class OverlayBubbleService : Service() {
             if (!panelState.loading && panelState.error == null && panelState.content.isEmpty) View.VISIBLE else View.GONE
         rows.removeAllViews()
         panelState.content.groups.forEach { group ->
-            rows.addView(sectionHeader(group.section), LinearLayout.LayoutParams(
+            rows.addView(panelRenderer.sectionHeader(group.section), LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
@@ -882,95 +821,12 @@ class OverlayBubbleService : Service() {
                 bottomMargin = dp(2)
             })
             group.rows.forEach { row ->
-                rows.addView(buildRow(row), LinearLayout.LayoutParams(
+                rows.addView(panelRenderer.buildRow(row), LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ))
             }
         }
-    }
-
-    private fun sectionHeader(section: OverlayPanelSection): TextView = TextView(this).apply {
-        text = getString(sectionLabelRes(section))
-        textSize = 12f
-        setTextColor(getColor(R.color.ic_launcher_background))
-        setTypeface(typeface, Typeface.BOLD)
-        setPadding(dp(4), dp(2), dp(4), dp(2))
-    }
-
-    private fun sectionLabelRes(section: OverlayPanelSection): Int = when (section) {
-        OverlayPanelSection.Pinned -> R.string.overlay_panel_section_pinned
-        OverlayPanelSection.Recent -> R.string.overlay_panel_section_recent
-        OverlayPanelSection.Snippets -> R.string.overlay_panel_section_snippets
-        OverlayPanelSection.SearchClips -> R.string.overlay_panel_section_search_clips
-        OverlayPanelSection.SearchSnippets -> R.string.overlay_panel_section_search_snippets
-    }
-
-    private fun buildRow(row: OverlayPanelRow): View {
-        val rowView = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            isClickable = true
-            isFocusable = true
-            val attr = TypedValue()
-            if (theme.resolveAttribute(android.R.attr.selectableItemBackground, attr, true)) {
-                setBackgroundResource(attr.resourceId)
-            }
-            setOnClickListener { onPanelRowTapped(row) }
-        }
-        when (row) {
-            is OverlayPanelRow.Clip -> {
-                val clip = row.clip
-                if (clip.kind == ClipKind.IMAGE && !clip.thumbnailPath.isNullOrBlank()) {
-                    val thumbPath = clip.thumbnailPath
-                    if (thumbPath != null) {
-                        val imageView = ImageView(this).apply {
-                            scaleType = ImageView.ScaleType.CENTER_CROP
-                            tag = thumbPath
-                            background = GradientDrawable().apply {
-                                cornerRadius = dp(8).toFloat()
-                                setColor(0xFFE6DFD6.toInt())
-                            }
-                            clipToOutline = true
-                        }
-                        rowView.addView(
-                            imageView,
-                            LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(12) },
-                        )
-                        bindThumbnail(imageView, thumbPath)
-                    }
-                }
-                val preview = clip.previewText.trim().ifEmpty {
-                    getString(if (clip.kind == ClipKind.IMAGE) R.string.history_image_clip else R.string.history_text_clip)
-                }
-                rowView.addView(
-                    rowText(preview, bold = false),
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-                )
-            }
-
-            is OverlayPanelRow.Snippet -> {
-                val title = row.snippet.title.trim().ifEmpty {
-                    getString(R.string.overlay_panel_snippet_fallback)
-                }
-                rowView.addView(
-                    rowText(title, bold = true),
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-                )
-            }
-        }
-        return rowView
-    }
-
-    private fun rowText(text: String, bold: Boolean): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 14f
-        maxLines = 2
-        ellipsize = TextUtils.TruncateAt.END
-        setTextColor(0xFF1F1B16.toInt())
-        if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
     private fun bindThumbnail(imageView: ImageView, path: String) {
@@ -1229,43 +1085,12 @@ class OverlayBubbleService : Service() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
-    private fun createNotificationChannel() {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.overlay_notification_channel),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = getString(R.string.overlay_notification_text)
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(): android.app.Notification {
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_foldclip_mark)
-            .setContentTitle(getString(R.string.overlay_notification_title))
-            .setContentText(getString(R.string.overlay_notification_text))
-            .setContentIntent(contentIntent)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-    }
-
     companion object {
         private const val CLIPBOARD_FOCUS_TIMEOUT_MS = 350L
         @Volatile
         var isRunning: Boolean = false
             private set
 
-        private const val CHANNEL_ID = "foldclip_overlay_bubble"
         private const val NOTIFICATION_ID = 4106
         private const val BUBBLE_SIZE_DP = 56
         private const val BUBBLE_MARGIN_DP = 12

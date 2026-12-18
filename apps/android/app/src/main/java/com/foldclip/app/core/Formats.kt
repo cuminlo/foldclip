@@ -6,25 +6,27 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import uniffi.foldclip_ffi.FoldGroup
 
+/** Shared display formatting for sizes, timestamps, and fold groups across every screen. */
 object Formats {
     private const val KIB = 1024.0
-    private val UNITS = arrayOf("KB", "MB", "GB", "TB")
+    private val SIZE_UNITS = arrayOf("KB", "MB", "GB", "TB")
+    private val TODAY = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
     private val THIS_YEAR = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
     private val OLDER = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.getDefault())
 
     fun fileSize(bytes: ULong): String {
-        var scaled = bytes.toLong().toDouble()
-        if (scaled < KIB) return "${bytes.toLong()} B"
+        var scaled = bytes.toDouble()
+        if (scaled < KIB) return "$bytes B"
         var unit = 0
-        while (scaled >= KIB && unit < UNITS.lastIndex) {
+        while (scaled >= KIB && unit < SIZE_UNITS.lastIndex) {
             scaled /= KIB
             unit++
         }
         val number = if (scaled >= 100) scaled.toLong().toString() else String.format(Locale.US, "%.1f", scaled)
-        return "$number ${UNITS[unit]}"
+        return "$number ${SIZE_UNITS[unit]}"
     }
 
-    /** Drops the year for recent clips so the row stays compact; tabular digits keep columns aligned. */
+    /** `HH:mm` for today, `MM-dd HH:mm` within the current year, `yyyy-MM-dd` otherwise. */
     fun timestamp(
         epochMs: Long,
         nowMs: Long = System.currentTimeMillis(),
@@ -32,7 +34,11 @@ object Formats {
     ): String {
         val time = Instant.ofEpochMilli(epochMs).atZone(zone)
         val now = Instant.ofEpochMilli(nowMs).atZone(zone)
-        return time.format(if (time.year == now.year) THIS_YEAR else OLDER)
+        return when {
+            time.toLocalDate() == now.toLocalDate() -> time.format(TODAY)
+            time.year == now.year -> time.format(THIS_YEAR)
+            else -> time.format(OLDER)
+        }
     }
 
     fun foldGroupLabel(group: FoldGroup): String = "${group.startRank}–${group.endRank}"

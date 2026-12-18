@@ -3,6 +3,7 @@
 package com.foldclip.app.core
 
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -11,9 +12,11 @@ import org.junit.Test
 import uniffi.foldclip_ffi.OrderUpdate
 import uniffi.foldclip_ffi.PromoteClipOutcome
 import uniffi.foldclip_ffi.PromoteSkipReason
+import uniffi.foldclip_ffi.SnippetGroupMove
+import uniffi.foldclip_ffi.SnippetMove
 
 class FoldclipRepositoryTest {
-    private class Harness(dispatcher: StandardTestDispatcher) {
+    private class Harness(dispatcher: TestDispatcher) {
         val session = FakeCoreSession()
         val runner = CoreEngineRunner(
             eventDispatcher = CoreEventDispatcher(),
@@ -96,16 +99,14 @@ class FoldclipRepositoryTest {
     }
 
     @Test
-    fun applySnippetOrdersWritesEachChangeAsAnExplicitOrder() = runTest {
+    fun moveSnippetSendsOnlyTheCoreMoveIntent() = runTest {
         val h = Harness(StandardTestDispatcher(testScheduler))
         h.runner.open("/sync", "/cache")
-        val a = TestFixtures.snippetSummary("a", order = 3)
-        val b = TestFixtures.snippetSummary("b", order = 7)
 
-        val result = h.repository.applySnippetOrders(listOf(OrderChange(b, 3), OrderChange(a, 7)))
+        val result = h.repository.moveSnippet("work", "snippets/b.md", fromIndex = 1u, toIndex = 0u)
         assertTrue(result is CoreResult.Ok)
-        assertEquals(listOf("snippets/b.md", "snippets/a.md"), h.session.updateSnippetRequests.map { it.first })
-        assertEquals(listOf(OrderUpdate.Set(3), OrderUpdate.Set(7)), h.session.updateSnippetRequests.map { it.second.order })
+        assertEquals(listOf(SnippetMove("work", "snippets/b.md", 1u, 0u)), h.session.snippetMoves)
+        assertTrue(h.session.updateSnippetRequests.isEmpty())
     }
 
     @Test
@@ -123,17 +124,17 @@ class FoldclipRepositoryTest {
     }
 
     @Test
-    fun groupReorderAndToggleUseTheRequestedOrderUpdate() = runTest {
+    fun groupMoveIsDelegatedAndToggleAndRenamePreserveOrder() = runTest {
         val h = Harness(StandardTestDispatcher(testScheduler))
         h.runner.open("/sync", "/cache")
-        val group = TestFixtures.group("work", order = 1)
 
-        h.repository.applyGroupOrders(listOf(OrderChange(group, 0)))
+        h.repository.moveSnippetGroup("work", fromIndex = 1u, toIndex = 0u)
         h.repository.setSnippetGroupEnabled("work", enabled = false)
         h.repository.renameSnippetGroup("work", "Client")
 
-        assertEquals(listOf(OrderUpdate.Set(0), OrderUpdate.Keep, OrderUpdate.Keep), h.session.updateGroupRequests.map { it.second.order })
-        assertEquals(listOf(null, false, null), h.session.updateGroupRequests.map { it.second.enabled })
-        assertEquals(listOf(null, null, "Client"), h.session.updateGroupRequests.map { it.second.name })
+        assertEquals(listOf(SnippetGroupMove("work", 1u, 0u)), h.session.groupMoves)
+        assertEquals(listOf(OrderUpdate.Keep, OrderUpdate.Keep), h.session.updateGroupRequests.map { it.second.order })
+        assertEquals(listOf(false, null), h.session.updateGroupRequests.map { it.second.enabled })
+        assertEquals(listOf(null, "Client"), h.session.updateGroupRequests.map { it.second.name })
     }
 }

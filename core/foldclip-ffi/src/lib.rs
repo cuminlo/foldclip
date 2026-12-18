@@ -26,9 +26,9 @@ pub use types::{
     DisplayConfig, ExternalImportClip, ExternalImportClipPayload, ExternalImportReport,
     ExternalImportRequest, ExternalImportSnippet, ExternalImportSnippetGroup, FoldGroup, GcReport,
     HistoryConfig, HistoryOverview, MovedClip, OrderUpdate, PromoteClipOutcome, PromoteSkipReason,
-    SearchResults, SearchScope, SidecarOption, Snippet, SnippetGroup, SnippetSummary, SyncConfig,
-    SyncFolderStats, UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
-    WrittenClip,
+    SearchResults, SearchScope, SidecarOption, Snippet, SnippetGroup, SnippetGroupMove,
+    SnippetMove, SnippetSummary, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest,
+    UpdateSnippetRequest, WriteClipOptions, WrittenClip,
 };
 
 /// Returns the workspace version of the underlying `foldclip-core`.

@@ -646,6 +646,51 @@ impl From<OrderUpdate> for fc::OrderUpdate {
     }
 }
 
+/// Request for `CoreEngine::move_snippet`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SnippetMove {
+    /// Owning group id.
+    pub group_id: String,
+    /// Snippet path relative to the `Sync Folder` root.
+    pub relative_path: String,
+    /// Current zero-based index in core display order.
+    pub from_index: u32,
+    /// Destination zero-based index in the same group.
+    pub to_index: u32,
+}
+
+impl From<SnippetMove> for fc::SnippetMove {
+    fn from(request: SnippetMove) -> Self {
+        Self {
+            group_id: request.group_id,
+            relative_path: request.relative_path,
+            from_index: widen(request.from_index),
+            to_index: widen(request.to_index),
+        }
+    }
+}
+
+/// Request for `CoreEngine::move_snippet_group`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SnippetGroupMove {
+    /// Group id of the moved group.
+    pub group_id: String,
+    /// Current zero-based index in core display order.
+    pub from_index: u32,
+    /// Destination zero-based index among reorderable groups.
+    pub to_index: u32,
+}
+
+impl From<SnippetGroupMove> for fc::SnippetGroupMove {
+    fn from(request: SnippetGroupMove) -> Self {
+        Self {
+            group_id: request.group_id,
+            from_index: widen(request.from_index),
+            to_index: widen(request.to_index),
+        }
+    }
+}
+
 /// Request for `CoreEngine::create_snippet_group`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CreateSnippetGroupRequest {

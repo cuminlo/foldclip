@@ -11,6 +11,7 @@ import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.core.ShareUnsupportedReason
 import com.foldclip.app.core.SharedPayload
+import com.foldclip.app.core.UNCATEGORIZED_GROUP_ID
 import com.foldclip.app.platform.CaptureSessionResult
 import com.foldclip.app.platform.withCaptureSession
 import kotlinx.coroutines.CancellationException
@@ -256,8 +257,6 @@ class ShareReceiverViewModel(
     }
 
     companion object {
-        const val UNCATEGORIZED_GROUP_ID = "__uncategorized__"
-
         fun factory(application: Application, payload: SharedPayload): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

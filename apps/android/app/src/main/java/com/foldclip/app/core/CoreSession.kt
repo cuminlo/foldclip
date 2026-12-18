@@ -14,6 +14,8 @@ import uniffi.foldclip_ffi.SearchResults
 import uniffi.foldclip_ffi.SearchScope
 import uniffi.foldclip_ffi.Snippet
 import uniffi.foldclip_ffi.SnippetGroup
+import uniffi.foldclip_ffi.SnippetGroupMove
+import uniffi.foldclip_ffi.SnippetMove
 import uniffi.foldclip_ffi.SnippetSummary
 import uniffi.foldclip_ffi.SyncConfig
 import uniffi.foldclip_ffi.SyncFolderStats
@@ -50,6 +52,7 @@ interface CoreSession {
 
     fun listSnippetGroups(): List<SnippetGroup>
     fun listSnippets(): List<Snippet>
+    fun listSnippetSummaries(): List<SnippetSummary>
     fun listEnabledSnippetSummaries(): List<SnippetSummary>
     fun readSnippet(path: String): Snippet
     fun createSnippetGroup(request: CreateSnippetGroupRequest): SnippetGroup
@@ -58,6 +61,8 @@ interface CoreSession {
     fun createSnippet(request: CreateSnippetRequest): Snippet
     fun updateSnippet(path: String, request: UpdateSnippetRequest): Snippet
     fun deleteSnippet(path: String)
+    fun moveSnippet(request: SnippetMove)
+    fun moveSnippetGroup(request: SnippetGroupMove)
 }
 
 fun interface CoreSessionOpener {
@@ -107,6 +112,7 @@ class NativeCoreSession(private val engine: CoreEngine) : CoreSession {
 
     override fun listSnippetGroups(): List<SnippetGroup> = engine.`listSnippetGroups`()
     override fun listSnippets(): List<Snippet> = engine.`listSnippets`()
+    override fun listSnippetSummaries(): List<SnippetSummary> = engine.`listSnippetSummaries`()
     override fun listEnabledSnippetSummaries(): List<SnippetSummary> = engine.`listEnabledSnippetSummaries`()
     override fun readSnippet(path: String): Snippet = engine.`readSnippet`(path)
     override fun createSnippetGroup(request: CreateSnippetGroupRequest): SnippetGroup = engine.`createSnippetGroup`(request)
@@ -117,4 +123,6 @@ class NativeCoreSession(private val engine: CoreEngine) : CoreSession {
     override fun createSnippet(request: CreateSnippetRequest): Snippet = engine.`createSnippet`(request)
     override fun updateSnippet(path: String, request: UpdateSnippetRequest): Snippet = engine.`updateSnippet`(path, request)
     override fun deleteSnippet(path: String) = engine.`deleteSnippet`(path)
+    override fun moveSnippet(request: SnippetMove) = engine.`moveSnippet`(request)
+    override fun moveSnippetGroup(request: SnippetGroupMove) = engine.`moveSnippetGroup`(request)
 }

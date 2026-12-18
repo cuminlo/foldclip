@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
+import com.foldclip.app.core.ContentUriPolicy
 import java.util.Locale
 
 /**
@@ -109,7 +110,7 @@ class ShizukuClipboardUserService(private val context: Context) : IShizukuClipbo
                     } catch (_: Throwable) {
                         null
                     }
-                    if (isSupportedContentUri(uri)) {
+                    if (ContentUriPolicy.isSupported(uri)) {
                         val mime = resolveMime(description, index, uri!!)
                         val imageLike = mime == null || mime == "*/*" || mime.startsWith("image/")
                         if (imageLike) {
@@ -211,17 +212,6 @@ class ShizukuClipboardUserService(private val context: Context) : IShizukuClipbo
         context.contentResolver.openFileDescriptor(Uri.parse(uriString), "r")
     } catch (_: Throwable) {
         null
-    }
-
-    private fun isSupportedContentUri(raw: String?): Boolean {
-        val value = raw ?: return false
-        if (value.isEmpty() || value != value.trim()) return false
-        if (!value.startsWith("content://")) return false
-        if (value.any { it.isWhitespace() || it.isISOControl() }) return false
-        val rest = value.substring("content://".length)
-        if (rest.isEmpty() || rest.startsWith('/') || rest.startsWith('?') || rest.startsWith('#')) return false
-        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-        return authority.isNotEmpty() && !authority.startsWith(':')
     }
 
     private fun describe(t: Throwable): String {
