@@ -1,6 +1,7 @@
 package com.foldclip.app.overlay
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -14,13 +15,25 @@ import com.foldclip.app.R
 import uniffi.foldclip_ffi.ClipKind
 import kotlin.math.roundToInt
 
-/** Resolves a theme color attribute without tying raw views to Compose. */
-internal fun themeColor(context: Context, attr: Int, fallback: Int): Int {
-    val values = context.obtainStyledAttributes(intArrayOf(attr))
-    return try {
-        values.getColor(0, fallback)
-    } finally {
-        values.recycle()
+/** Text colors for the overlay card, chosen from the card's actual background. */
+internal object OverlayPanelColors {
+    fun text(context: Context): Int =
+        if (isDarkBackground(context)) 0xFFEDE7DD.toInt() else 0xFF1F1B16.toInt()
+
+    fun secondaryText(context: Context): Int {
+        val base = text(context)
+        return Color.argb(0x99, Color.red(base), Color.green(base), Color.blue(base))
+    }
+
+    fun accent(context: Context): Int =
+        if (isDarkBackground(context)) 0xFF7FD1C7.toInt() else 0xFF0F5E59.toInt()
+
+    private fun isDarkBackground(context: Context): Boolean {
+        val background = context.getColor(R.color.window_background)
+        val luminance = 0.299 * Color.red(background) +
+            0.587 * Color.green(background) +
+            0.114 * Color.blue(background)
+        return luminance / 255.0 < 0.5
     }
 }
 
@@ -33,7 +46,7 @@ internal class OverlayPanelRenderer(
     fun sectionHeader(section: OverlayPanelSection): TextView = TextView(context).apply {
         text = context.getString(sectionLabelRes(section))
         textSize = 12f
-        setTextColor(context.getColor(R.color.ic_launcher_background))
+        setTextColor(OverlayPanelColors.accent(context))
         setTypeface(typeface, Typeface.BOLD)
         setPadding(dp(4), dp(2), dp(4), dp(2))
     }
@@ -103,7 +116,7 @@ internal class OverlayPanelRenderer(
         textSize = 14f
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
-        setTextColor(themeColor(context, android.R.attr.textColorPrimary, 0xFF1F1B16.toInt()))
+        setTextColor(OverlayPanelColors.text(context))
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
