@@ -787,13 +787,15 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
             }
 
             is ShizukuFilterDecision.CaptureImage -> {
-                capture = if (imageFd != null) {
-                    { repository ->
+                if (imageFd != null) {
+                    capture = { repository ->
                         ClipboardCapturePipeline.captureImageFd(decision.uri, decision.mimeType, imageFd, repository)
                     }
                 } else {
                     val uri = Uri.parse(decision.uri)
-                    { repository -> ClipboardCapturePipeline.captureImage(getApplication(), uri, repository) }
+                    capture = { repository ->
+                        ClipboardCapturePipeline.captureImage(getApplication(), uri, repository)
+                    }
                 }
             }
 
