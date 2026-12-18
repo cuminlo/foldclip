@@ -115,7 +115,9 @@ android {
         getByName("main") {
             // CI generates these via scripts/gen-bindings.sh and cargo-ndk; both live under the
             // repository build/ directory so generated artifacts are never committed.
-            java.srcDir(repoRoot.resolve("build/android-bindings/kotlin"))
+            // AGP 9's built-in Kotlin compiles only the `kotlin` source set, so the generated
+            // UniFFI bindings must be registered here (a `java.srcDir` is not on its source path).
+            kotlin.srcDir(repoRoot.resolve("build/android-bindings/kotlin"))
             jniLibs.srcDir(repoRoot.resolve("build/android-ffi"))
         }
     }
