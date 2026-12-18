@@ -165,7 +165,9 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, customSyncFolderPath, hotkeys, panelPositionMode, lastPanelOrigin
-        case autoPasteEnabled, promoteOnPaste, includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
+        case autoPasteEnabled
+        case legacyPromoteOnPaste = "promoteOnPaste"
+        case includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
         case showShortcutHints
         case theme, respectSensitiveMarkers, blockedBundleIdentifiers, recordSourceApplication, recordDeviceName
         case snippetEditorUsesMonospace
@@ -180,7 +182,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         if let version: Int = value(.schemaVersion) {
             schemaVersion = version
         }
-        let storedPromoteOnPaste: Bool? = value(.promoteOnPaste)
+        let storedPromoteOnPaste: Bool? = value(.legacyPromoteOnPaste)
         customSyncFolderPath = Self.normalizeSyncFolderPath(value(.customSyncFolderPath) as String?)
         if let bindings: HotkeyBindings = value(.hotkeys) {
             hotkeys = bindings
@@ -239,26 +241,6 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
             }
             (decoder.userInfo[Self.migrationFlagKey] as? MigrationFlag)?.didMigrate = true
         }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(schemaVersion, forKey: .schemaVersion)
-        try container.encodeIfPresent(customSyncFolderPath, forKey: .customSyncFolderPath)
-        try container.encode(hotkeys, forKey: .hotkeys)
-        try container.encode(panelPositionMode, forKey: .panelPositionMode)
-        try container.encodeIfPresent(lastPanelOrigin, forKey: .lastPanelOrigin)
-        try container.encode(autoPasteEnabled, forKey: .autoPasteEnabled)
-        try container.encodeIfPresent(legacyPromoteOnPaste, forKey: .promoteOnPaste)
-        try container.encode(includeSnippetsInHistorySearch, forKey: .includeSnippetsInHistorySearch)
-        try container.encode(plainNumberKeySelectionEnabled, forKey: .plainNumberKeySelectionEnabled)
-        try container.encode(showShortcutHints, forKey: .showShortcutHints)
-        try container.encode(theme, forKey: .theme)
-        try container.encode(respectSensitiveMarkers, forKey: .respectSensitiveMarkers)
-        try container.encode(blockedBundleIdentifiers, forKey: .blockedBundleIdentifiers)
-        try container.encode(recordSourceApplication, forKey: .recordSourceApplication)
-        try container.encode(recordDeviceName, forKey: .recordDeviceName)
-        try container.encode(snippetEditorUsesMonospace, forKey: .snippetEditorUsesMonospace)
     }
 
     /// Trims whitespace, expands a leading `~`, drops trailing slashes, and maps blank input

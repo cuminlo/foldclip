@@ -468,6 +468,62 @@ struct FoldclipStoreTests {
         try store.rebuildLocalCache()
         #expect(store.overview?.visibleHistory.isEmpty == true)
     }
+
+    @MainActor
+    @Test("Legacy explicit promoteOnPaste=false migrates once into shared config and clears the pending local flag")
+    func migratesLegacyPromoteFalseIntoSyncConfig() throws {
+        let fixture = try makeFixture()
+        var store: FoldclipStore?
+        defer { cleanUp(fixture, store) }
+        let suite = try #require(UserDefaults(suiteName: fixture.suiteName))
+        let legacy = """
+        {"schemaVersion": 2, "customSyncFolderPath": "\(fixture.folderA.path)", "promoteOnPaste": false}
+        """
+        suite.set(Data(legacy.utf8), forKey: LocalPreferences.defaultsKey)
+
+        let preferences = LocalPreferencesStore(defaults: suite)
+        #expect(preferences.preferences.schemaVersion == 2)
+        #expect(preferences.preferences.hasPendingPromoteOnPasteMigration)
+
+        store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: fixture.cache)
+        let opened = try #require(store)
+        #expect(try opened.config().config.history.moveToTopOnPaste == false)
+        #expect(preferences.preferences.schemaVersion == 3)
+        #expect(!preferences.preferences.hasPendingPromoteOnPasteMigration)
+
+        let persisted = try #require(suite.data(forKey: LocalPreferences.defaultsKey))
+        let json = try #require(try JSONSerialization.jsonObject(with: persisted) as? [String: Any])
+        #expect(json["schemaVersion"] as? Int == 3)
+        #expect(json["promoteOnPaste"] == nil)
+    }
+
+    @MainActor
+    @Test("Existing shared move_to_top_on_paste=false wins over a legacy default or true local value")
+    func migrationKeepsExistingSharedConfig() throws {
+        let fixture = try makeFixture()
+        defer { cleanUp(fixture, nil) }
+        let suite = try #require(UserDefaults(suiteName: fixture.suiteName))
+        let seedStore = try FoldclipStore(
+            preferencesStore: fixture.preferences,
+            cacheDirectory: fixture.root.appendingPathComponent("seed-cache", isDirectory: true)
+        )
+        var config = try seedStore.config().config
+        config.history.moveToTopOnPaste = false
+        _ = try seedStore.updateConfig(config)
+        seedStore.shutdown()
+
+        for legacyValue in [nil, true] as [Bool?] {
+            let legacy = legacyValue.map { ",\"promoteOnPaste\":\($0)" } ?? ""
+            let jsonText = "{\"schemaVersion\":2,\"customSyncFolderPath\":\"\(fixture.folderA.path)\"\(legacy)}"
+            suite.set(Data(jsonText.utf8), forKey: LocalPreferences.defaultsKey)
+            let preferences = LocalPreferencesStore(defaults: suite)
+            let store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: fixture.cache)
+            defer { store.shutdown() }
+            #expect(try store.config().config.history.moveToTopOnPaste == false)
+            #expect(preferences.preferences.schemaVersion == 3)
+            #expect(!preferences.preferences.hasPendingPromoteOnPasteMigration)
+        }
+    }
 }
 
 enum TestError: Error {
@@ -584,71 +640,6 @@ struct ArchitectureGuardTests {
             for pattern in forbiddenPatterns where trimmed.contains(pattern) {
                 Issue.record("FloatingPanelView.swift PanelRowView uses forbidden row-level modifier `\(pattern)` — \(trimmed)")
             }
-        }
-    }
-
-    @MainActor
-    @Test("Legacy explicit promoteOnPaste=false migrates once into shared config and clears the pending local flag")
-    func migratesLegacyPromoteFalseIntoSyncConfig() throws {
-        let root = try TestFixtures.makeTemporaryDirectory()
-        let sync = root.appendingPathComponent("sync", isDirectory: true)
-        let cache = root.appendingPathComponent("cache", isDirectory: true)
-        let suite = TestFixtures.makeUserDefaults()
-        defer {
-            UserDefaults(suiteName: suite.suiteName)?.removePersistentDomain(forName: suite.suiteName)
-            try? FileManager.default.removeItem(at: root)
-        }
-        let legacy = """
-        {"schemaVersion": 2, "customSyncFolderPath": "\(sync.path)", "promoteOnPaste": false}
-        """
-        suite.defaults.set(Data(legacy.utf8), forKey: LocalPreferences.defaultsKey)
-
-        let preferences = LocalPreferencesStore(defaults: suite.defaults)
-        #expect(preferences.preferences.schemaVersion == 2)
-        #expect(preferences.preferences.hasPendingPromoteOnPasteMigration)
-
-        let store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: cache)
-        defer { store.shutdown() }
-        #expect(try store.config().config.history.moveToTopOnPaste == false)
-        #expect(preferences.preferences.schemaVersion == 3)
-        #expect(!preferences.preferences.hasPendingPromoteOnPasteMigration)
-
-        let persisted = try #require(suite.defaults.data(forKey: LocalPreferences.defaultsKey))
-        let json = try #require(try JSONSerialization.jsonObject(with: persisted) as? [String: Any])
-        #expect(json["schemaVersion"] as? Int == 3)
-        #expect(json["promoteOnPaste"] == nil)
-    }
-
-    @MainActor
-    @Test("Existing shared move_to_top_on_paste=false wins over a legacy default or true local value")
-    func migrationKeepsExistingSharedConfig() throws {
-        let root = try TestFixtures.makeTemporaryDirectory()
-        let sync = root.appendingPathComponent("sync", isDirectory: true)
-        let cache = root.appendingPathComponent("cache", isDirectory: true)
-        let suite = TestFixtures.makeUserDefaults()
-        defer {
-            UserDefaults(suiteName: suite.suiteName)?.removePersistentDomain(forName: suite.suiteName)
-            try? FileManager.default.removeItem(at: root)
-        }
-        try FileManager.default.createDirectory(at: sync, withIntermediateDirectories: true)
-        let seedPreferences = LocalPreferencesStore(defaults: TestFixtures.makeUserDefaults().defaults)
-        seedPreferences.setCustomSyncFolderPath(sync.path)
-        let seedStore = try FoldclipStore(preferencesStore: seedPreferences, cacheDirectory: root.appendingPathComponent("seed-cache", isDirectory: true))
-        var config = try seedStore.config().config
-        config.history.moveToTopOnPaste = false
-        _ = try seedStore.updateConfig(config)
-        seedStore.shutdown()
-
-        for legacyValue in [nil, true] as [Bool?] {
-            let legacy = legacyValue.map { ",\"promoteOnPaste\":\($0)" } ?? ""
-            let jsonText = "{\"schemaVersion\":2,\"customSyncFolderPath\":\"\(sync.path)\"\(legacy)}"
-            suite.defaults.set(Data(jsonText.utf8), forKey: LocalPreferences.defaultsKey)
-            let preferences = LocalPreferencesStore(defaults: suite.defaults)
-            let store = try FoldclipStore(preferencesStore: preferences, cacheDirectory: cache)
-            #expect(try store.config().config.history.moveToTopOnPaste == false)
-            #expect(preferences.preferences.schemaVersion == 3)
-            #expect(!preferences.preferences.hasPendingPromoteOnPasteMigration)
-            store.shutdown()
         }
     }
 

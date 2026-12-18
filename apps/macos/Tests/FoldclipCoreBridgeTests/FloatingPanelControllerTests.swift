@@ -1,11 +1,15 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import FoldclipCoreBridge
 
 @MainActor
 private func movePanel(_ controller: FloatingPanelController, to frame: CGRect) throws {
-    let panel = try #require(controller.panel)
+    let panel = try #require(NSApp.windows.compactMap { $0 as? FloatingPanel }.first { window in
+        let hosting = window.contentView as? NSHostingView<FloatingPanelView>
+        return hosting?.rootView.controller === controller
+    })
     panel.setFrame(frame, display: true)
 }
 

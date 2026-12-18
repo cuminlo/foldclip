@@ -149,7 +149,7 @@ else
   find_latest_success_run() {
     local target_branch="$1"
     if [ "$target_branch" = "main" ]; then
-      # main 合并不再触发 CI；直接查询最近合并 PR 的 head commit（不依赖 merge commit 拓扑）。
+      # main 合并不再触发 CI；按合并时间倒序查询最近合并 PR 的 head commit（不依赖 merge commit 拓扑）。
       local head_oid=""
       while IFS= read -r head_oid; do
         [ -n "$head_oid" ] || continue
@@ -160,8 +160,8 @@ else
           printf '%s\n' "$run_id"
           return 0
         fi
-      done < <(gh pr list --state merged --base main --limit 5 \
-        --json headRefOid --jq '.[].headRefOid' 2>/dev/null || true)
+      done < <(gh pr list --state merged --base main --limit 20 \
+        --json mergedAt,headRefOid --jq 'sort_by(.mergedAt) | reverse | .[].headRefOid' 2>/dev/null || true)
 
       # Fallback for repositories whose local main still records merge commits.
       head_oid=$(git rev-parse --verify --quiet "refs/remotes/origin/main^2" 2>/dev/null || true)

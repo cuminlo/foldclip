@@ -444,7 +444,7 @@ public final class FloatingPanelController {
     private let toast: ToastController
     private let preview: PreviewPopoverController
     private let flyout: GroupFlyoutController
-    var panel: FloatingPanel?
+    private var panel: FloatingPanel?
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var scrollWheelMonitor: Any?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?

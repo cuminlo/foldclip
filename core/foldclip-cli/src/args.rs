@@ -615,11 +615,15 @@ pub(crate) fn sync_only(tokens: &[OsString], command: &str) -> Result<Option<Pat
     .map(|(_, sync_folder)| sync_folder)
 }
 
-pub(crate) fn parse_add(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> {
-    let (literal_mode, tokens) = match tokens.first() {
+fn split_leading_literal(tokens: &[OsString]) -> (bool, &[OsString]) {
+    match tokens.first() {
         Some(token) if token == "--" => (true, &tokens[1..]),
         _ => (false, tokens),
-    };
+    }
+}
+
+pub(crate) fn parse_add(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> {
+    let (literal_mode, tokens) = split_leading_literal(tokens);
     let Some(kind) = tokens.first().and_then(|token| token.to_str()) else {
         return Err("usage: foldclip-cli add <text|file|image> <value> [sync-folder]".to_owned());
     };
@@ -679,10 +683,7 @@ pub(crate) fn parse_add(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>
 }
 
 pub(crate) fn parse_snippets(tokens: &[OsString]) -> Result<(Command, Option<PathBuf>), String> {
-    let (literal_mode, tokens) = match tokens.first() {
-        Some(token) if token == "--" => (true, &tokens[1..]),
-        _ => (false, tokens),
-    };
+    let (literal_mode, tokens) = split_leading_literal(tokens);
     let sub = tokens.first().and_then(|token| token.to_str());
     let rest_after_sub = tokens.get(1..).unwrap_or(&[]);
     let marked_rest = literal_region(rest_after_sub, literal_mode);
