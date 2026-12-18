@@ -38,6 +38,7 @@ import com.foldclip.app.R
 import com.foldclip.app.SettingsUiState
 import com.foldclip.app.core.ConfigDraft
 import com.foldclip.app.core.ConfigField
+import com.foldclip.app.core.ShizukuStatus
 import com.foldclip.app.core.StatsFormatting
 import com.foldclip.app.ui.CoreVersionChip
 import com.foldclip.app.ui.InfoBullet
@@ -56,6 +57,11 @@ fun SettingsTab(
     onRebuildCache: () -> Unit,
     onChangeSyncFolder: () -> Unit,
     onRefreshPermission: () -> Unit,
+    onShizukuEnabledChange: (Boolean) -> Unit,
+    onShizukuAuthorize: () -> Unit,
+    onShizukuReconnect: () -> Unit,
+    onShizukuBlacklistChange: (String) -> Unit,
+    onSaveShizukuBlacklist: () -> Unit,
     recentEvents: List<String>,
     modifier: Modifier = Modifier,
 ) {
@@ -66,6 +72,18 @@ fun SettingsTab(
     val config = state.config
     val draft = state.draft
     val validation = if (config != null && draft != null) draft.validation(config.config.schema) else null
+    val shizuku = state.shizuku
+    val shizukuRuntime = shizuku.runtime
+    val shizukuStatus = stringResource(
+        when (shizukuRuntime.status) {
+            ShizukuStatus.DISABLED -> R.string.settings_shizuku_status_disabled
+            ShizukuStatus.NOT_INSTALLED -> R.string.settings_shizuku_status_not_installed
+            ShizukuStatus.SERVICE_NOT_RUNNING -> R.string.settings_shizuku_status_service_not_running
+            ShizukuStatus.PERMISSION_NOT_GRANTED -> R.string.settings_shizuku_status_permission_not_granted
+            ShizukuStatus.READY -> R.string.settings_shizuku_status_ready
+            ShizukuStatus.API_DEGRADED -> R.string.settings_shizuku_status_degraded
+        },
+    )
 
     Column(
         modifier = modifier
@@ -195,12 +213,95 @@ fun SettingsTab(
 
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(text = stringResource(R.string.settings_shizuku_title), style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = stringResource(R.string.settings_shizuku_enable), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = stringResource(R.string.settings_shizuku_enable_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = shizukuRuntime.enabled, onCheckedChange = onShizukuEnabledChange)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(text = shizukuStatus, positive = shizukuRuntime.status == ShizukuStatus.READY)
+                    if (shizukuRuntime.listening) {
+                        StatusPill(text = stringResource(R.string.settings_shizuku_listening), positive = true)
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onShizukuAuthorize,
+                        enabled = shizukuRuntime.enabled && shizukuRuntime.installed &&
+                            shizukuRuntime.binderRunning && shizukuRuntime.degradedReason == null &&
+                            !shizukuRuntime.permissionGranted,
+                    ) {
+                        Text(stringResource(R.string.settings_shizuku_authorize))
+                    }
+                    OutlinedButton(
+                        onClick = onShizukuReconnect,
+                        enabled = shizukuRuntime.enabled && shizukuRuntime.installed,
+                    ) {
+                        Text(stringResource(R.string.settings_shizuku_reconnect))
+                    }
+                }
+                InfoBullet(text = stringResource(R.string.settings_shizuku_diagnostics_hint))
+                shizukuRuntime.degradedReason?.let { reason ->
+                    Text(
+                        text = stringResource(R.string.settings_shizuku_degraded_reason, reason),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_shizuku_blacklist_title),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                OutlinedTextField(
+                    value = shizuku.blacklistInput,
+                    onValueChange = onShizukuBlacklistChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.settings_shizuku_blacklist_label)) },
+                    placeholder = { Text(stringResource(R.string.settings_shizuku_blacklist_placeholder)) },
+                    minLines = 3,
+                    maxLines = 6,
+                )
+                InfoBullet(text = stringResource(R.string.settings_shizuku_blacklist_hint))
+                OutlinedButton(onClick = onSaveShizukuBlacklist) {
+                    Text(stringResource(R.string.settings_shizuku_save_blacklist))
+                }
+                shizuku.blacklistMessage?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        SectionCard {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text = stringResource(R.string.settings_diagnostics), style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     CoreVersionChip(coreVersion = open.coreVersion)
                     StatusPill(text = stringResource(R.string.settings_app_version, appVersion))
                 }
                 InfoBullet(text = stringResource(R.string.settings_diagnostics_hint))
+                Text(
+                    text = stringResource(R.string.settings_shizuku_diagnostic_line, shizukuStatus),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                shizukuRuntime.degradedReason?.let { reason ->
+                    Text(
+                        text = stringResource(R.string.settings_shizuku_diagnostic_degraded, reason),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (recentEvents.isEmpty()) {
                     Text(
                         text = stringResource(R.string.settings_no_events),
