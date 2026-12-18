@@ -700,7 +700,7 @@ class OverlayBubbleService : Service() {
         val title = TextView(this).apply {
             text = getString(R.string.overlay_panel_title)
             textSize = 17f
-            setTextColor(themeColor(this, android.R.attr.textColorPrimary, 0xFF1F1B16.toInt()))
+            setTextColor(themeColor(context, android.R.attr.textColorPrimary, 0xFF1F1B16.toInt()))
             setTypeface(typeface, Typeface.BOLD)
         }
         header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -754,7 +754,7 @@ class OverlayBubbleService : Service() {
             TextView(this).apply {
                 text = getString(R.string.overlay_panel_loading)
                 textSize = 13f
-                setTextColor(themeColor(this, android.R.attr.textColorSecondary, 0x991F1B16.toInt()))
+                setTextColor(themeColor(context, android.R.attr.textColorSecondary, 0x991F1B16.toInt()))
                 setPadding(dp(8), 0, 0, 0)
             },
         )
@@ -782,7 +782,7 @@ class OverlayBubbleService : Service() {
         val empty = TextView(this).apply {
             text = getString(R.string.overlay_panel_empty)
             textSize = 13f
-            setTextColor(themeColor(this, android.R.attr.textColorSecondary, 0x991F1B16.toInt()))
+            setTextColor(themeColor(context, android.R.attr.textColorSecondary, 0x991F1B16.toInt()))
             gravity = Gravity.CENTER
             visibility = View.GONE
             setPadding(0, dp(20), 0, dp(20))
