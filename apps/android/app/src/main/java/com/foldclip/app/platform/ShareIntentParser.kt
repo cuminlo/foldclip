@@ -2,8 +2,8 @@ package com.foldclip.app.platform
 
 import android.content.Intent
 import android.net.Uri
-import com.foldclip.app.core.SharePayload
 import com.foldclip.app.core.SharePayloadParser
+import com.foldclip.app.core.SharedPayload
 import com.foldclip.app.core.ShareUnsupportedReason
 
 /** Extracts plain-text or image share data from an [Intent] without throwing on malformed extras. */

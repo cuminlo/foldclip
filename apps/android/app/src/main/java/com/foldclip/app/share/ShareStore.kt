@@ -1,10 +1,10 @@
 package com.foldclip.app.share
 
 import android.content.Context
+import com.foldclip.app.core.BoundedReadResult
 import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.core.SharedImage
-import com.foldclip.app.platform.BoundedReadResult
 import com.foldclip.app.platform.ClipboardCapturePipeline
 import com.foldclip.app.platform.readContentUriBounded
 import uniffi.foldclip_ffi.ClipWriteOutcome
