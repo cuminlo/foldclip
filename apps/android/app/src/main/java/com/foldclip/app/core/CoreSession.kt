@@ -81,7 +81,7 @@ sealed interface CoreOpenResult {
 class NativeCoreSession(private val engine: CoreEngine) : CoreSession {
     override val syncFolderPath: String get() = engine.`syncFolderPath`()
     override val cacheDirPath: String get() = engine.`cacheDirPath`()
-    override fun close() = engine.`close`()
+    override fun close() = engine.closeEngine()
 
     override fun historyOverview(): HistoryOverview = engine.`historyOverview`()
     override fun foldGroupClips(groupIndex: UInt): List<ClipSummary> = engine.`foldGroupClips`(groupIndex)

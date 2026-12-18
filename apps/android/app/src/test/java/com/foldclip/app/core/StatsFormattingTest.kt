@@ -6,8 +6,8 @@ import uniffi.foldclip_ffi.DisplayConfig
 import uniffi.foldclip_ffi.HistoryConfig
 import uniffi.foldclip_ffi.SyncConfig
 import uniffi.foldclip_ffi.SyncFolderStats
-import kotlin.test.Test
-import kotlin.test.assertEquals
+import org.junit.Assert.assertEquals
+import org.junit.Test
 
 class StatsFormattingTest {
     @Test
@@ -17,7 +17,7 @@ class StatsFormattingTest {
             pinnedCount = 3u,
             snippetGroupCount = 2u,
             snippetCount = 5u,
-            totalBytes = 1_500u * 1024u * 1024u,
+            totalBytes = 1_500uL * 1024uL * 1024uL,
         )
         assertEquals("历史 12 · 已固定 3 · 片段组 2 · 片段 5 · 1.5 GB", StatsFormatting.summary(stats))
     }

@@ -1,6 +1,5 @@
 package com.foldclip.app.ui.history
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -268,20 +267,8 @@ private fun FoldGroupRow(
                 Text(text = stringResource(if (row.expanded) R.string.history_fold_collapse else R.string.history_fold_expand))
             },
         )
-        AnimatedVisibility(visible = row.expanded) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (row.loading) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                row.clips.forEach { clip ->
-                    ClipRow(
-                        clip = clip,
-                        thumbnails = thumbnails,
-                        actions = actions,
-                        modifier = Modifier.padding(start = 16.dp),
-                    )
-                }
-            }
+        if (row.expanded && row.loading) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
     }
 }
