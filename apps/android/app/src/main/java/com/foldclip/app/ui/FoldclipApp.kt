@@ -15,8 +15,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,6 +62,7 @@ fun FoldclipApp(viewModel: FoldclipViewModel) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val undoLabel = stringResource(R.string.action_undo)
 
     // ON_RESUME re-checks MANAGE_EXTERNAL_STORAGE and reconciles the Sync Folder;
     // ON_START/ON_STOP drive the idle-image-cache trimming window.
@@ -86,10 +89,18 @@ fun FoldclipApp(viewModel: FoldclipViewModel) {
         }
     }
 
-    LaunchedEffect(state.notice) {
+    LaunchedEffect(state.notice, state.undoCapturePath) {
         val notice = state.notice ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(notice)
+        val undoPath = state.undoCapturePath
+        val result = snackbarHostState.showSnackbar(
+            message = notice,
+            actionLabel = if (undoPath != null) undoLabel else null,
+            duration = SnackbarDuration.Short,
+        )
         viewModel.consumeNotice()
+        if (result == SnackbarResult.ActionPerformed && undoPath != null) {
+            viewModel.undoCapturedClip(undoPath)
+        }
     }
 
     val open = state.openStatus as? OpenStatus.Open
