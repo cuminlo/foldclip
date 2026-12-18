@@ -281,7 +281,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/core/target
       ANDROID_NDK_VERSION: "28.2.13676358"
-      CARGO_NDK_VERSION: "3.5.7"
+      CARGO_NDK_VERSION: "4.1.2"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
