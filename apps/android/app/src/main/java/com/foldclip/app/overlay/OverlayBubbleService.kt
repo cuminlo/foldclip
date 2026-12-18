@@ -29,6 +29,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -43,7 +44,7 @@ import androidx.core.app.NotificationCompat
 import com.foldclip.app.MainActivity
 import com.foldclip.app.R
 import com.foldclip.app.capture.captureOutcomeMessage
-import com.foldclip.app.core.ClipKind
+import uniffi.foldclip_ffi.ClipKind
 import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.platform.AndroidClipboardReader
@@ -109,6 +110,7 @@ class OverlayBubbleService : Service() {
     private var clipboardFocusPending = false
     private var clipboardFocusOriginalFlags = 0
     private var clipboardFocusTimeout: Runnable? = null
+    private var clipboardFocusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
     private var dragging = false
     private var longPressFired = false
     private var secondTapCandidate = false
@@ -547,10 +549,11 @@ class OverlayBubbleService : Service() {
             return
         }
         clipboardFocusPending = true
-        val listener = View.OnWindowFocusChangeListener { hasFocus ->
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             if (hasFocus && clipboardFocusPending) completeClipboardReadWithFocus()
         }
-        view.setOnWindowFocusChangeListener(listener)
+        clipboardFocusListener = listener
+        view.viewTreeObserver.addOnWindowFocusChangeListener(listener)
         val timeout = Runnable {
             if (clipboardFocusPending) completeClipboardReadWithFocus()
         }
@@ -572,8 +575,8 @@ class OverlayBubbleService : Service() {
         clipboardFocusPending = false
         clipboardFocusTimeout?.let { mainHandler.removeCallbacks(it) }
         clipboardFocusTimeout = null
+        removeClipboardFocusListener()
         val view = bubbleView
-        view?.setOnWindowFocusChangeListener(null)
         val params = bubbleParams
         if (params != null) params.flags = clipboardFocusOriginalFlags
         view?.isFocusable = false
@@ -585,6 +588,13 @@ class OverlayBubbleService : Service() {
                 disableBubble(OverlayDisabledReason.WindowError)
             }
         }
+    }
+
+    private fun removeClipboardFocusListener() {
+        val listener = clipboardFocusListener ?: return
+        clipboardFocusListener = null
+        val observer = bubbleView?.viewTreeObserver ?: return
+        runCatching { observer.removeOnWindowFocusChangeListener(listener) }
     }
 
     private fun processClipboardContent(content: ClipboardContent) {
@@ -1180,6 +1190,7 @@ class OverlayBubbleService : Service() {
     }
 
     private fun teardownViews() {
+        removeClipboardFocusListener()
         panelJob?.cancel()
         panelJob = null
         panelView?.let { view -> runCatching { windowManager.removeView(view) } }
