@@ -253,7 +253,14 @@ impl FoldclipEngine {
     pub fn reconcile(&self) -> Result<(), FoldclipError> {
         let loaded = SyncConfig::load_from_folder(self.folder.root())?;
         emit_config_warnings(self.listener.as_ref(), &loaded.warnings);
-        let report = self.reconcile_cache(&loaded.config)?;
+        let (report, sync_auto_copy) = {
+            let mut cache = self.lock_cache();
+            let (report, added_history_paths) =
+                cache.reconcile_collecting_history_additions(&self.folder, &loaded.config)?;
+            let candidate = cache.sync_auto_copy_candidate(&added_history_paths)?;
+            (report, candidate)
+        };
+        self.watcher.note_reconcile_completed();
         emit_zone_changes(self.listener.as_ref(), &report);
         emit_sync_auto_copy_candidate(self.listener.as_ref(), sync_auto_copy.as_ref());
         Ok(())

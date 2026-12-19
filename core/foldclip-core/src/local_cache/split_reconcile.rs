@@ -372,8 +372,17 @@ impl<'a> SplitReconcileSession<'a> {
         }
     }
 
-    fn complete(self) -> SplitReconcileOutcome {
-        SplitReconcileOutcome {
+    fn complete(
+        self,
+        evaluate_sync_auto_copy: bool,
+    ) -> Result<SplitReconcileOutcome, FoldclipError> {
+        let sync_auto_copy = if evaluate_sync_auto_copy {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.sync_auto_copy_candidate(&self.added_history_paths)?
+        } else {
+            None
+        };
+        Ok(SplitReconcileOutcome {
             report: self.report,
             aborted_stale: false,
             sync_auto_copy,

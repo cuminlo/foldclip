@@ -347,6 +347,13 @@ impl LocalCache {
         })
     }
 
+    pub(super) fn latest_history_clip(&self) -> Result<Option<ClipSummary>, FoldclipError> {
+        Ok(self
+            .query_zone_clips(ClipZone::History, Some(1), 0)?
+            .into_iter()
+            .next())
+    }
+
     fn query_zone_clips(
         &self,
         zone: ClipZone,
