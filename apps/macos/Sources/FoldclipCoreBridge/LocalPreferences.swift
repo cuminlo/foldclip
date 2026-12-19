@@ -142,7 +142,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public var lastPanelOrigin: PanelOrigin?
     /// Off by default; when enabled, confirming a Clip also sends ⌘V to the previously frontmost app.
     public var autoPasteEnabled: Bool = false
-    /// When enabled, a newly synced Incoming Sync Clip that becomes the latest History Clip is
+    /// When enabled, a newly synced History Clip that becomes the latest History Clip is
     /// written to the system pasteboard. Local-only preference; never stored in `config.toml`.
     public var syncAutoCopyEnabled: Bool = true
     /// Legacy v2 value awaiting one-time sync into `history.move_to_top_on_paste`.

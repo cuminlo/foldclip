@@ -364,12 +364,18 @@ impl<'a> SplitReconcileSession<'a> {
         Ok(())
     }
 
-    fn stale_abort(self) -> SplitReconcileOutcome {
-        SplitReconcileOutcome {
+    fn stale_abort(self) -> Result<SplitReconcileOutcome, FoldclipError> {
+        let sync_auto_copy = if self.added_history_paths.is_empty() {
+            None
+        } else {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.sync_auto_copy_candidate(&self.added_history_paths)?
+        };
+        Ok(SplitReconcileOutcome {
             report: self.report,
             aborted_stale: true,
-            sync_auto_copy: None,
-        }
+            sync_auto_copy,
+        })
     }
 
     fn complete(
@@ -494,7 +500,7 @@ pub(crate) fn reconcile_split_with_hooks(
             return session.complete(false);
         }
         if !session.commit_removal_batch(chunk)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 
@@ -503,7 +509,7 @@ pub(crate) fn reconcile_split_with_hooks(
             return session.complete(false);
         }
         if !session.commit_orphan_sidecars_batch(chunk)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 
@@ -525,7 +531,7 @@ pub(crate) fn reconcile_split_with_hooks(
                     > RECONCILE_BATCH_MAX_INDEXED_BYTES)
         {
             if !session.commit_pending_clip_batch(&mut batch)? {
-                return Ok(session.stale_abort());
+                return session.stale_abort();
             }
             batch_indexed_bytes = 0;
         }
@@ -539,7 +545,7 @@ pub(crate) fn reconcile_split_with_hooks(
             return session.complete(false);
         }
         if !session.commit_pending_clip_batch(&mut batch)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 
@@ -550,7 +556,7 @@ pub(crate) fn reconcile_split_with_hooks(
         }
         let plan = build_snippet_update_plan(folder, &session.tracked, &snapshot)?;
         if !session.commit_snippet_plan(plan, snippet_status.group_meta_changed)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 

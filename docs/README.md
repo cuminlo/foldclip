@@ -22,6 +22,7 @@ English index of Foldclip's technical documentation. The technical documents the
 - [ADR 0007 — Snippet filename follows title](adr/0007-placeholder-snippet-filename-yields-to-title.md)
 - [ADR 0008 — Sequential paste state in client](adr/0008-sequential-paste-state-in-client.md)
 - [ADR 0009 — Stable self-signed macOS identity](adr/0009-stable-self-signed-macos-identity.md)
+- [ADR 0010 — Sync auto-copy candidate from core](adr/0010-sync-auto-copy-candidate-from-core.md)
 
 ## Product and development
 

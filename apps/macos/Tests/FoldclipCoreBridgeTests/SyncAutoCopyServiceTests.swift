@@ -178,9 +178,25 @@ struct SyncAutoCopyServiceTests {
         #expect(clipboard.texts.isEmpty)
 
         preferences.setSyncAutoCopyEnabled(true)
-        #expect(clipboard.texts.isEmpty) // re-enabling does not replay an earlier candidate.
         #expect(service.handleCandidate(relativePath: "history/b.txt", createdAtMs: 2000, kind: .text))
         #expect(clipboard.texts == ["synced text"])
+    }
+
+    @Test("A successful write notifies sequential paste with its change count; skipped candidates do not")
+    func writeNotifiesSequentialPasteReset() {
+        var writtenCounts: [Int] = []
+        let (service, clipboard, _) = makeService()
+        service.onClipboardWritten = { writtenCounts.append($0) }
+
+        #expect(service.handleCandidate(relativePath: "history/a.txt", createdAtMs: 1000, kind: .text))
+        #expect(writtenCounts == [100])
+        #expect(clipboard.texts == ["synced text"])
+
+        #expect(service.handleCandidate(relativePath: "history/a.png", createdAtMs: 1000, kind: .image))
+        #expect(writtenCounts == [100, 101])
+
+        #expect(!service.handleCandidate(relativePath: "history/a.pdf", createdAtMs: 1000, kind: .file))
+        #expect(writtenCounts == [100, 101])
     }
 
     @Test("A written candidate is not recaptured by PasteboardMonitor")

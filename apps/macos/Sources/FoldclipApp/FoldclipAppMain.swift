@@ -101,7 +101,7 @@ final class FoldclipServices {
                 focusRestorer: focusRestorer
             )
         )
-        sequentialPaste = SequentialPasteService(
+        let sequentialPaste = SequentialPasteService(
             store: store,
             autoPaste: autoPaste,
             panel: panel,
@@ -110,6 +110,10 @@ final class FoldclipServices {
             selfWrites: selfWrites,
             notify: { [panel] message in panel.showNotice(message) }
         )
+        self.sequentialPaste = sequentialPaste
+        syncAutoCopy.onClipboardWritten = { [weak sequentialPaste] _ in
+            sequentialPaste?.noteExternalClipboardWrite()
+        }
         hotKeys = GlobalHotKeyManager(
             preferences: preferences,
             handler: Self.handleHotKey(panel: panel, sequentialPaste: sequentialPaste)

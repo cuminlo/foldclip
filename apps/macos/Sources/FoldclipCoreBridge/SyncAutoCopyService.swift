@@ -1,6 +1,6 @@
 import Foundation
 
-/// Writes newly synced Incoming History Clips to the macOS system pasteboard when the local
+/// Writes newly synced History Clips to the macOS system pasteboard when the local
 /// preference is enabled. Core decides which runtime external addition is the newest History
 /// Clip and emits a candidate; this coordinator only loads its payload lazily, protects a newer
 /// local clipboard change, writes the pasteboard with Foldclip's internal marker and registers
@@ -17,6 +17,9 @@ public final class SyncAutoCopyService {
     private let loadText: TextLoader
     private let loadImage: ImageLoader
     private let lastNonSelfChangeObservedAt: @MainActor () -> Date?
+    /// Called after a successful pasteboard write so sequential paste can drop its frozen
+    /// session and restart from the newest history on the next trigger.
+    public var onClipboardWritten: (@MainActor (Int) -> Void)?
 
     public init(
         preferences: @escaping @MainActor () -> LocalPreferences,
@@ -55,18 +58,20 @@ public final class SyncAutoCopyService {
             guard let text = try? loadText(relativePath) else {
                 return false
             }
-            let changeCount = clipboard.write(text: text, markingInternal: true)
-            selfWrites.register(changeCount: changeCount)
-            return true
+            return finishWrite(changeCount: clipboard.write(text: text, markingInternal: true))
         case .image:
             guard let pngData = try? loadImage(relativePath) else {
                 return false
             }
-            let changeCount = clipboard.write(pngData: pngData, markingInternal: true)
-            selfWrites.register(changeCount: changeCount)
-            return true
+            return finishWrite(changeCount: clipboard.write(pngData: pngData, markingInternal: true))
         case .file:
             return false
         }
+    }
+
+    private func finishWrite(changeCount: Int) -> Bool {
+        selfWrites.register(changeCount: changeCount)
+        onClipboardWritten?(changeCount)
+        return true
     }
 }

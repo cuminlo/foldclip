@@ -258,6 +258,27 @@ struct SequentialPasteServiceTests {
         #expect(harness.autoPaste.requests.map(\.text) == ["second", "first", "third"])
     }
 
+    @Test("A sync auto-copy write starts the next trigger from the newest History Clip")
+    func syncAutoCopyWriteRestartsSession() throws {
+        let fixture = try makeStore()
+        defer { fixture.cleanUp() }
+        let store = fixture.store
+        try store.writeText("older")
+        try store.writeText("newer")
+        let harness = Harness(store: store)
+
+        harness.service.trigger()
+        #expect(harness.autoPaste.requests.map(\.text) == ["newer"])
+
+        try store.writeText("synced")
+        harness.snapshot.snapshot.changeCount = 9_999
+        harness.selfWrites.register(changeCount: 9_999)
+        harness.service.noteExternalClipboardWrite()
+        harness.clock.advance(1)
+        harness.service.trigger()
+        #expect(harness.autoPaste.requests.map(\.text) == ["newer", "synced"])
+    }
+
     @Test("Own paste writes do not reset the session; presses 60 s or more apart do")
     func idleAndSelfWriteSessionRules() throws {
         let fixture = try makeStore()
