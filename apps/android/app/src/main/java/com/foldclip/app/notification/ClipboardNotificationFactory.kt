@@ -46,7 +46,7 @@ internal class ClipboardNotificationFactory(private val context: Context) {
             .setContentTitle(context.getString(R.string.notification_bar_title))
             .setContentText(context.getString(R.string.notification_bar_text))
             .setContentIntent(openApp)
-            .setAction(
+            .addAction(
                 R.drawable.ic_tile_capture,
                 context.getString(R.string.notification_bar_action_capture),
                 capture,
