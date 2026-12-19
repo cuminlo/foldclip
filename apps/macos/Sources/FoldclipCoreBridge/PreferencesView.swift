@@ -144,6 +144,13 @@ private struct GeneralTab: View {
                     }
                     .help("重新激活 Foldclip 时会自动刷新权限状态。")
                 }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("同步新增的条目自动写入剪贴板", isOn: model.preferences.preferenceBinding(\.syncAutoCopyEnabled))
+                    Text("其他设备同步到本机、并成为最新历史条目的条目会自动写入系统剪贴板，可直接按 ⌘V 粘贴；不会自动发送粘贴快捷键。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             ErrorFooter(model: model)
         }

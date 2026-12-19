@@ -1,7 +1,7 @@
 //! Engine state-change events, the listener callback interface and event dispatchers.
 
 use crate::config::ConfigWarning;
-use crate::local_cache::ReconcileReport;
+use crate::local_cache::{ReconcileReport, SyncAutoCopyCandidate};
 
 /// State-change event dispatched by the core engine after `Local Cache` updates or configuration
 /// warnings are detected.
@@ -48,6 +48,19 @@ pub enum CoreEvent {
         /// Human-readable description of the fallback behavior.
         message: String,
     },
+    /// A newly synced `History Clip` became the newest history item during a runtime `Reconcile`.
+    ///
+    /// Only emitted by runtime `Reconcile` paths when the newest `History Clip` in history order
+    /// is one of the clips added in that batch. Never emitted for startup baselines, local writes,
+    /// External Import, pin/delete/GC, or `File Clip`s.
+    SyncAutoCopyCandidate {
+        /// Path relative to the `Sync Folder` root (POSIX `/` separators).
+        relative_path: String,
+        /// Creation timestamp recorded for the candidate, in Unix milliseconds.
+        created_at_ms: i64,
+        /// Payload kind (`Text` or `Image`); `File` is never emitted.
+        kind: crate::model::ClipKind,
+    },
 }
 
 /// Callback interface for core state-change events.
@@ -85,6 +98,20 @@ pub fn emit_zone_changes(listener: &dyn CoreEventListener, report: &ReconcileRep
             added: report.snippets_added,
             updated: report.snippets_updated,
             removed: report.snippets_removed,
+        });
+    }
+}
+
+/// Dispatches [`CoreEvent::SyncAutoCopyCandidate`] when a runtime `Reconcile` produced one.
+pub fn emit_sync_auto_copy_candidate(
+    listener: &dyn CoreEventListener,
+    candidate: Option<&SyncAutoCopyCandidate>,
+) {
+    if let Some(candidate) = candidate {
+        listener.on_event(CoreEvent::SyncAutoCopyCandidate {
+            relative_path: candidate.relative_path.clone(),
+            created_at_ms: candidate.created_at_ms,
+            kind: candidate.kind,
         });
     }
 }

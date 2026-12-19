@@ -132,6 +132,9 @@ public final class FoldclipStore {
     public private(set) var lastMemoryTrimDate: Date?
     public private(set) var cachedImageCount = 0
 
+    /// Called on the main actor for each runtime external addition candidate emitted by core.
+    @ObservationIgnored
+    public var onSyncAutoCopyCandidate: ((_ relativePath: String, _ createdAtMs: Int64, _ kind: ClipKind) -> Void)?
     @ObservationIgnored private var engine: CoreEngine?
     @ObservationIgnored private let eventRelay = CoreEventRelay()
     @ObservationIgnored private let imageCache = ImageDataCache()
@@ -544,9 +547,13 @@ public final class FoldclipStore {
                 if !configWarnings.contains(warning) {
                     configWarnings.append(warning)
                 }
+            case .syncAutoCopyCandidate(let relativePath, let createdAtMs, let kind):
+                onSyncAutoCopyCandidate?(relativePath, createdAtMs, kind)
             }
         }
-        scheduleRefresh()
+        if needsOverviewRefresh || needsSnippetRefresh {
+            scheduleRefresh()
+        }
     }
 
     private func scheduleRefresh() {

@@ -253,15 +253,18 @@ struct PasteboardMonitorTests {
         applications: StubApplicationProvider = StubApplicationProvider(),
         preferences: @escaping @MainActor () -> LocalPreferences = { LocalPreferences() },
         pollingInterval: TimeInterval = PasteboardMonitor.defaultPollingInterval,
+        selfWrites: SelfWriteRegistry = SelfWriteRegistry(),
+        now: @escaping () -> Date = { Date() },
         onCapture: @escaping @MainActor (PasteboardCapture) -> Void = { _ in }
     ) -> PasteboardMonitor {
         PasteboardMonitor(
             snapshotProvider: provider,
             applicationProvider: applications,
-            filter: PasteboardFilter(selfWrites: SelfWriteRegistry()),
+            filter: PasteboardFilter(selfWrites: selfWrites),
             preferences: preferences,
             deviceName: { "Test Mac" },
             pollingInterval: pollingInterval,
+            now: now,
             onCapture: onCapture
         )
     }
@@ -340,6 +343,55 @@ struct PasteboardMonitorTests {
         prefs.recordDeviceName = true
         provider.snapshot = StubPasteboardSnapshot.text("z", changeCount: 3)
         #expect(monitor.pollOnce() == .captured(.text("z", defaultSidecar)))
+    }
+
+    @Test("Non-self changes record their observation time; self writes do not")
+    func nonSelfChangeObservationTimestamps() {
+        let selfWrites = SelfWriteRegistry()
+        let provider = StubSnapshotProvider(
+            StubPasteboardSnapshot(
+                changeCount: 1,
+                typeIdentifiers: [PasteboardTypeIdentifier.internalMarker, PasteboardTypeIdentifier.plainText],
+                strings: [PasteboardTypeIdentifier.plainText: "own write"]
+            )
+        )
+        var now = Date(timeIntervalSince1970: 100)
+        let monitor = makeMonitor(
+            provider: provider,
+            selfWrites: selfWrites,
+            now: { now }
+        )
+
+        #expect(monitor.lastNonSelfChangeObservedAt == nil)
+        #expect(monitor.pollOnce() == .ignored(.internalWrite))
+        #expect(monitor.lastNonSelfChangeObservedAt == nil)
+
+        // A filtered local change still counts as local pasteboard activity.
+        now = Date(timeIntervalSince1970: 200)
+        provider.snapshot = StubPasteboardSnapshot(
+            changeCount: 2,
+            typeIdentifiers: [SensitivePasteboardMarker.concealed, PasteboardTypeIdentifier.plainText],
+            strings: [PasteboardTypeIdentifier.plainText: "secret"]
+        )
+        #expect(monitor.pollOnce() == .ignored(.sensitiveMarker(SensitivePasteboardMarker.concealed)))
+        #expect(monitor.lastNonSelfChangeObservedAt == Date(timeIntervalSince1970: 200))
+
+        // Captured changes also advance the timestamp, and repeats do not.
+        now = Date(timeIntervalSince1970: 300)
+        provider.snapshot = StubPasteboardSnapshot.text("local clip", changeCount: 3)
+        #expect(monitor.pollOnce() == .captured(.text("local clip", defaultSidecar)))
+        #expect(monitor.lastNonSelfChangeObservedAt == Date(timeIntervalSince1970: 300))
+
+        now = Date(timeIntervalSince1970: 400)
+        #expect(monitor.pollOnce() == .unchanged)
+        #expect(monitor.lastNonSelfChangeObservedAt == Date(timeIntervalSince1970: 300))
+
+        // A registered self-write change count is not local user activity either.
+        now = Date(timeIntervalSince1970: 500)
+        selfWrites.register(changeCount: 4)
+        provider.snapshot = StubPasteboardSnapshot.text("registered write", changeCount: 4)
+        #expect(monitor.pollOnce() == .ignored(.registeredChangeCount))
+        #expect(monitor.lastNonSelfChangeObservedAt == Date(timeIntervalSince1970: 300))
     }
 
     @Test("PasteboardMonitor resolves and caches the device name once across polls")

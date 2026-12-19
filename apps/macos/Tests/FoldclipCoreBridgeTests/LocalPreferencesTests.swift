@@ -19,6 +19,7 @@ struct LocalPreferencesTests {
         #expect(prefs.lastPanelOrigin == nil)
         #expect(PanelPositionMode.allCases.contains(.rememberLastPosition))
         #expect(prefs.autoPasteEnabled == false)
+        #expect(prefs.syncAutoCopyEnabled == true)
         #expect(!prefs.hasPendingPromoteOnPasteMigration)
         #expect(prefs.includeSnippetsInHistorySearch == false)
         #expect(prefs.plainNumberKeySelectionEnabled == false)
@@ -55,6 +56,7 @@ struct LocalPreferencesTests {
         prefs.panelPositionMode = .rememberLastPosition
         prefs.lastPanelOrigin = PanelOrigin(x: 120.5, y: 340.25)
         prefs.autoPasteEnabled = true
+        prefs.syncAutoCopyEnabled = false
         prefs.includeSnippetsInHistorySearch = true
         prefs.plainNumberKeySelectionEnabled = true
         prefs.theme = .dark
@@ -88,6 +90,7 @@ struct LocalPreferencesTests {
         #expect(prefs.customSyncFolderPath == nil)
         #expect(prefs.hotkeys == HotkeyBindings())
         #expect(prefs.autoPasteEnabled)
+        #expect(prefs.syncAutoCopyEnabled)
         #expect(prefs.blockedBundleIdentifiers == ["Com.Example.App"])
         #expect(prefs.lastPanelOrigin == nil)
 
@@ -174,6 +177,7 @@ struct LocalPreferencesTests {
         store.setCustomSyncFolderPath("~/Sync/foldclip")
         store.setPanelPositionMode(.rememberLastPosition)
         store.setLastPanelOrigin(PanelOrigin(CGPoint(x: 420, y: 260)))
+        store.setSyncAutoCopyEnabled(false)
 
         let reloaded = LocalPreferencesStore(defaults: defaults)
         #expect(reloaded.preferences == store.preferences)
@@ -182,6 +186,7 @@ struct LocalPreferencesTests {
         #expect(reloaded.preferences.panelPositionMode == .rememberLastPosition)
         #expect(reloaded.preferences.lastPanelOrigin == PanelOrigin(x: 420, y: 260))
         #expect(reloaded.preferences.lastPanelOrigin?.cgPoint == CGPoint(x: 420, y: 260))
+        #expect(reloaded.preferences.syncAutoCopyEnabled == false)
 
         // Non-finite coordinates must be ignored.
         reloaded.setLastPanelOrigin(PanelOrigin(x: .nan, y: 100))
@@ -191,6 +196,7 @@ struct LocalPreferencesTests {
         #expect(reloaded.preferences == LocalPreferences())
         #expect(reloaded.preferences.panelPositionMode == .followCursor)
         #expect(reloaded.preferences.lastPanelOrigin == nil)
+        #expect(reloaded.preferences.syncAutoCopyEnabled == true)
         #expect(LocalPreferencesStore(defaults: suite.defaults).preferences == LocalPreferences())
     }
 

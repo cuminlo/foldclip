@@ -142,6 +142,9 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
     public var lastPanelOrigin: PanelOrigin?
     /// Off by default; when enabled, confirming a Clip also sends ⌘V to the previously frontmost app.
     public var autoPasteEnabled: Bool = false
+    /// When enabled, a newly synced Incoming Sync Clip that becomes the latest History Clip is
+    /// written to the system pasteboard. Local-only preference; never stored in `config.toml`.
+    public var syncAutoCopyEnabled: Bool = true
     /// Legacy v2 value awaiting one-time sync into `history.move_to_top_on_paste`.
     var legacyPromoteOnPaste: Bool?
     public var hasPendingPromoteOnPasteMigration: Bool {
@@ -165,7 +168,7 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, customSyncFolderPath, hotkeys, panelPositionMode, lastPanelOrigin
-        case autoPasteEnabled
+        case autoPasteEnabled, syncAutoCopyEnabled
         case legacyPromoteOnPaste = "promoteOnPaste"
         case includeSnippetsInHistorySearch, plainNumberKeySelectionEnabled
         case showShortcutHints
@@ -195,6 +198,9 @@ public struct LocalPreferences: Codable, Equatable, Hashable, Sendable {
         }
         if let enabled: Bool = value(.autoPasteEnabled) {
             autoPasteEnabled = enabled
+        }
+        if let syncAutoCopy: Bool = value(.syncAutoCopyEnabled) {
+            syncAutoCopyEnabled = syncAutoCopy
         }
         if let include: Bool = value(.includeSnippetsInHistorySearch) {
             includeSnippetsInHistorySearch = include
@@ -330,6 +336,10 @@ public final class LocalPreferencesStore {
 
     public func setTheme(_ theme: Theme) {
         update { $0.theme = theme }
+    }
+
+    public func setSyncAutoCopyEnabled(_ enabled: Bool) {
+        update { $0.syncAutoCopyEnabled = enabled }
     }
 
     public func setPanelPositionMode(_ mode: PanelPositionMode) {

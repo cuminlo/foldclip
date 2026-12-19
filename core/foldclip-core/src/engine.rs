@@ -12,7 +12,10 @@ use crate::clip::{
 };
 use crate::config::{ConfigLoadResult, SyncConfig};
 use crate::error::FoldclipError;
-use crate::event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
+use crate::event::{
+    emit_config_warnings, emit_sync_auto_copy_candidate, emit_zone_changes, CoreEvent,
+    CoreEventListener,
+};
 use crate::external_import::{ExternalImportReport, ExternalImportRequest, ExternalImportSession};
 use crate::local_cache::{
     is_local_file_clip_path, run_gc_split, ClearHistoryReport, GcReport, HistoryOverview,
@@ -252,6 +255,7 @@ impl FoldclipEngine {
         emit_config_warnings(self.listener.as_ref(), &loaded.warnings);
         let report = self.reconcile_cache(&loaded.config)?;
         emit_zone_changes(self.listener.as_ref(), &report);
+        emit_sync_auto_copy_candidate(self.listener.as_ref(), sync_auto_copy.as_ref());
         Ok(())
     }
 

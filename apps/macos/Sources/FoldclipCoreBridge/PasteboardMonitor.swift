@@ -143,12 +143,16 @@ public final class PasteboardMonitor {
     @ObservationIgnored private let deviceName: () -> String?
     @ObservationIgnored private var cachedDeviceName: String??
     @ObservationIgnored private let pollingInterval: TimeInterval
+    @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let onCapture: @MainActor (PasteboardCapture) -> Void
     @ObservationIgnored private var pollingTask: Task<Void, Never>?
 
     public private(set) var isRunning = false
     /// The last `changeCount` that was examined; `nil` until the first poll or `start()`.
     public private(set) var lastProcessedChangeCount: Int?
+    /// When the monitor last observed a pasteboard change not written by Foldclip itself.
+    /// Includes changes filtered out before ingestion (sensitive markers, blocked apps, …).
+    public private(set) var lastNonSelfChangeObservedAt: Date?
 
     public init(
         snapshotProvider: any PasteboardSnapshotProviding,
@@ -157,6 +161,7 @@ public final class PasteboardMonitor {
         preferences: @escaping @MainActor () -> LocalPreferences,
         deviceName: @escaping () -> String? = { Host.current().localizedName },
         pollingInterval: TimeInterval = PasteboardMonitor.defaultPollingInterval,
+        now: @escaping () -> Date = { Date() },
         onCapture: @escaping @MainActor (PasteboardCapture) -> Void
     ) {
         self.snapshotProvider = snapshotProvider
@@ -165,6 +170,7 @@ public final class PasteboardMonitor {
         self.preferences = preferences
         self.deviceName = deviceName
         self.pollingInterval = Self.clampPollingInterval(pollingInterval)
+        self.now = now
         self.onCapture = onCapture
     }
 
@@ -207,8 +213,15 @@ public final class PasteboardMonitor {
         )
         switch filter.decide(snapshot, context: context) {
         case .ignored(let reason):
+            switch reason {
+            case .internalWrite, .registeredChangeCount:
+                break
+            default:
+                lastNonSelfChangeObservedAt = now()
+            }
             return .ignored(reason)
         case .captured(let capture):
+            lastNonSelfChangeObservedAt = now()
             onCapture(capture)
             return .captured(capture)
         }

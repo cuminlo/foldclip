@@ -16,6 +16,8 @@ object CoreEventFormatter {
             "检测到冲突副本：${event.relativePath} · ${event.message}"
         is CoreEvent.ConfigWarning ->
             "配置提示（${event.`field`}）：${event.message}"
+        is CoreEvent.SyncAutoCopyCandidate ->
+            "同步候选条目：${event.relativePath} · ${event.kind}"
     }
 }
 

@@ -34,6 +34,11 @@ class CoreEventFormatterTest {
                 CoreEvent.ConfigWarning("theme", "unknown value"),
             ).contains("theme"),
         )
+        assertTrue(
+            CoreEventFormatter.describe(
+                CoreEvent.SyncAutoCopyCandidate("history/a.txt", 42L, ClipKind.TEXT),
+            ).contains("history/a.txt"),
+        )
     }
 
     @Test

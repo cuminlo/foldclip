@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foldclip_core::{
-    atomic_write, pin_clip, write_text_history_clip, ClipWriteOutcome, CoreEvent,
+    atomic_write, pin_clip, write_text_history_clip, ClipKind, ClipWriteOutcome, CoreEvent,
     CoreEventListener, FileWatcher, LocalCache, SidecarOption, SyncConfig, SyncFolder,
     WriteClipOptions,
 };
@@ -119,6 +119,17 @@ fn next_matching(env: &WatcherEnv, mut predicate: impl FnMut(&CoreEvent) -> bool
     }
 }
 
+fn assert_text_candidate(event: CoreEvent, relative_path: &str, created_at_ms: i64) {
+    assert_eq!(
+        event,
+        CoreEvent::SyncAutoCopyCandidate {
+            relative_path: relative_path.to_owned(),
+            created_at_ms,
+            kind: ClipKind::Text,
+        }
+    );
+}
+
 #[test]
 fn watcher_debounces_bursts_with_sliding_window() {
     let env = WatcherEnv::start();
@@ -127,7 +138,7 @@ fn watcher_debounces_bursts_with_sliding_window() {
     std::thread::sleep(Duration::from_millis(80));
     let _second = write_history_clip(&env.folder, "second clip", BASE_TS_MS + 1000);
     std::thread::sleep(Duration::from_millis(80));
-    let _third = write_history_clip(&env.folder, "third clip", BASE_TS_MS + 2000);
+    let third_path = write_history_clip(&env.folder, "third clip", BASE_TS_MS + 2000);
 
     assert_eq!(
         env.next_event(EVENT_TIMEOUT),
@@ -153,6 +164,7 @@ fn watcher_emits_history_add_modify_and_delete_events() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &relative_path, BASE_TS_MS);
 
     atomic_write(
         &env.folder.root().join(&relative_path),
@@ -167,6 +179,7 @@ fn watcher_emits_history_add_modify_and_delete_events() {
             removed: 0,
         }
     );
+    env.assert_no_event(Duration::from_millis(200));
 
     fs::remove_file(env.folder.root().join(&relative_path)).expect("delete clip");
     assert_eq!(
@@ -177,6 +190,7 @@ fn watcher_emits_history_add_modify_and_delete_events() {
             removed: 1,
         }
     );
+    env.assert_no_event(Duration::from_millis(200));
 }
 
 #[test]
@@ -192,6 +206,7 @@ fn watcher_emits_pinned_and_snippets_events() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &relative_path, BASE_TS_MS);
 
     let moved = pin_clip(
         &env.folder,
@@ -254,6 +269,7 @@ fn watcher_self_write_guard_suppresses_engine_writes_until_external_change() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &relative_path, BASE_TS_MS);
 
     atomic_write(
         &env.folder.root().join(&relative_path),
@@ -279,6 +295,7 @@ fn watcher_self_write_guard_suppresses_engine_writes_until_external_change() {
             removed: 0,
         }
     );
+    env.assert_no_event(Duration::from_millis(200));
 }
 
 #[test]
@@ -390,7 +407,7 @@ fn watcher_emits_config_warning_on_startup_and_config_change() {
 #[test]
 fn watcher_request_reconcile_returns_immediately_and_indexes_changes() {
     let env = WatcherEnv::start();
-    let _clip = write_history_clip(&env.folder, "requested background clip", BASE_TS_MS);
+    let clip = write_history_clip(&env.folder, "requested background clip", BASE_TS_MS);
 
     let start = Instant::now();
     env.watcher.request_reconcile();
@@ -407,4 +424,5 @@ fn watcher_request_reconcile_returns_immediately_and_indexes_changes() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &clip, BASE_TS_MS);
 }

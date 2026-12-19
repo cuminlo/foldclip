@@ -18,7 +18,10 @@ use crate::clip::{
 };
 use crate::config::SyncConfig;
 use crate::error::FoldclipError;
-use crate::event::{emit_config_warnings, emit_zone_changes, CoreEvent, CoreEventListener};
+use crate::event::{
+    emit_config_warnings, emit_sync_auto_copy_candidate, emit_zone_changes, CoreEvent,
+    CoreEventListener,
+};
 #[cfg(not(test))]
 use crate::local_cache::reconcile_split;
 #[cfg(test)]
@@ -635,6 +638,7 @@ impl WorkerContext {
 
         if let Ok(outcome) = reconcile_result {
             emit_zone_changes(self.listener.as_ref(), &outcome.report);
+            emit_sync_auto_copy_candidate(self.listener.as_ref(), outcome.sync_auto_copy.as_ref());
             for warning in &outcome.report.warnings {
                 if warning.kind == ReconcileWarningKind::ConflictSnippet
                     && pending_touches(pending_rel_paths, &warning.relative_path)

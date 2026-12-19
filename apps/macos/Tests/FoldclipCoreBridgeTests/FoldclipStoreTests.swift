@@ -177,6 +177,47 @@ struct FoldclipStoreTests {
         #expect(store.stats?.historyCount == 2)
     }
 
+    @Test("Sync auto-copy candidates reach the store callback only for runtime external clips")
+    func syncAutoCopyCandidatesOnlyForRuntimeExternalClips() async throws {
+        let fixture = try makeFixture()
+        let baseline = fixture.folderA.appendingPathComponent("history/2026-01-01/010203000_feedface.txt")
+        try FileManager.default.createDirectory(at: baseline.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("startup baseline".utf8).write(to: baseline)
+
+        let store = try FoldclipStore(preferencesStore: fixture.preferences, cacheDirectory: fixture.cache)
+        defer { cleanUp(fixture, store) }
+        var candidates: [(path: String, createdAtMs: Int64, kind: ClipKind)] = []
+        store.onSyncAutoCopyCandidate = { path, createdAtMs, kind in
+            candidates.append((path, createdAtMs, kind))
+        }
+
+        try store.reconcile()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(candidates.isEmpty)
+        #expect(try store.search("startup baseline").clips.count == 1)
+
+        let external = fixture.folderA.appendingPathComponent("history/2026-01-02/030405000_deadbeef.txt")
+        try FileManager.default.createDirectory(at: external.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("runtime synced drop".utf8).write(to: external)
+        try store.reconcile()
+        for _ in 0..<200 where candidates.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try store.search("runtime synced drop").clips.count == 1)
+        #expect(
+            store.overview?.visibleHistory.map(\.relativePath)
+                .contains("history/2026-01-02/030405000_deadbeef.txt") == true
+        )
+        #expect(candidates.count == 1)
+        #expect(candidates.first?.path == "history/2026-01-02/030405000_deadbeef.txt")
+        #expect(candidates.first?.createdAtMs == 1_767_323_045_000)
+        #expect(candidates.first?.kind == .text)
+
+        try store.writeText("local clip")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(candidates.count == 1)
+    }
+
     @Test("Background requestReconcile and system wake notification index external changes without blocking")
     func backgroundRequestReconcileAndWakeObserver() async throws {
         let fixture = try makeFixture()

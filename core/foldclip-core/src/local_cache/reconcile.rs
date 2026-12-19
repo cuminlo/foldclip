@@ -277,10 +277,21 @@ impl LocalCache {
         folder: &SyncFolder,
         config: &SyncConfig,
     ) -> Result<ReconcileReport, FoldclipError> {
+        self.reconcile_collecting_history_additions(folder, config)
+            .map(|(report, _)| report)
+    }
+
+    /// Reconciles and returns the newly added `History Clip` relative paths alongside the report.
+    pub(crate) fn reconcile_collecting_history_additions(
+        &mut self,
+        folder: &SyncFolder,
+        config: &SyncConfig,
+    ) -> Result<(ReconcileReport, Vec<String>), FoldclipError> {
         let tracked = self.load_tracked_entries()?;
         let snapshot = scan_disk_snapshot(folder)?;
 
         let mut report = ReconcileReport::default();
+        let mut added_history_paths = Vec::new();
 
         // Phase 1: Classify clips purely from stat + paired sidecar stat (no file reads).
         let classification = classify_clip_changes(&tracked, &snapshot, &mut report);
@@ -334,7 +345,7 @@ impl LocalCache {
                 self.thumbnails_backfilled = true;
             }
             self.bump_mutation_generation();
-            return Ok(report);
+            return Ok((report, added_history_paths));
         }
 
         // Phase 3: Execute all reads and mutations inside one SQLite transaction, streaming one
@@ -379,6 +390,9 @@ impl LocalCache {
                     } else {
                         report.clips_added += 1;
                         record_added_zone(&mut report, &item.rel_path);
+                        if !clip_is_pinned(&item.rel_path) {
+                            added_history_paths.push(item.rel_path.clone());
+                        }
                     }
                     next_tracked.insert(
                         item.rel_path,
@@ -460,7 +474,7 @@ impl LocalCache {
             }
         }
 
-        Ok(report)
+        Ok((report, added_history_paths))
     }
 
     pub(super) fn load_snippet_group_ids(&self) -> Result<HashSet<String>, FoldclipError> {
@@ -649,7 +663,7 @@ fn truncate_for_index(text: &str) -> String {
     out
 }
 
-fn clip_is_pinned(rel_path: &str) -> bool {
+pub(super) fn clip_is_pinned(rel_path: &str) -> bool {
     rel_path
         .strip_prefix(PINNED_DIR_NAME)
         .is_some_and(|rest| rest.starts_with('/'))

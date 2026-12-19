@@ -828,6 +828,15 @@ pub enum CoreEvent {
         /// Human-readable description of the fallback.
         message: String,
     },
+    /// A newly synced `History Clip` became the newest history item during a runtime `Reconcile`.
+    SyncAutoCopyCandidate {
+        /// Path relative to the `Sync Folder` root (POSIX `/` separators).
+        relative_path: String,
+        /// Creation timestamp recorded for the candidate, in Unix milliseconds.
+        created_at_ms: i64,
+        /// Payload kind (`Text` or `Image`); `File` is never emitted.
+        kind: ClipKind,
+    },
 }
 
 impl From<fc::CoreEvent> for CoreEvent {
@@ -870,6 +879,15 @@ impl From<fc::CoreEvent> for CoreEvent {
             fc::CoreEvent::ConfigWarning { field, message } => {
                 Self::ConfigWarning { field, message }
             }
+            fc::CoreEvent::SyncAutoCopyCandidate {
+                relative_path,
+                created_at_ms,
+                kind,
+            } => Self::SyncAutoCopyCandidate {
+                relative_path,
+                created_at_ms,
+                kind: kind.into(),
+            },
         }
     }
 }
