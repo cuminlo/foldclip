@@ -4,12 +4,13 @@ use std::fs;
 
 use foldclip_core::{
     atomic_write, create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
-    list_snippet_groups, parse_snippet_content, read_snippet, render_snippet_content,
-    scan_snippets, update_snippet, update_snippet_group, write_folder_metadata,
-    CreateSnippetGroupRequest, CreateSnippetRequest, FoldclipError, OrderUpdate,
-    SnippetFrontmatter, SnippetGroupMetadata, SnippetRenderInput, SnippetWarningKind, SyncFolder,
-    UpdateSnippetGroupRequest, UpdateSnippetRequest, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME,
-    PLACEHOLDER_SNIPPET_TITLE, UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
+    list_snippet_groups, list_snippets, move_snippet, move_snippet_group, parse_snippet_content,
+    read_snippet, render_snippet_content, scan_snippets, update_snippet, update_snippet_group,
+    write_folder_metadata, CreateSnippetGroupRequest, CreateSnippetRequest, FoldclipError,
+    OrderUpdate, SnippetFrontmatter, SnippetGroupMetadata, SnippetGroupMove, SnippetMove,
+    SnippetRenderInput, SnippetWarningKind, SyncFolder, UpdateSnippetGroupRequest,
+    UpdateSnippetRequest, DEFAULT_SORT_ORDER, FOLDER_META_FILE_NAME, PLACEHOLDER_SNIPPET_TITLE,
+    UNCATEGORIZED_GROUP_ID, UNCATEGORIZED_GROUP_NAME,
 };
 use tempfile::TempDir;
 
@@ -1002,4 +1003,242 @@ fn update_group_clear_order_handles_target_collision_and_nested_parent_prefix() 
     assert_eq!(nested_cleared.dir_name, "01_parent/child");
     assert!(folder.snippets_dir().join("01_parent/child").is_dir());
     assert!(!folder.snippets_dir().join("01_parent/02_child").exists());
+}
+
+#[test]
+fn move_snippet_adjacent_swaps_explicit_orders_and_preserves_enabled_state() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("work"))
+        .expect("create group");
+    let make = |title: &str, order: i32, enabled: bool| {
+        let mut req = CreateSnippetRequest::new(&group.id, title, format!("body {title}"));
+        req.order = Some(order);
+        req.enabled = enabled;
+        create_snippet(&folder, &req).expect("create snippet")
+    };
+    let a = make("Alpha", 1, false);
+    let b = make("Beta", 2, true);
+    let _c = make("Gamma", 3, true);
+
+    let outcome = move_snippet(
+        &folder,
+        &SnippetMove {
+            group_id: group.id.clone(),
+            relative_path: a.summary.relative_path.clone(),
+            from_index: 0,
+            to_index: 1,
+        },
+    )
+    .expect("swap alpha and beta");
+
+    // Both swapped files are rewritten in place; without a title in the request nothing renames.
+    assert!(outcome.deleted_relative_paths.is_empty());
+    for rewritten in [&a.summary.relative_path, &b.summary.relative_path] {
+        assert!(outcome.written_relative_paths.contains(rewritten));
+    }
+    let snippets = list_snippets(&folder).expect("list snippets");
+    assert_eq!(
+        snippets
+            .iter()
+            .map(|s| (s.summary.title.as_str(), s.summary.order, s.summary.enabled))
+            .collect::<Vec<_>>(),
+        vec![("Beta", 1, true), ("Alpha", 2, false), ("Gamma", 3, true)]
+    );
+    assert_eq!(snippets[1].body, "body Alpha");
+}
+
+#[test]
+fn move_snippet_non_adjacent_reindexes_ties_and_same_index_is_noop() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("work"))
+        .expect("create group");
+    for title in ["Alpha", "Beta", "Gamma"] {
+        create_snippet(
+            &folder,
+            &CreateSnippetRequest::new(&group.id, title, format!("body {title}")),
+        )
+        .expect("create tied snippet");
+    }
+
+    let gamma_path = "snippets/work/Gamma.md";
+    let same = move_snippet(
+        &folder,
+        &SnippetMove {
+            group_id: group.id.clone(),
+            relative_path: gamma_path.to_owned(),
+            from_index: 2,
+            to_index: 2,
+        },
+    )
+    .expect("same index is a no-op");
+    assert!(same.written_relative_paths.is_empty());
+    assert!(same.deleted_relative_paths.is_empty());
+
+    move_snippet(
+        &folder,
+        &SnippetMove {
+            group_id: group.id.clone(),
+            relative_path: gamma_path.to_owned(),
+            from_index: 2,
+            to_index: 0,
+        },
+    )
+    .expect("move gamma to front");
+
+    let snippets = list_snippets(&folder).expect("list snippets");
+    assert_eq!(
+        snippets
+            .iter()
+            .map(|s| (s.summary.title.as_str(), s.summary.order))
+            .collect::<Vec<_>>(),
+        vec![("Gamma", 0), ("Alpha", 1), ("Beta", 2)]
+    );
+    assert_eq!(snippets[0].body, "body Gamma");
+}
+
+#[test]
+fn move_snippet_validates_membership_bounds_paths_and_stale_indexes() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let first_group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("one"))
+        .expect("create first group");
+    let second_group = create_snippet_group(&folder, &CreateSnippetGroupRequest::new("two"))
+        .expect("create second group");
+    let snippet = create_snippet(
+        &folder,
+        &CreateSnippetRequest::new(&first_group.id, "Alpha", "body"),
+    )
+    .expect("create snippet");
+
+    let stale = move_snippet(
+        &folder,
+        &SnippetMove {
+            group_id: first_group.id.clone(),
+            relative_path: snippet.summary.relative_path.clone(),
+            from_index: 1,
+            to_index: 0,
+        },
+    )
+    .expect_err("stale from_index rejected");
+    assert!(matches!(stale, FoldclipError::InvalidInput(_)));
+
+    let out_of_bounds = move_snippet(
+        &folder,
+        &SnippetMove {
+            group_id: first_group.id.clone(),
+            relative_path: snippet.summary.relative_path.clone(),
+            from_index: 0,
+            to_index: 1,
+        },
+    )
+    .expect_err("out of bounds rejected");
+    assert!(matches!(out_of_bounds, FoldclipError::InvalidInput(_)));
+
+    let wrong_group = move_snippet(
+        &folder,
+        &SnippetMove {
+            group_id: second_group.id.clone(),
+            relative_path: snippet.summary.relative_path.clone(),
+            from_index: 0,
+            to_index: 0,
+        },
+    )
+    .expect_err("membership validated");
+    assert!(matches!(wrong_group, FoldclipError::NotFound(_)));
+
+    let bad_path = move_snippet(
+        &folder,
+        &SnippetMove {
+            group_id: first_group.id.clone(),
+            relative_path: "snippets/../escape.md".to_owned(),
+            from_index: 0,
+            to_index: 0,
+        },
+    )
+    .expect_err("malformed path rejected");
+    assert!(matches!(bad_path, FoldclipError::InvalidPath(_)));
+}
+
+#[test]
+fn move_snippet_group_validates_and_reorders_reorderable_groups_only() {
+    let temp = TempDir::new().expect("create temp dir");
+    let folder = SyncFolder::init(temp.path()).expect("init sync folder");
+    let one = create_snippet_group(
+        &folder,
+        &CreateSnippetGroupRequest {
+            name: "One".to_owned(),
+            order: Some(1),
+            enabled: true,
+        },
+    )
+    .expect("create one");
+    let two = create_snippet_group(
+        &folder,
+        &CreateSnippetGroupRequest {
+            name: "Two".to_owned(),
+            order: Some(2),
+            enabled: false,
+        },
+    )
+    .expect("create two");
+    create_snippet_group(&folder, &CreateSnippetGroupRequest::new("Three")).expect("create three");
+
+    let uncategorized = move_snippet_group(
+        &folder,
+        &SnippetGroupMove {
+            group_id: UNCATEGORIZED_GROUP_ID.to_owned(),
+            from_index: 0,
+            to_index: 0,
+        },
+    )
+    .expect_err("uncategorized group is fixed");
+    assert!(matches!(uncategorized, FoldclipError::InvalidInput(_)));
+
+    let stale = move_snippet_group(
+        &folder,
+        &SnippetGroupMove {
+            group_id: one.id.clone(),
+            from_index: 1,
+            to_index: 0,
+        },
+    )
+    .expect_err("stale group index rejected");
+    assert!(matches!(stale, FoldclipError::InvalidInput(_)));
+
+    let out_of_bounds = move_snippet_group(
+        &folder,
+        &SnippetGroupMove {
+            group_id: one.id.clone(),
+            from_index: 0,
+            to_index: 3,
+        },
+    )
+    .expect_err("group bound rejected");
+    assert!(matches!(out_of_bounds, FoldclipError::InvalidInput(_)));
+
+    move_snippet_group(
+        &folder,
+        &SnippetGroupMove {
+            group_id: one.id.clone(),
+            from_index: 0,
+            to_index: 1,
+        },
+    )
+    .expect("adjacent group swap");
+
+    let groups = list_snippet_groups(&folder).expect("list groups");
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| (g.name.as_str(), g.order, g.enabled))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Two", 1, false),
+            ("One", 2, true),
+            ("Three", DEFAULT_SORT_ORDER, true)
+        ]
+    );
+    assert_eq!(groups[0].id, two.id);
 }

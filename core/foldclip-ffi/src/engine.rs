@@ -16,8 +16,8 @@ use crate::types::{
     widen, ClearHistoryReport, ClipSummary, ClipWriteOutcome, ConfigSnapshot,
     CreateSnippetGroupRequest, CreateSnippetRequest, ExternalImportReport, ExternalImportRequest,
     GcReport, HistoryOverview, MovedClip, PromoteClipOutcome, SearchResults, SearchScope, Snippet,
-    SnippetGroup, SnippetSummary, SyncConfig, SyncFolderStats, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest, WriteClipOptions,
+    SnippetGroup, SnippetGroupMove, SnippetMove, SnippetSummary, SyncConfig, SyncFolderStats,
+    UpdateSnippetGroupRequest, UpdateSnippetRequest, WriteClipOptions,
 };
 
 /// Owns the `Sync Folder`, the `Local Cache` and the background file watcher for one client.
@@ -508,6 +508,42 @@ impl CoreEngine {
             .into_iter()
             .map(SnippetSummary::from)
             .collect())
+    }
+
+    /// Returns every snippet summary (enabled and disabled), without bodies, in display order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::LocalCache`] if the cache cannot be queried.
+    pub fn list_snippet_summaries(&self) -> Result<Vec<SnippetSummary>, CoreError> {
+        Ok(self
+            .inner
+            .list_snippet_summaries()?
+            .into_iter()
+            .map(SnippetSummary::from)
+            .collect())
+    }
+
+    /// Moves a snippet within its group using core-owned ordering and validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::NotFound`] or [`CoreError::InvalidInput`] for invalid requests,
+    /// or a persistence/local-cache error if the update cannot be applied.
+    pub fn move_snippet(&self, request: SnippetMove) -> Result<(), CoreError> {
+        let request: foldclip_core::SnippetMove = request.into();
+        Ok(self.inner.move_snippet(&request)?)
+    }
+
+    /// Moves a snippet group using core-owned ordering and validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CoreError::NotFound`] or [`CoreError::InvalidInput`] for invalid requests,
+    /// or a persistence/local-cache error if the update cannot be applied.
+    pub fn move_snippet_group(&self, request: SnippetGroupMove) -> Result<(), CoreError> {
+        let request: foldclip_core::SnippetGroupMove = request.into();
+        Ok(self.inner.move_snippet_group(&request)?)
     }
 
     /// Returns one snippet with its body.

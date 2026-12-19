@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Foldclip</string>
+
+    <!-- Shared actions -->
+    <string name="action_cancel">取消</string>
+    <string name="action_clear_search">清除搜索</string>
+    <string name="action_close">关闭</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_copy">复制</string>
+    <string name="action_delete">删除</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_move_down">下移</string>
+    <string name="action_move_up">上移</string>
+    <string name="action_pin">固定</string>
+    <string name="action_preview">预览</string>
+    <string name="action_rename">重命名</string>
+    <string name="action_save">保存</string>
+    <string name="action_save_as_snippet">保存为片段</string>
+    <string name="action_share">分享</string>
+    <string name="action_unpin">取消固定</string>
+    <string name="action_undo">撤回</string>
+
+    <!-- Capture -->
+    <string name="tile_label">存入历史</string>
+    <string name="capture_focus_unavailable">无法读取剪贴板：未获得窗口焦点</string>
+    <string name="capture_empty">剪贴板没有可保存的内容</string>
+    <string name="capture_unsupported">剪贴板内容暂不支持</string>
+    <string name="capture_read_failed">读取剪贴板失败</string>
+    <string name="capture_permission_missing">需要授予所有文件访问权限后才能保存到 Sync Folder</string>
+    <string name="capture_not_initialized">请先打开 Foldclip 并选择 Sync Folder</string>
+    <string name="capture_engine_failed">Core 操作失败：%1$s</string>
+    <string name="capture_engine_failed_generic">Core 操作失败，请稍后重试</string>
+    <string name="capture_saved_text">已存入历史</string>
+    <string name="capture_saved_image">图片已存入历史</string>
+    <string name="capture_self_write">已忽略 Foldclip 自己复制的内容</string>
+    <string name="capture_duplicate">该剪贴板内容已处理</string>
+    <string name="capture_skipped_pinned">相同内容已固定，未重复存入</string>
+    <string name="capture_text_too_large">文本超过 %1$d MB 上限，未存入历史</string>
+    <string name="capture_image_too_large">图片超过 %1$d MB 上限，未存入历史</string>
+    <string name="capture_failed">存入历史失败：%1$s</string>
+    <string name="capture_tile_launch_failed">无法打开剪贴板保存窗口</string>
+
+    <!-- Share receiver -->
+    <string name="share_sheet_title">分享到 Foldclip</string>
+    <string name="share_image_count">共 %1$d 张图片</string>
+    <string name="share_action_store_history">存入历史</string>
+    <string name="share_action_store_snippet">存为 Snippet</string>
+    <string name="share_action_close_snippet">收起 Snippet 选项</string>
+    <string name="share_save_snippet">保存 Snippet</string>
+    <string name="share_action_close">关闭</string>
+    <string name="share_groups_loading">正在加载片段组…</string>
+    <string name="share_groups_retry">重试加载片段组</string>
+    <string name="share_select_group_hint">选择片段组</string>
+    <string name="share_new_group_action">新建片段组</string>
+    <string name="share_use_existing_group_action">使用已有片段组</string>
+    <string name="share_snippet_title_hint">留空则使用默认标题</string>
+    <string name="share_error_group_name_required">请输入片段组名称</string>
+    <string name="share_error_group_required">请选择一个片段组</string>
+    <string name="share_unsupported_no_text">分享内容没有可保存的文本</string>
+    <string name="share_unsupported_no_image">分享内容没有可保存的图片</string>
+    <string name="share_unsupported_invalid_uri">分享的图片地址无效</string>
+    <string name="share_unsupported_type">暂不支持此分享内容类型</string>
+    <string name="share_unsupported_action">暂不支持此分享操作</string>
+
+    <!-- Tabs -->
+    <string name="tab_history">历史</string>
+    <string name="tab_snippets">片段</string>
+    <string name="tab_settings">设置</string>
+
+    <!-- History -->
+    <string name="history_search_hint">搜索历史与片段</string>
+    <string name="history_more_actions">更多操作</string>
+    <string name="history_empty_clip">此条目没有可复制的文本</string>
+    <string name="history_text_clip">文本</string>
+    <string name="history_image_clip">图片</string>
+    <string name="history_fold_group">第 %1$d 组 · 共 %2$d 条</string>
+    <string name="history_fold_expand">展开此组</string>
+    <string name="history_fold_collapse">收起此组</string>
+    <string name="snippet_result">片段搜索结果</string>
+    <string name="preview_truncated">内容过长，已显示前 %2$d / %1$d 个字符</string>
+
+    <!-- Save as snippet -->
+    <string name="snippet_title_label">片段标题</string>
+    <string name="snippet_group_label">所属片段组</string>
+    <string name="snippet_group_none">未分组</string>
+    <string name="snippet_title_placeholder_hint">留空则使用「%1$s」</string>
+
+    <!-- Snippets -->
+    <string name="snippets_search_hint">搜索片段</string>
+    <string name="snippets_new_group">新建片段组</string>
+    <string name="snippets_new_snippet">新建片段</string>
+    <string name="snippets_conflict_banner">%1$d 个片段存在同步冲突，已在 Sync Folder 中标记</string>
+    <string name="snippets_conflict">同步冲突</string>
+    <string name="snippets_uncategorized">未分组</string>
+    <string name="snippets_empty_body">（空片段）</string>
+    <string name="snippets_in_group">片段组「%1$s」</string>
+    <string name="snippets_edit_snippet">编辑片段</string>
+    <string name="snippets_edit_group">编辑片段组</string>
+    <string name="snippet_body_label">片段内容</string>
+    <string name="snippet_enabled">启用此片段</string>
+    <string name="snippet_group_name_label">片段组名称</string>
+    <string name="snippet_group_enabled">启用此片段组</string>
+
+    <!-- Settings -->
+    <string name="settings_sync_folder">Sync Folder</string>
+    <string name="settings_core_open">Core 已就绪</string>
+    <string name="settings_refresh_permission">刷新权限</string>
+    <string name="settings_change_sync_folder">更改 Sync Folder</string>
+    <string name="settings_sync_folder_switch_hint">切换 Sync Folder 时会重新扫描并重建 Local Cache；旧文件夹中的数据保持不变。</string>
+    <string name="settings_sync_folder_readonly_hint">应用不会扫描或解析 Sync Folder，所有读取都经由本地 Foldclip Core 完成。</string>
+    <string name="settings_local_cache">Local Cache</string>
+    <string name="settings_reconcile_now">手动 reconcile</string>
+    <string name="settings_reconciling">正在 reconcile…</string>
+    <string name="settings_rebuild_cache">重建 Local Cache</string>
+    <string name="settings_rebuilding_cache">正在重建…</string>
+    <string name="settings_local_cache_hint">Local Cache 只存放缩略图与预览缓存，可随时删除重建；永远不会写入 Sync Folder。</string>
+    <string name="settings_config_title">config.toml</string>
+    <string name="settings_config_loading">正在读取 config.toml…</string>
+    <string name="settings_config_missing">Sync Folder 中还没有 config.toml，保存后将使用默认值创建。</string>
+    <string name="settings_move_to_top">粘贴后移到最前</string>
+    <string name="settings_move_to_top_hint">对应 history.move_to_top_on_paste，固定条目不会被移动。</string>
+    <string name="settings_save_config">保存 config.toml</string>
+    <string name="settings_shizuku_title">Shizuku 后台监听（可选）</string>
+    <string name="settings_shizuku_enable">启用 Shizuku 后台监听</string>
+    <string name="settings_shizuku_enable_hint">默认关闭。启用后由独立的 Shizuku UserService 在后台监听剪贴板变化并静默存入历史；不影响通道 1–3 与基础功能。</string>
+    <string name="settings_shizuku_status_disabled">未开启</string>
+    <string name="settings_shizuku_status_not_installed">未安装 Shizuku</string>
+    <string name="settings_shizuku_status_service_not_running">Shizuku 服务未运行</string>
+    <string name="settings_shizuku_status_permission_not_granted">尚未授予 Shizuku 权限</string>
+    <string name="settings_shizuku_status_ready">已就绪</string>
+    <string name="settings_shizuku_status_degraded">系统接口降级</string>
+    <string name="settings_shizuku_listening">监听中</string>
+    <string name="settings_shizuku_authorize">一键授权</string>
+    <string name="settings_shizuku_reconnect">重连</string>
+    <string name="settings_shizuku_diagnostics_hint">Shizuku 不可用、授权被撤销或接口异常时会无感降级回通道 1–3，不阻塞启动，也不会弹出错误窗。可在上方重连，Shizuku 恢复后也会自动重试。</string>
+    <string name="settings_shizuku_degraded_reason">降级原因：%1$s</string>
+    <string name="settings_shizuku_blacklist_title">本地包名黑名单</string>
+    <string name="settings_shizuku_blacklist_label">排除的应用包名</string>
+    <string name="settings_shizuku_blacklist_placeholder">com.example.app</string>
+    <string name="settings_shizuku_blacklist_hint">每行一个包名。来自这些应用的剪贴板内容不会通过 Shizuku 捕获；黑名单只保存在本机偏好中，绝不写入 Sync Folder。</string>
+    <string name="settings_shizuku_save_blacklist">保存黑名单</string>
+    <string name="settings_shizuku_diagnostic_line">Shizuku 后台监听：%1$s</string>
+    <string name="settings_shizuku_diagnostic_degraded">Shizuku 降级原因：%1$s</string>
+    <string name="settings_notification_title">通知栏入口</string>
+    <string name="settings_notification_hint">开启后会在通知栏常驻一条 Foldclip 通知；点按打开 App，点按「存入历史」立即捕获当前剪贴板。</string>
+    <string name="settings_notification_permission_missing">尚未授予通知权限；打开开关会跳转到系统通知设置，开启后返回将自动开启。</string>
+    <string name="settings_notification_status_running">通知栏入口正在运行</string>
+    <string name="settings_notification_status_starting">正在启动通知栏入口…</string>
+    <string name="settings_notification_status_permission_missing">未授予通知权限，通知栏入口未开启</string>
+    <string name="settings_notification_status_service_failed">无法启动通知服务，请重试</string>
+    <string name="settings_notification_launch_failed">无法打开通知设置页面</string>
+    <string name="settings_diagnostics">诊断</string>
+    <string name="settings_app_version">App 版本 %1$s</string>
+    <string name="settings_diagnostics_hint">Core 在后台线程运行；下列为最近收到的 Core 事件。</string>
+    <string name="settings_no_events">尚无 Core 事件</string>
+    <string name="settings_recent_events">最近事件</string>
+
+    <!-- Confirmation dialogs -->
+    <string name="confirm_delete_clip_title">删除此条目？</string>
+    <string name="confirm_delete_clip_body">将删除 Sync Folder 中的对应文件，此操作无法撤销。</string>
+    <string name="confirm_delete_snippet_title">删除片段？</string>
+    <string name="confirm_delete_snippet_body">「%1$s」将从 Sync Folder 中删除。</string>
+    <string name="confirm_delete_group_title">删除片段组？</string>
+    <string name="confirm_delete_group_body">片段组「%1$s」及其全部片段将从 Sync Folder 中删除。</string>
+    <string name="confirm_rebuild_cache_title">重建 Local Cache？</string>
+    <string name="confirm_rebuild_cache_body">将清空本地缓存目录并重新扫描 Sync Folder，可能需要一些时间。</string>
+
+    <!-- Persistent notification bar entry -->
+    <string name="notification_bar_channel">剪贴板通知栏</string>
+    <string name="notification_bar_title">Foldclip</string>
+    <string name="notification_bar_text">点按打开 Foldclip，或点按「存入历史」捕获当前剪贴板</string>
+    <string name="notification_bar_action_capture">存入历史</string>
+    <string name="notification_bar_action_copy_latest">复制最新</string>
+    <string name="notification_bar_text_latest">点按「复制最新」直接粘贴这一条，点按「存入历史」捕获当前剪贴板</string>
+    <string name="notification_bar_image_preview">图片</string>
+    <string name="copy_latest_done">已复制：%1$s</string>
+    <string name="copy_latest_image_done">已复制最新图片</string>
+    <string name="copy_latest_empty">还没有可复制的剪贴内容</string>
+    <string name="copy_latest_failed">复制失败：%1$s</string>
+</resources>

@@ -1,6 +1,6 @@
 # Foldclip 产品与平台交互规范 (Product & Platform Spec v1.0)
 
-> 本文档定义 Foldclip 的统一产品交互逻辑，以及 **macOS（Swift，已实现）** 与 **Android（Kotlin，规划中）** 各自针对操作系统特性的工程实现规范、权限模型与视觉方向。术语定义见根目录 [`GLOSSARY.md`](../GLOSSARY.md)。
+> 本文档定义 Foldclip 的统一产品交互逻辑，以及 **macOS（Swift，已实现）** 与 **Android（Kotlin，核心客户端已实现）** 各自针对操作系统特性的工程实现规范、权限模型与视觉方向。术语定义见根目录 [`GLOSSARY.md`](../GLOSSARY.md)。
 
 ---
 
@@ -129,15 +129,15 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 
 ---
 
-## 4. Android 原生客户端规范（规划中，`apps/android/`）
+## 4. Android 原生客户端规范（`apps/android/`）
 
-> **状态：规划中，尚未实现。** 仓库当前没有 Android 客户端代码；以下为后续实现的设计规范。
+> **状态：核心客户端与 5 条混合采集通道均已实现。** `apps/android/` 包含 Material 3 Compose 应用：历史 / 片段 / 设置三个页签、Sync Folder 引导与切换、Local Cache、config.toml 读写、诊断与切回前台自动 **Reconcile**，全部经 `foldclip-ffi` 直接调用 Rust Core（Core 调用一律在后台线程执行，客户端不扫描或解析 **Sync Folder**）。通道 1–3 默认可用；可选的通知栏入口（通道 4，需 `POST_NOTIFICATIONS`）与 Shizuku 后台监听（通道 5，默认关闭，未运行或未授权时无感回落普通模式）按需启用。
 
 > 本阶段 **File Clip** 仅在 macOS 端捕获、展示与粘贴；因 **File Clip** 不进入 **Sync Folder**，Android 端不受影响。
 
 ### 4.1 权限、目标版本与文件访问
 
-- **目标版本与架构**：Android 端约定 `minSdk = 30`（Android 11+），`compileSdk = targetSdk = 36`（Android 16）。日常开发与调试优先构建 `arm64-v8a` 并在真机验证，正式发版再按需扩展多 ABI。
+- **目标版本与架构**：Android 端约定 `minSdk = 30`（Android 11+），`compileSdk = targetSdk = 36`（Android 16）。CI 调试构建与正式 Release 当前均仅产出 `arm64-v8a` APK 并在真机验证；多 ABI 构建不在当前发布范围内。
 - **默认路径与开箱预填**：Android 默认 **Sync Folder** 为 `Documents/foldclip`（由 Kotlin 通过 `Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)/foldclip` 解析绝对路径后传给 `foldclip-ffi`）。
 - **权限申请与自定义**：首次启动引导申请 `MANAGE_EXTERNAL_STORAGE`（Android 11+ `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`），引导页预填上述默认路径，允许用户直接确认开用，或当场/后续在设置中自由更改为本地任意目录（如第三方同步文件夹），直接交由 Rust 核心进行原生读写与 `inotify` 监听。
 - **切换目录策略**：在设置中更改 **Sync Folder** 路径时，仅切换指向并初始化新目录（切换/重建 **Local Cache** 后触发 **Reconcile**），保留旧目录原封不动并提示用户如需合并可手动复制。
@@ -146,14 +146,14 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 
 由于 Android 10+ 限制普通后台进程静默读取剪贴板，客户端提供基础开箱通道与进阶可选通道：
 
-> **M3 MVP 分期说明**：M3 MVP 先交付基础通道 **1 + 2 + 3**（App 前台自动捕获、下拉快捷磁贴、系统分享菜单）以及完整的历史/片段/设置页面和切回前台自动 **Reconcile**；通道 **4**（悬浮球/悬浮面板）与通道 **5**（Shizuku 后台监听）归入 M3 之后的增强迭代（代码层预留扩展接口，不阻塞 MVP 交付）。
+> **实现状态**：Android 客户端已交付完整 **5 条通道**的混合采集架构，而非仅提供 3 条通道的 MVP。通道 **1 + 2 + 3**（App 前台自动捕获、下拉快捷磁贴、系统分享菜单）开箱可用；通道 **4**（通知栏入口，需授予 `POST_NOTIFICATIONS`）与通道 **5**（Shizuku 后台监听，默认关闭，需运行并授权 Shizuku，未运行或权限被撤销时无感回落普通模式）为可选增强，撤销权限后应用应优雅降级、不崩溃。各通道共用同一套 Core 调用与状态层。
 
 | 通道 | 面向用户 | 触发机制与实现要点 |
 | :--- | :--- | :--- |
 | **1. App 前台自动捕获** | 所有用户 | 切回前台（`onWindowFocusChanged(true)`）读取 `ClipboardManager`；未带敏感标记的新内容自动存入 `history/` 并弹出轻量可撤回提示 |
 | **2. 下拉快捷磁贴（Tile）** | 所有用户 | 点击 `TileService` 拉起透明无动画的 1px Trampoline Activity 获取短暂前台焦点 → 读剪贴板入库 → 150ms 内自动 `finish()` 并弹 Toast |
 | **3. 系统分享菜单（Share Intent）** | 所有用户 | 注册 `ACTION_SEND`（`text/plain`、`image/*`），在任意 App 分享至 Foldclip 一键存入历史或存为 **Snippet** |
-| **4. 可选悬浮球 / 悬浮面板** | 高频采集用户 | 可选开启 `SYSTEM_ALERT_WINDOW`：点击悬浮按钮一键抓取当前剪贴板或呼出迷你悬浮搜索窗 |
+| **4. 可选通知栏入口** | 高频采集用户 | 可选开启 `POST_NOTIFICATIONS`：常驻低优先级通知，点按打开 App，通知文本显示最新一条剪贴内容的预览，「复制最新」动作直接把最新一条写入剪贴板（无需离开当前应用），「存入历史」动作通过 Trampoline 一键抓取当前剪贴板 |
 | **5. 进阶 Shizuku 后台监听** | 极客用户 | 独立可选模块（默认关闭）：通过 Shizuku 代理监听系统剪贴板事件实现后台无感捕获；Shizuku 未运行时无感回落普通模式 |
 
 ### 4.3 敏感过滤、页面结构与前台对账
@@ -162,7 +162,8 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 - **页面结构（Jetpack Compose + Material 3）**：
   1. **历史 Tab**：顶部搜索栏 + 置顶横条 + 最近 10 条直出 + **Fold Group** 折叠分段（`11–20`、`21–30`）+ 点击复制 + 长按菜单（置顶、转存 **Snippet**、预览详情、分享、删除）。
   2. **片段 Tab**：按 **Snippet Group** 折叠列表 + 全局搜标题与正文 + 新建分组/片段与简洁 `.md` 编辑页。
-  3. **设置页**：**Sync Folder** 选择、手动 **Reconcile**、同步策略配置（读写 `config.toml`）、磁贴/悬浮窗引导、Shizuku 开关与诊断信息。
+  3. **设置页**：**Sync Folder** 选择、手动 **Reconcile**、同步策略配置（读写 `config.toml`）、磁贴/通知栏入口引导、Shizuku 开关与诊断信息。
+
 - **切回前台自动 Reconcile**：鉴于系统省电策略可能在后台挂起进程，每次 `ON_RESUME` 自动触发一次快速 **Reconcile**（10,000 条约 150 ms 预算），保证界面始终与最新同步文件一致。
 
 ---
@@ -171,6 +172,6 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 
 - **品牌图形意象**：**“折叠折角的文件夹 / 纸页（Fold）” + “回形针 / 夹子（Clip）”** 的极简几何融合。
   - macOS 菜单栏使用 16×16pt / 18×18pt 纯单色线条模板图标（适配亮/暗模式）；主图标符合 macOS 圆角矩形光学规范。
-  - 规划中的 Android 客户端将提供标准 Adaptive Icon 并支持 Material You Monochrome 主题图标。
+  - Android 客户端提供标准 Adaptive Icon 并支持 Material You Monochrome 主题图标（`mipmap-anydpi-v26`）。
 - **界面视觉基调**：高信息密度而不拥挤，桌面端结合现代毛玻璃材质与明确层级；代码类条目使用等宽字体；弹窗淡入与轻位移严格控制在 `≤ 120 ms`，保持轻快克制。
 - **macOS 原生工艺与性能优先红线**：全端遵循极致原生 macOS 工艺（同心圆角阶梯、单层系统材质、图片 `1px` 浅/深色自适应纯色低透明描边、数字统一等宽 `tabular-nums`）；以整体运行性能与内存预算为最高优先级，高频列表行内禁止独立阴影、模糊或行级切换动画，不引入低收益装饰特性。

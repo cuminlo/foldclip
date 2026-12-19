@@ -22,9 +22,9 @@ use crate::model::{ClipSummary, Snippet, SnippetGroup, SnippetSummary, SyncFolde
 use crate::sidecar::sidecar_path_for;
 use crate::snippet::{
     create_snippet, create_snippet_group, delete_snippet, delete_snippet_group,
-    list_snippet_groups, list_snippets, read_snippet, update_snippet, update_snippet_group,
-    CreateSnippetGroupRequest, CreateSnippetRequest, UpdateSnippetGroupRequest,
-    UpdateSnippetRequest,
+    list_snippet_groups, list_snippets, move_snippet, move_snippet_group, read_snippet,
+    update_snippet, update_snippet_group, CreateSnippetGroupRequest, CreateSnippetRequest,
+    SnippetGroupMove, SnippetMove, UpdateSnippetGroupRequest, UpdateSnippetRequest,
 };
 use crate::sync_folder::SyncFolder;
 use crate::watcher::FileWatcher;
@@ -574,6 +574,45 @@ impl FoldclipEngine {
     /// Returns [`FoldclipError::LocalCache`] on SQLite failures.
     pub fn list_enabled_snippet_summaries(&self) -> Result<Vec<SnippetSummary>, FoldclipError> {
         self.lock_cache().query_enabled_snippet_summaries()
+    }
+
+    /// Lists every `SnippetSummary` (enabled and disabled) from `Local Cache`, without bodies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FoldclipError::LocalCache`] on SQLite failures.
+    pub fn list_snippet_summaries(&self) -> Result<Vec<SnippetSummary>, FoldclipError> {
+        self.lock_cache().query_snippet_summaries()
+    }
+
+    /// Moves a `Snippet` within its group using core-owned ordering rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation, filesystem, or reconciliation errors from the snippet layer.
+    pub fn move_snippet(&self, request: &SnippetMove) -> Result<(), FoldclipError> {
+        let outcome = move_snippet(&self.folder, request)?;
+        let written: Vec<&str> = outcome
+            .written_relative_paths
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let deleted: Vec<&str> = outcome
+            .deleted_relative_paths
+            .iter()
+            .map(String::as_str)
+            .collect();
+        self.finish_snippet_write(&written, &deleted)
+    }
+
+    /// Moves a `Snippet Group` within core-owned group display order.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation, filesystem, or reconciliation errors from the snippet layer.
+    pub fn move_snippet_group(&self, request: &SnippetGroupMove) -> Result<(), FoldclipError> {
+        move_snippet_group(&self.folder, request)?;
+        self.finish_snippet_write(&[], &[])
     }
 
     /// Reads one `Snippet` with its body.
