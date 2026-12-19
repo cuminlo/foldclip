@@ -81,8 +81,10 @@ Manual device smoke checklist:
      clipboard, returns to the previous app and shows a Toast.
   4. Channel 3: share text/image from another app to Foldclip and save it to History or Snippets.
   5. Channel 4 (optional): grant POST_NOTIFICATIONS, enable the notification bar entry, verify the
-     ongoing notification appears, its "capture" action saves the clipboard and tapping it opens
-     the app; disable notifications and confirm the entry disables without a crash.
+     ongoing notification appears showing the latest clip preview, its "copy latest" action puts
+     the newest clip on the clipboard (paste it in another app), its "capture" action saves the
+     clipboard and tapping it opens the app; disable notifications and confirm the entry disables
+     without a crash.
   6. Channel 5 (optional): enable Shizuku, grant access and verify background capture; stop or
      revoke Shizuku and confirm the app falls back to normal channels without a crash.
   7. Sync/reconcile: change a file in the Sync Folder, return to the app and confirm the list

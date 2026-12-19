@@ -171,4 +171,11 @@
     <string name="notification_bar_title">Foldclip</string>
     <string name="notification_bar_text">点按打开 Foldclip，或点按「存入历史」捕获当前剪贴板</string>
     <string name="notification_bar_action_capture">存入历史</string>
+    <string name="notification_bar_action_copy_latest">复制最新</string>
+    <string name="notification_bar_text_latest">点按「复制最新」直接粘贴这一条，点按「存入历史」捕获当前剪贴板</string>
+    <string name="notification_bar_image_preview">图片</string>
+    <string name="copy_latest_done">已复制：%1$s</string>
+    <string name="copy_latest_image_done">已复制最新图片</string>
+    <string name="copy_latest_empty">还没有可复制的剪贴内容</string>
+    <string name="copy_latest_failed">复制失败：%1$s</string>
 </resources>

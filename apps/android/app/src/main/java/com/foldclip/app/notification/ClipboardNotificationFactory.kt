@@ -9,9 +9,13 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.foldclip.app.MainActivity
 import com.foldclip.app.R
+import com.foldclip.app.capture.TrampolineActivity
 import com.foldclip.app.capture.trampolineIntent
 
-/** Persistent notification-bar entry for opening Foldclip or capturing the current clipboard. */
+/**
+ * Persistent notification-bar entry: shows the latest clip, copies it without leaving the current
+ * app, opens Foldclip, or captures the current clipboard.
+ */
 internal class ClipboardNotificationFactory(private val context: Context) {
     fun createChannel() {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -26,7 +30,7 @@ internal class ClipboardNotificationFactory(private val context: Context) {
         manager.createNotificationChannel(channel)
     }
 
-    fun build(): Notification {
+    fun build(preview: String? = null): Notification {
         val openApp = PendingIntent.getActivity(
             context,
             REQUEST_OPEN_APP,
@@ -35,17 +39,28 @@ internal class ClipboardNotificationFactory(private val context: Context) {
             ),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val copyLatest = PendingIntent.getActivity(
+            context,
+            REQUEST_COPY_LATEST,
+            trampolineIntent(context, TrampolineActivity.ACTION_COPY_LATEST),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val capture = PendingIntent.getActivity(
             context,
             REQUEST_CAPTURE,
             trampolineIntent(context),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_foldclip_mark)
-            .setContentTitle(context.getString(R.string.notification_bar_title))
-            .setContentText(context.getString(R.string.notification_bar_text))
+            .setContentTitle(preview ?: context.getString(R.string.notification_bar_title))
+            .setContentText(context.getString(if (preview == null) R.string.notification_bar_text else R.string.notification_bar_text_latest))
             .setContentIntent(openApp)
+            .addAction(
+                R.drawable.ic_notification_copy,
+                context.getString(R.string.notification_bar_action_copy_latest),
+                copyLatest,
+            )
             .addAction(
                 R.drawable.ic_tile_capture,
                 context.getString(R.string.notification_bar_action_capture),
@@ -56,12 +71,18 @@ internal class ClipboardNotificationFactory(private val context: Context) {
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
+        if (preview != null) {
+            builder.setStyle(
+                NotificationCompat.BigTextStyle().bigText("$preview\n${context.getString(R.string.notification_bar_text_latest)}"),
+            )
+        }
+        return builder.build()
     }
 
     private companion object {
         const val CHANNEL_ID = "foldclip_notification_bar"
         const val REQUEST_OPEN_APP = 0
         const val REQUEST_CAPTURE = 1
+        const val REQUEST_COPY_LATEST = 2
     }
 }

@@ -116,6 +116,9 @@ fun FoldclipApp(viewModel: FoldclipViewModel) {
             )
         }
 
+        // Cold start on a saved Sync Folder: no setup screen flash while the session opens.
+        open == null && !state.isEditingSyncFolder && state.openStatus is OpenStatus.Opening -> Surface(modifier = Modifier.fillMaxSize()) {}
+
         open == null || state.isEditingSyncFolder -> Surface(modifier = Modifier.fillMaxSize()) {
             SetupScreen(
                 state = state,

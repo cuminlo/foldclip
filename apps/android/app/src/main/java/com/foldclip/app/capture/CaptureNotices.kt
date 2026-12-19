@@ -4,6 +4,8 @@ import android.content.Context
 import android.widget.Toast
 import com.foldclip.app.R
 import com.foldclip.app.platform.CaptureSessionResult
+import com.foldclip.app.platform.ClipCopy
+import com.foldclip.app.platform.ClipCopyOutcome
 import com.foldclip.app.platform.ClipboardCaptureOutcome
 import com.foldclip.app.platform.ClipboardContent
 
@@ -75,3 +77,20 @@ internal fun showCaptureResultNotice(context: Context, result: CaptureSessionRes
         ).show()
     }
 }
+
+/** Notification-bar "复制最新": confirms what landed on the clipboard without leaving the current app. */
+internal fun showCopyLatestNotice(context: Context, outcome: ClipCopyOutcome) {
+    val message = when (outcome) {
+        is ClipCopyOutcome.Copied -> if (outcome.image) {
+            context.getString(R.string.copy_latest_image_done)
+        } else {
+            context.getString(R.string.copy_latest_done, ClipCopy.singleLine(outcome.text.orEmpty(), COPY_LATEST_PREVIEW_CHARS))
+        }
+        ClipCopyOutcome.NoClips -> context.getString(R.string.copy_latest_empty)
+        ClipCopyOutcome.Unavailable -> context.getString(R.string.capture_not_initialized)
+        is ClipCopyOutcome.Failed -> context.getString(R.string.copy_latest_failed, outcome.message)
+    }
+    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
+private const val COPY_LATEST_PREVIEW_CHARS = 60

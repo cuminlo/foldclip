@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.foldclip.app.R
 import com.foldclip.app.core.ClipboardCaptureRegistry
 import com.foldclip.app.core.ConfigDraft
 import com.foldclip.app.core.CoreEventFormatter
@@ -27,6 +28,7 @@ import com.foldclip.app.core.UNCATEGORIZED_GROUP_ID
 import com.foldclip.app.data.FoldclipPreferences
 import com.foldclip.app.notification.ClipboardNotificationController
 import com.foldclip.app.notification.ClipboardNotificationDisabledReason
+import com.foldclip.app.notification.ClipboardNotificationPreview
 import com.foldclip.app.notification.ClipboardNotificationService
 import com.foldclip.app.notification.ClipboardNotificationState
 import com.foldclip.app.notification.ClipboardNotificationStatus
@@ -36,6 +38,8 @@ import com.foldclip.app.platform.AndroidStoragePaths
 import com.foldclip.app.platform.ClipboardCaptureOutcome
 import com.foldclip.app.platform.ClipboardCapturePipeline
 import com.foldclip.app.platform.ClipboardContent
+import com.foldclip.app.platform.ClipCopy
+import com.foldclip.app.platform.ClipCopyOutcome
 import com.foldclip.app.platform.ClipboardWriter
 import com.foldclip.app.platform.NotificationPermission
 import com.foldclip.app.platform.ShareFiles
@@ -61,6 +65,7 @@ import uniffi.foldclip_ffi.ClipSummary
 import uniffi.foldclip_ffi.ClipZone
 import uniffi.foldclip_ffi.ConfigSnapshot
 import uniffi.foldclip_ffi.CoreEvent
+import uniffi.foldclip_ffi.HistoryOverview
 import uniffi.foldclip_ffi.SearchScope
 import uniffi.foldclip_ffi.SnippetGroup
 import uniffi.foldclip_ffi.SnippetSummary
@@ -196,6 +201,10 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     private var captureJob: Job? = null
     private var notificationEnablePending = false
 
+    private var savedSyncFolder: String? = null
+
+    private var autoOpenAttempted = false
+
     init {
         refreshPermission()
         refreshNotificationPermission()
@@ -221,6 +230,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
                 state.copy(hasPermission = false)
             }
         }
+        maybeAutoOpenSavedFolder()
     }
 
     fun onPermissionRequestHandled(launched: Boolean) {
@@ -635,12 +645,24 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     private suspend fun refreshHistory() {
         _uiState.update { it.copy(history = it.history.copy(loading = it.history.overview == null)) }
         when (val result = repository.historyOverview()) {
-            is CoreResult.Ok -> _uiState.update { it.copy(history = it.history.withOverview(result.value)) }
+            is CoreResult.Ok -> {
+                _uiState.update { it.copy(history = it.history.withOverview(result.value)) }
+                showLatestClipPreview(result.value)
+            }
             is CoreResult.Failed -> _uiState.update { it.copy(history = it.history.copy(loading = false, error = result.message)) }
             CoreResult.Unavailable -> _uiState.update { it.copy(history = HistoryUiState()) }
         }
         val state = _uiState.value.history
         if (state.isSearching) runSearch(state.query)
+    }
+
+    /** Keeps the optional notification-bar entry's text in step with the newest clip. */
+    private fun showLatestClipPreview(overview: HistoryOverview) {
+        val preview = ClipboardNotificationPreview.of(
+            ClipCopy.latestClip(overview),
+            getApplication<Application>().getString(R.string.notification_bar_image_preview),
+        )
+        ClipboardNotificationController.showPreview(getApplication(), preview)
     }
 
     private suspend fun refreshSnippets() {
@@ -920,36 +942,28 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
 
     fun copyClipText(clip: ClipSummary) {
         viewModelScope.launch {
-            val moveToTop = _uiState.value.settings.config?.config?.history?.moveToTopOnPaste ?: true
-            when (val result = repository.textForCopy(clip.relativePath, moveToTop)) {
-                is CoreResult.Ok -> {
-                    ClipboardWriter.copyText(getApplication(), result.value.text)
-                    showNotice("已复制")
-                }
-                is CoreResult.Failed -> showNotice("复制失败：${result.message}")
-                CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+            when (val outcome = ClipCopy.text(getApplication(), repository, clip.relativePath, moveToTopOnPaste())) {
+                is ClipCopyOutcome.Copied -> showNotice("已复制")
+                is ClipCopyOutcome.Failed -> showNotice("复制失败：${outcome.message}")
+                ClipCopyOutcome.Unavailable -> showNotice("Sync Folder 尚未打开")
+                ClipCopyOutcome.NoClips -> showNotice("还没有可复制的剪贴内容")
             }
         }
     }
 
     fun copyClipImage(clip: ClipSummary) {
         viewModelScope.launch {
-            val moveToTop = _uiState.value.settings.config?.config?.history?.moveToTopOnPaste ?: true
-            when (val result = repository.imageForCopy(clip.relativePath, moveToTop)) {
-                is CoreResult.Ok -> {
-                    val shared = runCatching { shareFiles.writeImage(result.value.second, result.value.first) }
-                    if (shared.isSuccess) {
-                        ClipboardWriter.copyImage(getApplication(), shared.getOrThrow().uri, result.value.first)
-                        showNotice("已复制图片")
-                    } else {
-                        showNotice("复制图片失败：${shared.exceptionOrNull()?.message ?: "未知错误"}")
-                    }
-                }
-                is CoreResult.Failed -> showNotice("复制图片失败：${result.message}")
-                CoreResult.Unavailable -> showNotice("Sync Folder 尚未打开")
+            when (val outcome = ClipCopy.image(getApplication(), shareFiles, repository, clip.relativePath, moveToTopOnPaste())) {
+                is ClipCopyOutcome.Copied -> showNotice("已复制图片")
+                is ClipCopyOutcome.Failed -> showNotice("复制图片失败：${outcome.message}")
+                ClipCopyOutcome.Unavailable -> showNotice("Sync Folder 尚未打开")
+                ClipCopyOutcome.NoClips -> showNotice("还没有可复制的剪贴内容")
             }
         }
     }
+
+    private fun moveToTopOnPaste(): Boolean =
+        _uiState.value.settings.config?.config?.history?.moveToTopOnPaste ?: true
 
     fun copySnippetText(summary: SnippetSummary) {
         viewModelScope.launch {
@@ -1304,13 +1318,29 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
             } catch (_: Throwable) {
                 null
             } ?: return@launch
+            savedSyncFolder = saved
             _uiState.update { state ->
                 val untouched = state.isEditingSyncFolder &&
                     state.openStatus == OpenStatus.Idle &&
                     state.syncFolderInput == state.defaultSyncFolder
                 if (untouched) state.copy(syncFolderInput = saved) else state
             }
+            maybeAutoOpenSavedFolder()
         }
+    }
+
+    /**
+     * Cold start opens the saved Sync Folder directly, so the setup screen is only shown for first
+     * run or a failed open. One attempt per process; skipped while the user is typing a path.
+     */
+    private fun maybeAutoOpenSavedFolder() {
+        val saved = savedSyncFolder ?: return
+        val state = _uiState.value
+        if (!state.hasPermission || autoOpenAttempted || state.openStatus != OpenStatus.Idle) return
+        if (state.syncFolderInput != saved && state.syncFolderInput != state.defaultSyncFolder) return
+        autoOpenAttempted = true
+        _uiState.update { it.copy(syncFolderInput = saved, openStatus = OpenStatus.Opening) }
+        viewModelScope.launch { openSession(saved, rebuildCache = false, persist = true) }
     }
 
     private fun loadCoreVersion() {

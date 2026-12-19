@@ -153,7 +153,7 @@ Foldclip 在桌面端使用一套高信息密度的修长紧凑悬浮面板（�
 | **1. App 前台自动捕获** | 所有用户 | 切回前台（`onWindowFocusChanged(true)`）读取 `ClipboardManager`；未带敏感标记的新内容自动存入 `history/` 并弹出轻量可撤回提示 |
 | **2. 下拉快捷磁贴（Tile）** | 所有用户 | 点击 `TileService` 拉起透明无动画的 1px Trampoline Activity 获取短暂前台焦点 → 读剪贴板入库 → 150ms 内自动 `finish()` 并弹 Toast |
 | **3. 系统分享菜单（Share Intent）** | 所有用户 | 注册 `ACTION_SEND`（`text/plain`、`image/*`），在任意 App 分享至 Foldclip 一键存入历史或存为 **Snippet** |
-| **4. 可选通知栏入口** | 高频采集用户 | 可选开启 `POST_NOTIFICATIONS`：常驻低优先级通知，点按打开 App，通知上的「存入历史」动作通过 Trampoline 一键抓取当前剪贴板 |
+| **4. 可选通知栏入口** | 高频采集用户 | 可选开启 `POST_NOTIFICATIONS`：常驻低优先级通知，点按打开 App，通知文本显示最新一条剪贴内容的预览，「复制最新」动作直接把最新一条写入剪贴板（无需离开当前应用），「存入历史」动作通过 Trampoline 一键抓取当前剪贴板 |
 | **5. 进阶 Shizuku 后台监听** | 极客用户 | 独立可选模块（默认关闭）：通过 Shizuku 代理监听系统剪贴板事件实现后台无感捕获；Shizuku 未运行时无感回落普通模式 |
 
 ### 4.3 敏感过滤、页面结构与前台对账
