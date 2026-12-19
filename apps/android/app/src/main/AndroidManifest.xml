@@ -38,9 +38,6 @@
                 android:value="Persistent clipboard notification bar" />
         </service>
         <service
-            android:name=".shizuku.ShizukuClipboardUserService"
-            android:exported="false" />
-        <service
             android:name=".capture.FoldclipTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_capture"
