@@ -40,7 +40,7 @@ import com.foldclip.app.core.ConfigDraft
 import com.foldclip.app.core.ConfigField
 import com.foldclip.app.core.ShizukuStatus
 import com.foldclip.app.core.StatsFormatting
-import com.foldclip.app.overlay.OverlayDisabledReason
+import com.foldclip.app.notification.ClipboardNotificationDisabledReason
 import com.foldclip.app.ui.CoreVersionChip
 import com.foldclip.app.ui.InfoBullet
 import com.foldclip.app.ui.PathValue
@@ -63,7 +63,7 @@ fun SettingsTab(
     onShizukuReconnect: () -> Unit,
     onShizukuBlacklistChange: (String) -> Unit,
     onSaveShizukuBlacklist: () -> Unit,
-    onToggleOverlay: (Boolean) -> Unit,
+    onToggleNotification: (Boolean) -> Unit,
     recentEvents: List<String>,
     modifier: Modifier = Modifier,
 ) {
@@ -152,20 +152,20 @@ fun SettingsTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(text = stringResource(R.string.settings_overlay_title), style = MaterialTheme.typography.titleMedium)
-                        InfoBullet(text = stringResource(R.string.settings_overlay_hint))
+                        Text(text = stringResource(R.string.settings_notification_title), style = MaterialTheme.typography.titleMedium)
+                        InfoBullet(text = stringResource(R.string.settings_notification_hint))
                     }
-                    Switch(checked = state.overlayEnabled, onCheckedChange = onToggleOverlay)
+                    Switch(checked = state.notificationEnabled, onCheckedChange = onToggleNotification)
                 }
-                val disabledReason = state.overlayDisabledReason
+                val disabledReason = state.notificationDisabledReason
                 when {
-                    disabledReason != null -> InfoBullet(text = stringResource(overlayStatusText(disabledReason)))
-                    !state.overlayPermissionGranted ->
-                        InfoBullet(text = stringResource(R.string.settings_overlay_permission_missing))
-                    state.overlayRunning ->
-                        InfoBullet(text = stringResource(R.string.settings_overlay_status_running))
-                    state.overlayEnabled ->
-                        InfoBullet(text = stringResource(R.string.settings_overlay_status_starting))
+                    disabledReason != null -> InfoBullet(text = stringResource(notificationStatusText(disabledReason)))
+                    !state.notificationPermissionGranted ->
+                        InfoBullet(text = stringResource(R.string.settings_notification_permission_missing))
+                    state.notificationRunning ->
+                        InfoBullet(text = stringResource(R.string.settings_notification_status_running))
+                    state.notificationEnabled ->
+                        InfoBullet(text = stringResource(R.string.settings_notification_status_starting))
                 }
             }
         }
@@ -372,11 +372,11 @@ private fun ConfigFieldInput(
     )
 }
 
-private fun overlayStatusText(reason: OverlayDisabledReason): Int = when (reason) {
-    OverlayDisabledReason.PermissionMissing -> R.string.settings_overlay_status_permission_missing
-    OverlayDisabledReason.PermissionRevoked -> R.string.settings_overlay_status_permission_revoked
-    OverlayDisabledReason.WindowError -> R.string.settings_overlay_status_window_error
-    OverlayDisabledReason.ServiceStartFailed -> R.string.settings_overlay_status_service_failed
+private fun notificationStatusText(reason: ClipboardNotificationDisabledReason): Int = when (reason) {
+    ClipboardNotificationDisabledReason.NotificationPermissionMissing ->
+        R.string.settings_notification_status_permission_missing
+    ClipboardNotificationDisabledReason.ServiceStartFailed -> R.string.settings_notification_status_service_failed
 }
+
 
 private const val MAX_EVENTS_SHOWN = 8

@@ -63,16 +63,16 @@ class FoldclipPreferences internal constructor(
         }
     }
 
-    /** Optional overlay bubble preference; defaults to off and never leaves app-private storage. */
-    val overlayEnabled: Flow<Boolean> = dataStore.data
+    /** Optional notification-bar preference; defaults to off and never leaves app-private storage. */
+    val notificationBarEnabled: Flow<Boolean> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
-        .map { preferences -> preferences[OVERLAY_ENABLED_KEY] ?: false }
+        .map { preferences -> preferences[NOTIFICATION_BAR_ENABLED_KEY] ?: false }
 
-    suspend fun setOverlayEnabled(enabled: Boolean) {
+    suspend fun setNotificationBarEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
-            preferences[OVERLAY_ENABLED_KEY] = enabled
+            preferences[NOTIFICATION_BAR_ENABLED_KEY] = enabled
         }
     }
 
@@ -80,6 +80,7 @@ class FoldclipPreferences internal constructor(
         val SYNC_FOLDER_KEY = stringPreferencesKey("sync_folder_path")
         val SHIZUKU_ENABLED_KEY = booleanPreferencesKey("shizuku_clipboard_listener_enabled")
         val SHIZUKU_BLACKLIST_KEY = stringPreferencesKey("shizuku_clipboard_blacklist")
-        val OVERLAY_ENABLED_KEY = booleanPreferencesKey("overlay_bubble_enabled")
+        // Key name kept from the overlay-bubble era so existing users keep their opt-in.
+        val NOTIFICATION_BAR_ENABLED_KEY = booleanPreferencesKey("overlay_bubble_enabled")
     }
 }

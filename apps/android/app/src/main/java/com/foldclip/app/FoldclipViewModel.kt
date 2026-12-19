@@ -25,11 +25,11 @@ import com.foldclip.app.core.ShizukuRuntimeState
 import com.foldclip.app.core.SnippetsUiState
 import com.foldclip.app.core.UNCATEGORIZED_GROUP_ID
 import com.foldclip.app.data.FoldclipPreferences
-import com.foldclip.app.overlay.OverlayBubbleService
-import com.foldclip.app.overlay.OverlayBubbleState
-import com.foldclip.app.overlay.OverlayBubbleStatus
-import com.foldclip.app.overlay.OverlayDisabledReason
-import com.foldclip.app.overlay.OverlayServiceController
+import com.foldclip.app.notification.ClipboardNotificationController
+import com.foldclip.app.notification.ClipboardNotificationDisabledReason
+import com.foldclip.app.notification.ClipboardNotificationService
+import com.foldclip.app.notification.ClipboardNotificationState
+import com.foldclip.app.notification.ClipboardNotificationStatus
 import com.foldclip.app.platform.AllFilesAccess
 import com.foldclip.app.platform.AndroidClipboardReader
 import com.foldclip.app.platform.AndroidStoragePaths
@@ -37,7 +37,7 @@ import com.foldclip.app.platform.ClipboardCaptureOutcome
 import com.foldclip.app.platform.ClipboardCapturePipeline
 import com.foldclip.app.platform.ClipboardContent
 import com.foldclip.app.platform.ClipboardWriter
-import com.foldclip.app.platform.OverlayPermission
+import com.foldclip.app.platform.NotificationPermission
 import com.foldclip.app.platform.ShareFiles
 import com.foldclip.app.platform.ShizukuClipboardManager
 import com.foldclip.app.platform.ThumbnailCache
@@ -99,10 +99,10 @@ data class SettingsUiState(
     val rebuildingCache: Boolean = false,
     val configMessage: String? = null,
     val shizuku: ShizukuUiState = ShizukuUiState(),
-    val overlayEnabled: Boolean = false,
-    val overlayPermissionGranted: Boolean = false,
-    val overlayRunning: Boolean = false,
-    val overlayDisabledReason: OverlayDisabledReason? = null,
+    val notificationEnabled: Boolean = false,
+    val notificationPermissionGranted: Boolean = false,
+    val notificationRunning: Boolean = false,
+    val notificationDisabledReason: ClipboardNotificationDisabledReason? = null,
 )
 
 sealed interface ConfirmDialog {
@@ -194,12 +194,12 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     private var snippetSearchJob: Job? = null
     private var reconcileJob: Job? = null
     private var captureJob: Job? = null
-    private var overlayEnablePending = false
+    private var notificationEnablePending = false
 
     init {
         refreshPermission()
-        refreshOverlayPermission()
-        observeOverlay()
+        refreshNotificationPermission()
+        observeNotification()
         observeEvents()
         observeShizuku()
         loadSavedSyncFolder()
@@ -232,39 +232,39 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // ---- Optional overlay bubble ---------------------------------------------------------------
+    // ---- Optional notification bar ------------------------------------------------------------
 
-    private fun refreshOverlayPermission() {
-        val granted = OverlayPermission.isGranted(getApplication())
+    private fun refreshNotificationPermission() {
+        val granted = NotificationPermission.isGranted(getApplication())
         _uiState.update { state ->
-            state.copy(settings = state.settings.copy(overlayPermissionGranted = granted))
+            state.copy(settings = state.settings.copy(notificationPermissionGranted = granted))
         }
     }
 
-    private fun observeOverlay() {
+    private fun observeNotification() {
         viewModelScope.launch {
-            preferences.overlayEnabled.collectLatest { enabled ->
+            preferences.notificationBarEnabled.collectLatest { enabled ->
                 _uiState.update { state ->
-                    state.copy(settings = state.settings.copy(overlayEnabled = enabled))
+                    state.copy(settings = state.settings.copy(notificationEnabled = enabled))
                 }
-                if (enabled && !overlayEnablePending) {
+                if (enabled && !notificationEnablePending) {
                     when {
-                        !OverlayPermission.isGranted(getApplication()) ->
-                            disableOverlay(OverlayDisabledReason.PermissionRevoked)
-                        !OverlayBubbleService.isRunning -> startOverlayService()
+                        !NotificationPermission.isGranted(getApplication()) ->
+                            disableNotification(ClipboardNotificationDisabledReason.NotificationPermissionMissing)
+                        !ClipboardNotificationService.isRunning -> startNotificationService()
                     }
                 }
             }
         }
         viewModelScope.launch {
-            OverlayBubbleStatus.state.collectLatest { overlayState ->
-                val disabled = overlayState as? OverlayBubbleState.Disabled
+            ClipboardNotificationStatus.state.collectLatest { notificationState ->
+                val disabled = notificationState as? ClipboardNotificationState.Disabled
                 _uiState.update { state ->
                     state.copy(
                         settings = state.settings.copy(
-                            overlayEnabled = if (disabled != null) false else state.settings.overlayEnabled,
-                            overlayRunning = overlayState is OverlayBubbleState.Running,
-                            overlayDisabledReason = disabled?.reason,
+                            notificationEnabled = if (disabled != null) false else state.settings.notificationEnabled,
+                            notificationRunning = notificationState is ClipboardNotificationState.Running,
+                            notificationDisabledReason = disabled?.reason,
                         ),
                     )
                 }
@@ -272,100 +272,120 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Settings switch: starts/stops the foreground bubble service only on explicit user action. */
-    fun setOverlayEnabled(enabled: Boolean) {
+    /** Settings switch: starts/stops the persistent notification service only on explicit user action. */
+    fun setNotificationEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
         if (!enabled) {
-            overlayEnablePending = false
-            OverlayServiceController.stop(app)
-            OverlayBubbleStatus.markStopped()
+            notificationEnablePending = false
+            ClipboardNotificationController.stop(app)
+            ClipboardNotificationStatus.markStopped()
             _uiState.update { state ->
                 state.copy(
                     settings = state.settings.copy(
-                        overlayEnabled = false,
-                        overlayRunning = false,
-                        overlayDisabledReason = null,
+                        notificationEnabled = false,
+                        notificationRunning = false,
+                        notificationDisabledReason = null,
                     ),
                 )
             }
-            viewModelScope.launch { runCatching { preferences.setOverlayEnabled(false) } }
+            viewModelScope.launch { runCatching { preferences.setNotificationBarEnabled(false) } }
             return
         }
-        if (!OverlayPermission.isGranted(app)) {
-            overlayEnablePending = true
+        if (!NotificationPermission.isGranted(app)) {
+            notificationEnablePending = true
             _uiState.update { state ->
-                state.copy(settings = state.settings.copy(overlayPermissionGranted = false))
+                state.copy(settings = state.settings.copy(notificationPermissionGranted = false))
             }
-            val launched = OverlayPermission.openSettings(app)
+            val launched = NotificationPermission.openSettings(app)
             if (launched) {
-                OverlayBubbleStatus.markDisabled(OverlayDisabledReason.PermissionMissing)
+                ClipboardNotificationStatus.markDisabled(
+                    ClipboardNotificationDisabledReason.NotificationPermissionMissing,
+                )
             } else {
-                overlayEnablePending = false
-                OverlayBubbleStatus.markDisabled(OverlayDisabledReason.PermissionMissing)
-                showNotice(getApplication<Application>().getString(R.string.settings_overlay_launch_failed))
+                notificationEnablePending = false
+                ClipboardNotificationStatus.markDisabled(
+                    ClipboardNotificationDisabledReason.NotificationPermissionMissing,
+                )
+                showNotice(getApplication<Application>().getString(R.string.settings_notification_launch_failed))
             }
             return
         }
-        overlayEnablePending = false
-        _uiState.update { state ->
-            state.copy(settings = state.settings.copy(overlayEnabled = true, overlayPermissionGranted = true))
-        }
-        viewModelScope.launch { runCatching { preferences.setOverlayEnabled(true) } }
-        startOverlayService()
-    }
-
-    private fun startOverlayService() {
-        val app = getApplication<Application>()
-        if (OverlayBubbleService.isRunning) return
-        if (!OverlayServiceController.start(app)) {
-            _uiState.update { state ->
-                state.copy(settings = state.settings.copy(overlayEnabled = false, overlayRunning = false))
-            }
-            viewModelScope.launch { runCatching { preferences.setOverlayEnabled(false) } }
-        }
-    }
-
-    private fun disableOverlay(reason: OverlayDisabledReason) {
-        val app = getApplication<Application>()
-        overlayEnablePending = false
-        OverlayServiceController.stop(app)
-        OverlayBubbleStatus.markDisabled(reason)
+        notificationEnablePending = false
         _uiState.update { state ->
             state.copy(
                 settings = state.settings.copy(
-                    overlayEnabled = false,
-                    overlayRunning = false,
-                    overlayDisabledReason = reason,
+                    notificationEnabled = true,
+                    notificationPermissionGranted = true,
                 ),
             )
         }
-        viewModelScope.launch { runCatching { preferences.setOverlayEnabled(false) } }
+        viewModelScope.launch { runCatching { preferences.setNotificationBarEnabled(true) } }
+        startNotificationService()
     }
 
-    private fun handleOverlayResume() {
+    private fun startNotificationService() {
         val app = getApplication<Application>()
-        val granted = OverlayPermission.isGranted(app)
-        _uiState.update { state ->
-            state.copy(settings = state.settings.copy(overlayPermissionGranted = granted))
+        if (ClipboardNotificationService.isRunning) return
+        if (!ClipboardNotificationController.start(app)) {
+            _uiState.update { state ->
+                state.copy(
+                    settings = state.settings.copy(notificationEnabled = false, notificationRunning = false),
+                )
+            }
+            viewModelScope.launch { runCatching { preferences.setNotificationBarEnabled(false) } }
         }
-        if (overlayEnablePending) {
-            overlayEnablePending = false
+    }
+
+    private fun disableNotification(reason: ClipboardNotificationDisabledReason) {
+        val app = getApplication<Application>()
+        notificationEnablePending = false
+        ClipboardNotificationController.stop(app)
+        ClipboardNotificationStatus.markDisabled(reason)
+        _uiState.update { state ->
+            state.copy(
+                settings = state.settings.copy(
+                    notificationEnabled = false,
+                    notificationRunning = false,
+                    notificationDisabledReason = reason,
+                ),
+            )
+        }
+        viewModelScope.launch { runCatching { preferences.setNotificationBarEnabled(false) } }
+    }
+
+    private fun handleNotificationResume() {
+        val app = getApplication<Application>()
+        val granted = NotificationPermission.isGranted(app)
+        _uiState.update { state ->
+            state.copy(settings = state.settings.copy(notificationPermissionGranted = granted))
+        }
+        if (notificationEnablePending) {
+            notificationEnablePending = false
             if (granted) {
                 _uiState.update { state ->
-                    state.copy(settings = state.settings.copy(overlayEnabled = true, overlayPermissionGranted = true))
+                    state.copy(
+                        settings = state.settings.copy(
+                            notificationEnabled = true,
+                            notificationPermissionGranted = true,
+                        ),
+                    )
                 }
-                viewModelScope.launch { runCatching { preferences.setOverlayEnabled(true) } }
-                startOverlayService()
+                viewModelScope.launch { runCatching { preferences.setNotificationBarEnabled(true) } }
+                startNotificationService()
             } else {
-                OverlayBubbleStatus.markDisabled(OverlayDisabledReason.PermissionMissing)
+                ClipboardNotificationStatus.markDisabled(
+                    ClipboardNotificationDisabledReason.NotificationPermissionMissing,
+                )
             }
             return
         }
-        val enabled = _uiState.value.settings.overlayEnabled
+        val enabled = _uiState.value.settings.notificationEnabled
         if (enabled) {
             when {
-                !granted -> disableOverlay(OverlayDisabledReason.PermissionRevoked)
-                !OverlayBubbleService.isRunning -> startOverlayService()
+                !granted -> disableNotification(
+                    ClipboardNotificationDisabledReason.NotificationPermissionMissing,
+                )
+                !ClipboardNotificationService.isRunning -> startNotificationService()
             }
         }
     }
@@ -480,7 +500,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     fun onResume() {
         refreshPermission()
         shizukuManager.refresh()
-        handleOverlayResume()
+        handleNotificationResume()
         if (_uiState.value.openStatus is OpenStatus.Open) reconcileNow()
     }
 

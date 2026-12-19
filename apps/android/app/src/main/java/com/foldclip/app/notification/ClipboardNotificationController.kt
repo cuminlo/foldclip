@@ -1,4 +1,4 @@
-package com.foldclip.app.overlay
+package com.foldclip.app.notification
 
 import android.content.Context
 import android.content.Intent
@@ -8,15 +8,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-/** Starts/stops the foreground bubble service and persists auto-disable without blocking UI. */
-object OverlayServiceController {
+/** Starts/stops the persistent notification service and persists auto-disable without blocking UI. */
+object ClipboardNotificationController {
     fun start(context: Context): Boolean {
         val app = context.applicationContext
         return try {
-            app.startForegroundService(Intent(app, OverlayBubbleService::class.java))
+            app.startForegroundService(Intent(app, ClipboardNotificationService::class.java))
             true
         } catch (_: Throwable) {
-            OverlayBubbleStatus.markDisabled(OverlayDisabledReason.ServiceStartFailed)
+            ClipboardNotificationStatus.markDisabled(ClipboardNotificationDisabledReason.ServiceStartFailed)
             persistDisabled(app)
             false
         }
@@ -25,7 +25,7 @@ object OverlayServiceController {
     fun stop(context: Context) {
         val app = context.applicationContext
         try {
-            app.stopService(Intent(app, OverlayBubbleService::class.java))
+            app.stopService(Intent(app, ClipboardNotificationService::class.java))
         } catch (_: Throwable) {
             // Service is already gone; status is owned by the caller.
         }
@@ -33,13 +33,13 @@ object OverlayServiceController {
 
     internal fun persistDisabled(context: Context) {
         val app = context.applicationContext
-        OverlayPersistence.scope.launch {
-            runCatching { FoldclipPreferences(app).setOverlayEnabled(false) }
+        ClipboardNotificationPersistence.scope.launch {
+            runCatching { FoldclipPreferences(app).setNotificationBarEnabled(false) }
         }
     }
 }
 
 /** App-wide IO scope so an auto-disable write survives the service's own teardown. */
-internal object OverlayPersistence {
+internal object ClipboardNotificationPersistence {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 }

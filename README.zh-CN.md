@@ -108,7 +108,7 @@ Foldclip 不发起任何网络连接：没有账号、没有遥测、也不检�
 
 ## Roadmap
 
-Android 客户端位于 `apps/android/`（Kotlin / Jetpack Compose，已实现全部 5 条采集通道及可选悬浮球/Shizuku，由 CI/Releases 构建并签名 arm64-v8a APK）。不承诺日期——以下是大致的剩余里程碑：
+Android 客户端位于 `apps/android/`（Kotlin / Jetpack Compose，已实现全部 5 条采集通道及可选通知栏入口/Shizuku，由 CI/Releases 构建并签名 arm64-v8a APK）。不承诺日期——以下是大致的剩余里程碑：
 
 - Intel / universal macOS 构建
 - 使用 Developer ID 签名并公证的 `.dmg`

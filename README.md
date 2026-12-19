@@ -108,7 +108,7 @@ Foldclip makes no network connections: there are no accounts, no telemetry, and 
 
 ## Roadmap
 
-The Android client lives under `apps/android/` (Kotlin / Jetpack Compose, all 5 capture channels including optional overlay and Shizuku, arm64-v8a APK built and signed by CI/Releases). No dates promised — these are the remaining milestones, in rough order:
+The Android client lives under `apps/android/` (Kotlin / Jetpack Compose, all 5 capture channels including the optional notification bar and Shizuku, arm64-v8a APK built and signed by CI/Releases). No dates promised — these are the remaining milestones, in rough order:
 
 - Universal / Intel macOS builds
 - Notarized `.dmg` builds signed with a Developer ID

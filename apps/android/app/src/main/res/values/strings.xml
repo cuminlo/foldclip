@@ -142,16 +142,14 @@
     <string name="settings_shizuku_save_blacklist">保存黑名单</string>
     <string name="settings_shizuku_diagnostic_line">Shizuku 后台监听：%1$s</string>
     <string name="settings_shizuku_diagnostic_degraded">Shizuku 降级原因：%1$s</string>
-    <string name="settings_overlay_title">悬浮气泡</string>
-    <string name="settings_overlay_hint">开启后会在任意应用上方显示可拖动气泡；点按捕获剪贴板，长按或双击展开快捷面板。</string>
-    <string name="settings_overlay_permission_missing">尚未授予悬浮窗权限；打开开关会跳转到系统授权页，授权后返回将自动开启。</string>
-    <string name="settings_overlay_status_running">气泡正在运行</string>
-    <string name="settings_overlay_status_starting">正在启动气泡…</string>
-    <string name="settings_overlay_status_permission_missing">未授予悬浮窗权限，气泡未开启</string>
-    <string name="settings_overlay_status_permission_revoked">悬浮窗权限已失效，气泡已自动关闭</string>
-    <string name="settings_overlay_status_window_error">无法显示悬浮窗，气泡已自动关闭</string>
-    <string name="settings_overlay_status_service_failed">无法启动气泡服务，请重试</string>
-    <string name="settings_overlay_launch_failed">无法打开悬浮窗授权页面</string>
+    <string name="settings_notification_title">通知栏入口</string>
+    <string name="settings_notification_hint">开启后会在通知栏常驻一条 Foldclip 通知；点按打开 App，点按「存入历史」立即捕获当前剪贴板。</string>
+    <string name="settings_notification_permission_missing">尚未授予通知权限；打开开关会跳转到系统通知设置，开启后返回将自动开启。</string>
+    <string name="settings_notification_status_running">通知栏入口正在运行</string>
+    <string name="settings_notification_status_starting">正在启动通知栏入口…</string>
+    <string name="settings_notification_status_permission_missing">未授予通知权限，通知栏入口未开启</string>
+    <string name="settings_notification_status_service_failed">无法启动通知服务，请重试</string>
+    <string name="settings_notification_launch_failed">无法打开通知设置页面</string>
     <string name="settings_diagnostics">诊断</string>
     <string name="settings_app_version">App 版本 %1$s</string>
     <string name="settings_diagnostics_hint">Core 在后台线程运行；下列为最近收到的 Core 事件。</string>
@@ -168,30 +166,9 @@
     <string name="confirm_rebuild_cache_title">重建 Local Cache？</string>
     <string name="confirm_rebuild_cache_body">将清空本地缓存目录并重新扫描 Sync Folder，可能需要一些时间。</string>
 
-    <!-- Overlay bubble and mini panel -->
-    <string name="overlay_bubble_description">悬浮剪贴板气泡</string>
-    <string name="overlay_notification_channel">悬浮气泡</string>
-    <string name="overlay_notification_title">Foldclip 悬浮气泡</string>
-    <string name="overlay_notification_text">点按气泡捕获剪贴板，长按或双击展开快捷面板</string>
-    <string name="overlay_panel_title">Foldclip 快捷面板</string>
-    <string name="overlay_panel_close">关闭</string>
-    <string name="overlay_panel_search_hint">搜索历史与片段</string>
-    <string name="overlay_panel_loading">正在加载…</string>
-    <string name="overlay_panel_empty">暂无可显示的条目</string>
-    <string name="overlay_panel_section_pinned">已固定</string>
-    <string name="overlay_panel_section_recent">最近历史</string>
-    <string name="overlay_panel_section_snippets">片段</string>
-    <string name="overlay_panel_section_search_clips">历史结果</string>
-    <string name="overlay_panel_section_search_snippets">片段结果</string>
-    <string name="overlay_panel_snippet_fallback">未命名片段</string>
-    <string name="overlay_panel_load_failed">加载失败：%1$s</string>
-    <string name="overlay_panel_files_permission_missing">需要授予所有文件访问权限后才能加载内容</string>
-    <string name="overlay_panel_not_initialized">请先打开 Foldclip 并选择 Sync Folder</string>
-    <string name="overlay_copy_text_done">已复制</string>
-    <string name="overlay_copy_snippet_done">已复制片段</string>
-    <string name="overlay_copy_image_done">已复制图片</string>
-    <string name="overlay_copy_failed">复制失败：%1$s</string>
-    <string name="overlay_copy_image_failed">复制图片失败：%1$s</string>
-    <string name="overlay_folder_unavailable">Sync Folder 尚未打开</string>
-    <string name="overlay_unknown_error">未知错误</string>
+    <!-- Persistent notification bar entry -->
+    <string name="notification_bar_channel">剪贴板通知栏</string>
+    <string name="notification_bar_title">Foldclip</string>
+    <string name="notification_bar_text">点按打开 Foldclip，或点按「存入历史」捕获当前剪贴板</string>
+    <string name="notification_bar_action_capture">存入历史</string>
 </resources>

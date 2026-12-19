@@ -234,7 +234,7 @@ private fun MainScaffold(
                     onShizukuReconnect = viewModel::reconnectShizuku,
                     onShizukuBlacklistChange = viewModel::onShizukuBlacklistInputChanged,
                     onSaveShizukuBlacklist = viewModel::saveShizukuBlacklist,
-                    onToggleOverlay = viewModel::setOverlayEnabled,
+                    onToggleNotification = viewModel::setNotificationEnabled,
                     recentEvents = state.recentEvents,
                 )
             }
