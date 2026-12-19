@@ -755,6 +755,46 @@ mod tests {
     }
 
     #[test]
+    fn stale_abort_preserves_candidate_for_committed_external_addition() {
+        let (_dir, folder, config, cache) = setup();
+        write_external_clip(
+            &folder,
+            "history/2026-01-01/120000001_aaaaaaaa.txt",
+            "first committed batch",
+        );
+        write_external_clip(
+            &folder,
+            "history/2026-01-01/120000002_bbbbbbbb.txt",
+            "second stale batch",
+        );
+
+        let cache_for_hook = Arc::clone(&cache);
+        let batch_callbacks = Arc::new(AtomicUsize::new(0));
+        let batch_callbacks_clone = Arc::clone(&batch_callbacks);
+        let outcome =
+            reconcile_split_with_hooks(&cache, &folder, &config, 1, None, &|| {}, &move |_| {
+                if batch_callbacks_clone.fetch_add(1, Ordering::Relaxed) == 0 {
+                    let mut guard = cache_for_hook
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    guard.bump_mutation_generation();
+                }
+            })
+            .expect("stale split reconcile");
+
+        assert!(outcome.aborted_stale);
+        assert_eq!(outcome.report.clips_added, 1);
+        let candidate = outcome
+            .sync_auto_copy
+            .expect("committed external addition must still become a candidate");
+        assert_eq!(
+            candidate.relative_path,
+            "history/2026-01-01/120000001_aaaaaaaa.txt"
+        );
+        assert_eq!(candidate.kind, crate::model::ClipKind::Text);
+    }
+
+    #[test]
     fn concurrent_write_and_delete_aborts_stale_batch_without_overwriting_or_resurrecting() {
         let (_dir, folder, config, cache) = setup();
         let deleted_outcome = write_text_history_clip(
