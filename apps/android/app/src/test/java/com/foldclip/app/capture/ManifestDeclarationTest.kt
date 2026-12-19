@@ -4,6 +4,7 @@ import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
@@ -25,10 +26,11 @@ class ManifestDeclarationTest {
     }
 
     @Test
-    fun `Shizuku user service is declared without being exported`() {
-        val service = manifest.service(".shizuku.ShizukuClipboardUserService")
-        assertNotNull(service)
-        assertEquals("false", service!!.getAttributeNS(androidNamespace, "exported"))
+    fun `Shizuku user service is not declared as an Android service`() {
+        // Shizuku instantiates this class itself in its privileged process (constructor takes
+        // Context; it extends IShizukuClipboardService.Stub, not android.app.Service). Declaring
+        // it as a <service> makes lintVitalRelease fail with Instantiatable errors.
+        assertNull(manifest.service(".shizuku.ShizukuClipboardUserService"))
     }
 
     @Test
