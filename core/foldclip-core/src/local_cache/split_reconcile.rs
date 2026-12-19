@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use rusqlite::Transaction;
 
 use super::reconcile::{
-    build_snippet_update_plan, classify_clip_changes, clip_error_to_warning,
+    build_snippet_update_plan, classify_clip_changes, clip_error_to_warning, clip_is_pinned,
     detect_snippet_changes, map_clip_warning_kind, record_added_zone, record_removed_zone,
     record_updated_zone, PendingClip, SnippetUpdatePlan,
 };
@@ -16,7 +16,7 @@ use super::store::{
     apply_snippet_changes, apply_snippet_group_changes, apply_tracked_file_delta, delete_clip_row,
     replace_all_snippets, upsert_clip_row,
 };
-use super::{LocalCache, ReconcileReport, ReconcileWarning};
+use super::{LocalCache, ReconcileReport, ReconcileWarning, SyncAutoCopyCandidate};
 use crate::clip::to_posix_relative_path;
 use crate::clip_scan::{inspect_clip_for_index, IndexedClipData};
 use crate::config::SyncConfig;
@@ -32,6 +32,7 @@ const RECONCILE_BATCH_MAX_INDEXED_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) struct SplitReconcileOutcome {
     pub(crate) report: ReconcileReport,
     pub(crate) aborted_stale: bool,
+    pub(crate) sync_auto_copy: Option<SyncAutoCopyCandidate>,
 }
 
 enum ParsedPendingClip {
@@ -76,6 +77,7 @@ struct SplitReconcileSession<'a> {
     first_thumbnail_sync: bool,
     expected_gen: u64,
     report: ReconcileReport,
+    added_history_paths: Vec<String>,
     committed_batches: usize,
     on_after_batch: &'a dyn Fn(usize),
 }
@@ -167,8 +169,9 @@ impl<'a> SplitReconcileSession<'a> {
         let folder = self.folder;
         let config = self.config;
         let first_thumbnail_sync = self.first_thumbnail_sync;
+        let mut added_history_paths = Vec::new();
 
-        self.commit_checked_tx(
+        let committed = self.commit_checked_tx(
             |tx, tracked| {
                 let mut thumbnail_hashes_to_prune = HashSet::new();
                 let mut thumbnails_to_generate = Vec::new();
@@ -267,7 +270,11 @@ impl<'a> SplitReconcileSession<'a> {
             )| {
                 for rel in added_paths {
                     report.clips_added += 1;
+                    let is_history = !clip_is_pinned(&rel);
                     record_added_zone(report, &rel);
+                    if is_history {
+                        added_history_paths.push(rel);
+                    }
                 }
                 for rel in updated_paths {
                     report.clips_updated += 1;
@@ -289,7 +296,11 @@ impl<'a> SplitReconcileSession<'a> {
                 }
                 Ok(())
             },
-        )
+        )?;
+        if committed {
+            self.added_history_paths.extend(added_history_paths);
+        }
+        Ok(committed)
     }
 
     fn commit_snippet_plan(
@@ -353,18 +364,35 @@ impl<'a> SplitReconcileSession<'a> {
         Ok(())
     }
 
-    fn stale_abort(self) -> SplitReconcileOutcome {
-        SplitReconcileOutcome {
+    fn stale_abort(self) -> Result<SplitReconcileOutcome, FoldclipError> {
+        let sync_auto_copy = if self.added_history_paths.is_empty() {
+            None
+        } else {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.sync_auto_copy_candidate(&self.added_history_paths)?
+        };
+        Ok(SplitReconcileOutcome {
             report: self.report,
             aborted_stale: true,
-        }
+            sync_auto_copy,
+        })
     }
 
-    fn complete(self) -> SplitReconcileOutcome {
-        SplitReconcileOutcome {
+    fn complete(
+        self,
+        evaluate_sync_auto_copy: bool,
+    ) -> Result<SplitReconcileOutcome, FoldclipError> {
+        let sync_auto_copy = if evaluate_sync_auto_copy {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.sync_auto_copy_candidate(&self.added_history_paths)?
+        } else {
+            None
+        };
+        Ok(SplitReconcileOutcome {
             report: self.report,
             aborted_stale: false,
-        }
+            sync_auto_copy,
+        })
     }
 }
 
@@ -452,6 +480,7 @@ pub(crate) fn reconcile_split_with_hooks(
         first_thumbnail_sync,
         expected_gen,
         report,
+        added_history_paths: Vec::new(),
         committed_batches: 0,
         on_after_batch,
     };
@@ -462,25 +491,25 @@ pub(crate) fn reconcile_split_with_hooks(
         && !snippet_status.dirty
     {
         session.finish_thumbnail_backfill()?;
-        return Ok(session.complete());
+        return session.complete(true);
     }
 
     // Phase 3a: Commit removed clips (and orphan sidecar entries) in bounded batches.
     for chunk in classification.clips_to_remove.chunks(batch_size) {
         if is_stopped(stop_flag) {
-            return Ok(session.complete());
+            return session.complete(false);
         }
         if !session.commit_removal_batch(chunk)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 
     for chunk in orphan_sidecars.chunks(batch_size) {
         if is_stopped(stop_flag) {
-            return Ok(session.complete());
+            return session.complete(false);
         }
         if !session.commit_orphan_sidecars_batch(chunk)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 
@@ -492,7 +521,7 @@ pub(crate) fn reconcile_split_with_hooks(
 
     for item in classification.pending_clips {
         if is_stopped(stop_flag) {
-            return Ok(session.complete());
+            return session.complete(false);
         }
 
         let (parsed_item, item_bytes) = parse_pending_clip_unlocked(folder, config, item);
@@ -502,7 +531,7 @@ pub(crate) fn reconcile_split_with_hooks(
                     > RECONCILE_BATCH_MAX_INDEXED_BYTES)
         {
             if !session.commit_pending_clip_batch(&mut batch)? {
-                return Ok(session.stale_abort());
+                return session.stale_abort();
             }
             batch_indexed_bytes = 0;
         }
@@ -513,26 +542,26 @@ pub(crate) fn reconcile_split_with_hooks(
 
     if !batch.is_empty() {
         if is_stopped(stop_flag) {
-            return Ok(session.complete());
+            return session.complete(false);
         }
         if !session.commit_pending_clip_batch(&mut batch)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 
     // Phase 3c: Scan snippets unlocked and commit in one brief locked transaction.
     if snippet_status.dirty {
         if is_stopped(stop_flag) {
-            return Ok(session.complete());
+            return session.complete(false);
         }
         let plan = build_snippet_update_plan(folder, &session.tracked, &snapshot)?;
         if !session.commit_snippet_plan(plan, snippet_status.group_meta_changed)? {
-            return Ok(session.stale_abort());
+            return session.stale_abort();
         }
     }
 
     session.finish_thumbnail_backfill()?;
-    Ok(session.complete())
+    session.complete(true)
 }
 
 fn parse_pending_clip_unlocked(
@@ -723,6 +752,46 @@ mod tests {
             .search("batch item", SearchOptions::default())
             .expect("search");
         assert_eq!(results.clips.len(), 12);
+    }
+
+    #[test]
+    fn stale_abort_preserves_candidate_for_committed_external_addition() {
+        let (_dir, folder, config, cache) = setup();
+        write_external_clip(
+            &folder,
+            "history/2026-01-01/120000001_aaaaaaaa.txt",
+            "first committed batch",
+        );
+        write_external_clip(
+            &folder,
+            "history/2026-01-01/120000002_bbbbbbbb.txt",
+            "second stale batch",
+        );
+
+        let cache_for_hook = Arc::clone(&cache);
+        let batch_callbacks = Arc::new(AtomicUsize::new(0));
+        let batch_callbacks_clone = Arc::clone(&batch_callbacks);
+        let outcome =
+            reconcile_split_with_hooks(&cache, &folder, &config, 1, None, &|| {}, &move |_| {
+                if batch_callbacks_clone.fetch_add(1, Ordering::Relaxed) == 0 {
+                    let mut guard = cache_for_hook
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    guard.bump_mutation_generation();
+                }
+            })
+            .expect("stale split reconcile");
+
+        assert!(outcome.aborted_stale);
+        assert_eq!(outcome.report.clips_added, 1);
+        let candidate = outcome
+            .sync_auto_copy
+            .expect("committed external addition must still become a candidate");
+        assert_eq!(
+            candidate.relative_path,
+            "history/2026-01-01/120000001_aaaaaaaa.txt"
+        );
+        assert_eq!(candidate.kind, crate::model::ClipKind::Text);
     }
 
     #[test]

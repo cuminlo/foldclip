@@ -55,6 +55,7 @@ public final class SequentialPasteService {
     private(set) var lastOperationDate: Date?
     private var lastTriggerDate: Date?
     private var lastProcessedChangeCount: Int?
+    private var externalClipboardWritePending = false
 
     public init(
         store: SequentialPasteStoring,
@@ -109,8 +110,15 @@ public final class SequentialPasteService {
         notify(Self.nothingToPasteMessage)
     }
 
+    /// Marks the pasteboard as changed outside Sequential Paste's own delivery (for example by
+    /// Sync Auto-Copy), so the next trigger starts a new session from the newest History Clip.
+    public func noteExternalClipboardWrite() {
+        externalClipboardWritePending = true
+    }
+
     private func startsNewSession(changeCount: Int?, at timestamp: Date) -> Bool {
         guard isActive, let lastOperationDate else { return true }
+        if externalClipboardWritePending { return true }
         if timestamp.timeIntervalSince(lastOperationDate) >= Self.sessionTimeout { return true }
         if let changeCount, let lastProcessedChangeCount, changeCount != lastProcessedChangeCount {
             return !selfWrites.isRegistered(changeCount)
@@ -119,6 +127,7 @@ public final class SequentialPasteService {
     }
 
     private func startSession() -> Bool {
+        externalClipboardWritePending = false
         cursor = 0
         lastOperationDate = nil
         lastProcessedChangeCount = nil

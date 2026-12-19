@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::error::FoldclipError;
-use crate::model::{ClipSummary, FoldGroup, SnippetSummary};
+use crate::model::{ClipKind, ClipSummary, FoldGroup, SnippetSummary};
 use snapshot::FileStat;
 use thumbnails::ThumbnailQueue;
 
@@ -80,6 +80,17 @@ pub enum ReconcileWarningKind {
     ConflictSnippet,
 }
 
+/// A newly synced `History Clip` that became the newest history item during a runtime `Reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncAutoCopyCandidate {
+    /// Path relative to the `Sync Folder` root (POSIX `/` separators).
+    pub relative_path: String,
+    /// Creation timestamp recorded for the candidate, in Unix milliseconds.
+    pub created_at_ms: i64,
+    /// Payload kind (`Text` or `Image`).
+    pub kind: ClipKind,
+}
+
 /// Non-fatal warning recorded during incremental `Reconcile`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconcileWarning {
@@ -89,6 +100,34 @@ pub struct ReconcileWarning {
     pub kind: ReconcileWarningKind,
     /// Human-readable diagnostic message.
     pub message: String,
+}
+
+impl LocalCache {
+    /// Returns a sync auto-copy candidate when the newest `History Clip` after a runtime
+    /// `Reconcile` is one of `added_history_paths` and is not a local-only `File Clip`.
+    pub(crate) fn sync_auto_copy_candidate(
+        &self,
+        added_history_paths: &[String],
+    ) -> Result<Option<SyncAutoCopyCandidate>, FoldclipError> {
+        if added_history_paths.is_empty() {
+            return Ok(None);
+        }
+        let Some(latest) = self.latest_history_clip()? else {
+            return Ok(None);
+        };
+        if latest.kind == ClipKind::File
+            || !added_history_paths
+                .iter()
+                .any(|path| path == &latest.relative_path)
+        {
+            return Ok(None);
+        }
+        Ok(Some(SyncAutoCopyCandidate {
+            relative_path: latest.relative_path,
+            created_at_ms: latest.created_at_ms,
+            kind: latest.kind,
+        }))
+    }
 }
 
 /// Summary counters and warnings produced by [`LocalCache::reconcile`].

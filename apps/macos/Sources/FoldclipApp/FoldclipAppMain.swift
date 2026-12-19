@@ -14,6 +14,7 @@ final class FoldclipServices {
     let pasteboard: SystemPasteboard
     let focusRestorer = WorkspaceFocusRestorer()
     let monitor: PasteboardMonitor
+    let syncAutoCopy: SyncAutoCopyService
     let autoPaste: AutoPasteService
     let panel: FloatingPanelController
     let sequentialPaste: SequentialPasteService
@@ -42,8 +43,9 @@ final class FoldclipServices {
         self.preferences = preferences
         let store = try FoldclipStore(preferencesStore: preferences)
         self.store = store
-        pasteboard = SystemPasteboard()
-        monitor = PasteboardMonitor(
+        let pasteboard = SystemPasteboard()
+        self.pasteboard = pasteboard
+        let monitor = PasteboardMonitor(
             snapshotProvider: pasteboard,
             applicationProvider: WorkspaceFrontmostApplicationProvider(),
             filter: PasteboardFilter(selfWrites: selfWrites),
@@ -58,6 +60,25 @@ final class FoldclipServices {
                 }
             }
         )
+        self.monitor = monitor
+        let syncAutoCopy = SyncAutoCopyService(
+            preferences: { preferences.preferences },
+            clipboard: pasteboard,
+            selfWrites: selfWrites,
+            loadText: { [weak store] relativePath in
+                guard let store else { throw FoldclipStoreError.engineNotOpen }
+                return try store.clipText(relativePath: relativePath)
+            },
+            loadImage: { [weak store] relativePath in
+                guard let store else { throw FoldclipStoreError.engineNotOpen }
+                return try store.uncachedClipImage(relativePath: relativePath)
+            },
+            lastNonSelfChangeObservedAt: { [weak monitor] in monitor?.lastNonSelfChangeObservedAt }
+        )
+        self.syncAutoCopy = syncAutoCopy
+        store.onSyncAutoCopyCandidate = { [weak syncAutoCopy] relativePath, createdAtMs, kind in
+            syncAutoCopy?.handleCandidate(relativePath: relativePath, createdAtMs: createdAtMs, kind: kind)
+        }
         autoPaste = AutoPasteService(
             preferences: preferences,
             clipboard: pasteboard,
@@ -80,7 +101,7 @@ final class FoldclipServices {
                 focusRestorer: focusRestorer
             )
         )
-        sequentialPaste = SequentialPasteService(
+        let sequentialPaste = SequentialPasteService(
             store: store,
             autoPaste: autoPaste,
             panel: panel,
@@ -89,6 +110,10 @@ final class FoldclipServices {
             selfWrites: selfWrites,
             notify: { [panel] message in panel.showNotice(message) }
         )
+        self.sequentialPaste = sequentialPaste
+        syncAutoCopy.onClipboardWritten = { [weak sequentialPaste] _ in
+            sequentialPaste?.noteExternalClipboardWrite()
+        }
         hotKeys = GlobalHotKeyManager(
             preferences: preferences,
             handler: Self.handleHotKey(panel: panel, sequentialPaste: sequentialPaste)

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foldclip_core::{
-    atomic_write, pin_clip, write_text_history_clip, ClipWriteOutcome, CoreEvent,
+    atomic_write, pin_clip, write_text_history_clip, ClipKind, ClipWriteOutcome, CoreEvent,
     CoreEventListener, FileWatcher, LocalCache, SidecarOption, SyncConfig, SyncFolder,
     WriteClipOptions,
 };
@@ -119,6 +119,17 @@ fn next_matching(env: &WatcherEnv, mut predicate: impl FnMut(&CoreEvent) -> bool
     }
 }
 
+fn assert_text_candidate(event: CoreEvent, relative_path: &str, created_at_ms: i64) {
+    assert_eq!(
+        event,
+        CoreEvent::SyncAutoCopyCandidate {
+            relative_path: relative_path.to_owned(),
+            created_at_ms,
+            kind: ClipKind::Text,
+        }
+    );
+}
+
 #[test]
 fn watcher_debounces_bursts_with_sliding_window() {
     let env = WatcherEnv::start();
@@ -127,7 +138,7 @@ fn watcher_debounces_bursts_with_sliding_window() {
     std::thread::sleep(Duration::from_millis(80));
     let _second = write_history_clip(&env.folder, "second clip", BASE_TS_MS + 1000);
     std::thread::sleep(Duration::from_millis(80));
-    let _third = write_history_clip(&env.folder, "third clip", BASE_TS_MS + 2000);
+    let third_path = write_history_clip(&env.folder, "third clip", BASE_TS_MS + 2000);
 
     assert_eq!(
         env.next_event(EVENT_TIMEOUT),
@@ -136,6 +147,11 @@ fn watcher_debounces_bursts_with_sliding_window() {
             updated: 0,
             removed: 0,
         }
+    );
+    assert_text_candidate(
+        env.next_event(EVENT_TIMEOUT),
+        &third_path,
+        BASE_TS_MS + 2000,
     );
     env.assert_no_event(Duration::from_millis(500));
 }
@@ -153,6 +169,7 @@ fn watcher_emits_history_add_modify_and_delete_events() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &relative_path, BASE_TS_MS);
 
     atomic_write(
         &env.folder.root().join(&relative_path),
@@ -167,6 +184,7 @@ fn watcher_emits_history_add_modify_and_delete_events() {
             removed: 0,
         }
     );
+    env.assert_no_event(Duration::from_millis(200));
 
     fs::remove_file(env.folder.root().join(&relative_path)).expect("delete clip");
     assert_eq!(
@@ -177,6 +195,7 @@ fn watcher_emits_history_add_modify_and_delete_events() {
             removed: 1,
         }
     );
+    env.assert_no_event(Duration::from_millis(200));
 }
 
 #[test]
@@ -192,6 +211,7 @@ fn watcher_emits_pinned_and_snippets_events() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &relative_path, BASE_TS_MS);
 
     let moved = pin_clip(
         &env.folder,
@@ -254,6 +274,7 @@ fn watcher_self_write_guard_suppresses_engine_writes_until_external_change() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &relative_path, BASE_TS_MS);
 
     atomic_write(
         &env.folder.root().join(&relative_path),
@@ -279,6 +300,7 @@ fn watcher_self_write_guard_suppresses_engine_writes_until_external_change() {
             removed: 0,
         }
     );
+    env.assert_no_event(Duration::from_millis(200));
 }
 
 #[test]
@@ -390,7 +412,7 @@ fn watcher_emits_config_warning_on_startup_and_config_change() {
 #[test]
 fn watcher_request_reconcile_returns_immediately_and_indexes_changes() {
     let env = WatcherEnv::start();
-    let _clip = write_history_clip(&env.folder, "requested background clip", BASE_TS_MS);
+    let clip = write_history_clip(&env.folder, "requested background clip", BASE_TS_MS);
 
     let start = Instant::now();
     env.watcher.request_reconcile();
@@ -407,4 +429,117 @@ fn watcher_request_reconcile_returns_immediately_and_indexes_changes() {
             removed: 0,
         }
     );
+    assert_text_candidate(env.next_event(EVENT_TIMEOUT), &clip, BASE_TS_MS);
+}
+
+#[test]
+fn watcher_startup_baseline_and_cache_rebuild_emit_no_candidate() {
+    let sync_temp = TempDir::new().expect("create sync temp dir");
+    let cache_temp = TempDir::new().expect("create cache temp dir");
+    let folder = SyncFolder::init(sync_temp.path()).expect("init sync folder");
+    let existing_path = write_history_clip(&folder, "already synced", BASE_TS_MS);
+
+    let (tx, rx) = mpsc::channel();
+    let listener = Arc::new(RecordingListener { tx });
+    let cache = LocalCache::open(&folder, cache_temp.path()).expect("open local cache");
+    let _watcher =
+        FileWatcher::start(folder.clone(), cache, listener.clone()).expect("start watcher");
+    let mut baseline_events = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(remaining) {
+            Ok(event) => baseline_events.push(event),
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => panic!("listener channel disconnected"),
+        }
+    }
+    assert!(
+        !baseline_events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::SyncAutoCopyCandidate { .. })),
+        "startup baseline must not emit a candidate: {baseline_events:?}"
+    );
+    assert!(baseline_events
+        .iter()
+        .any(|event| matches!(event, CoreEvent::HistoryChanged { added: 1, .. })));
+
+    // A Local Cache rebuild opens a fresh cache over the same Sync Folder; its first baseline
+    // Reconcile must also stay silent.
+    let rebuilt_cache_temp = TempDir::new().expect("create rebuilt cache temp dir");
+    let rebuilt_cache =
+        LocalCache::open(&folder, rebuilt_cache_temp.path()).expect("open rebuilt local cache");
+    let (tx2, rx2) = mpsc::channel();
+    let listener2 = Arc::new(RecordingListener { tx: tx2 });
+    let _rebuilt_watcher = FileWatcher::start(folder.clone(), rebuilt_cache, listener2)
+        .expect("start rebuilt watcher");
+    let rebuilt_event = rx2.recv_timeout(EVENT_TIMEOUT).expect("baseline event");
+    assert!(matches!(
+        rebuilt_event,
+        CoreEvent::HistoryChanged { added: 1, .. }
+    ));
+    assert!(
+        matches!(
+            rx2.recv_timeout(Duration::from_millis(400)),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        "cache rebuild baseline must not emit a candidate for {existing_path}"
+    );
+}
+
+#[test]
+fn watcher_skips_candidate_for_older_backfill_after_newer_history_exists() {
+    let env = WatcherEnv::start();
+    let newer_path = write_history_clip(&env.folder, "newer synced clip", BASE_TS_MS + 5000);
+    assert_eq!(
+        env.next_event(EVENT_TIMEOUT),
+        CoreEvent::HistoryChanged {
+            added: 1,
+            updated: 0,
+            removed: 0,
+        }
+    );
+    assert_text_candidate(
+        env.next_event(EVENT_TIMEOUT),
+        &newer_path,
+        BASE_TS_MS + 5000,
+    );
+
+    let _older_path = write_history_clip(&env.folder, "older backfill", BASE_TS_MS + 1000);
+    assert_eq!(
+        env.next_event(EVENT_TIMEOUT),
+        CoreEvent::HistoryChanged {
+            added: 1,
+            updated: 0,
+            removed: 0,
+        }
+    );
+    env.assert_no_event(Duration::from_millis(500));
+}
+
+#[test]
+fn watcher_skips_candidate_when_latest_history_is_a_local_file_clip() {
+    let env = WatcherEnv::start();
+    let cache_handle = env.watcher.cache();
+    let mut cache = cache_handle.lock().expect("lock local cache");
+    cache
+        .write_file_clip(
+            &["/tmp/foldclip-sync-auto-copy-test.txt".to_owned()],
+            &WriteClipOptions {
+                created_at_ms: Some(BASE_TS_MS + 10_000),
+                sidecar: SidecarOption::Disabled,
+            },
+        )
+        .expect("write local file clip");
+    drop(cache);
+
+    let _external_path = write_history_clip(&env.folder, "older external clip", BASE_TS_MS + 1000);
+    assert_eq!(
+        env.next_event(EVENT_TIMEOUT),
+        CoreEvent::HistoryChanged {
+            added: 1,
+            updated: 0,
+            removed: 0,
+        }
+    );
+    env.assert_no_event(Duration::from_millis(500));
 }
