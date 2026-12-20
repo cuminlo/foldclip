@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +50,7 @@ import com.foldclip.app.core.SnippetsUiState
 import com.foldclip.app.core.UNCATEGORIZED_GROUP_ID
 import com.foldclip.app.ui.ActionRow
 import com.foldclip.app.ui.EmptyState
+import com.foldclip.app.ui.ErrorState
 import com.foldclip.app.ui.FoldclipSearchField
 import com.foldclip.app.ui.FoldclipSizes
 import com.foldclip.app.ui.FoldclipSpacing
@@ -81,6 +83,7 @@ fun SnippetsTab(
     onQueryChange: (String) -> Unit,
     onToggleGroup: (String) -> Unit,
     actions: SnippetActions,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(state) { state.rows() }
@@ -109,7 +112,10 @@ fun SnippetsTab(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = FoldclipSpacing.lg),
         ) {
+            val error = state.error
             when {
+                error != null && !state.loading && (state.groups.isEmpty() || state.isSearching && state.searchResults == null) ->
+                    ErrorState(message = error, onRetry = onRetry)
                 state.groups.isEmpty() && state.loading -> LoadingState()
                 state.groups.isEmpty() -> EmptyState(
                     icon = FoldclipIcons.Bookmark,
@@ -159,7 +165,7 @@ private fun ConflictBanner(count: Int) {
             Text(
                 text = stringResource(R.string.snippets_conflict_banner, count),
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -214,6 +220,7 @@ private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: Sn
                                     menuExpanded = false
                                     actions.onMoveGroup(group, true)
                                 },
+                                enabled = row.position > 0,
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_move_down)) },
@@ -221,6 +228,7 @@ private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: Sn
                                     menuExpanded = false
                                     actions.onMoveGroup(group, false)
                                 },
+                                enabled = row.position >= 0 && row.position < row.groupCount - 1,
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
@@ -260,11 +268,20 @@ private fun SnippetItemRow(row: SnippetRow.Item, actions: SnippetActions, modifi
             onLongClickLabel = stringResource(R.string.snippets_item_actions),
         ),
         leadingContent = {
-            Icon(
-                imageVector = Icons.Filled.Edit,
-                contentDescription = null,
-                tint = if (summary.enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
-            )
+            // Bookmark = saved text; the pencil would promise an edit, but the row copies.
+            Box(
+                modifier = Modifier
+                    .size(FoldclipSizes.thumbnailWell)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = FoldclipIcons.Bookmark,
+                    contentDescription = null,
+                    tint = if (summary.enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
+                )
+            }
         },
         headlineContent = {
             Text(

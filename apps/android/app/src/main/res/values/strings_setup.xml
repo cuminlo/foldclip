@@ -15,17 +15,17 @@
     <string name="setup_permission_footer">Android 11+ · 所有文件访问权限</string>
 
     <string name="setup_folder_title">打开你的 Sync Folder</string>
-    <string name="setup_folder_row">同步文件夹</string>
+    <string name="setup_folder_row">Sync Folder</string>
     <string name="setup_folder_open_action">打开 Foldclip</string>
     <string name="setup_folder_retry_action">重试</string>
     <string name="setup_folder_opening">正在打开…</string>
     <string name="setup_folder_open_failed">无法打开：%1$s</string>
 
-    <string name="setup_folder_sheet_title">更改同步文件夹</string>
+    <string name="setup_folder_sheet_title">更改 Sync Folder</string>
     <string name="setup_folder_path_label">Sync Folder 路径</string>
     <string name="setup_folder_default">默认：%1$s</string>
     <string name="setup_folder_use_default">使用默认路径</string>
-    <string name="setup_folder_switching">正在切换同步文件夹…</string>
+    <string name="setup_folder_switching">正在切换 Sync Folder…</string>
 
     <string name="setup_info_permission_title">为什么需要所有文件访问权限</string>
     <string name="setup_info_permission_body">Android 11 起，应用默认只能访问自己的专属目录。Foldclip 要读写你指定的 Sync Folder（默认在 Documents/foldclip）并交给同步工具跨设备同步，因此需要「所有文件访问权限」。它只读写 Sync Folder 与应用私有目录，不扫描其他文件，权限可随时在系统设置中撤销。</string>

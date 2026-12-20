@@ -22,6 +22,8 @@
     <string name="action_undo">撤回</string>
     <string name="action_change">更改</string>
     <string name="action_info">说明</string>
+    <string name="action_retry">重试</string>
+    <string name="load_failed_title">加载失败</string>
 
     <!-- Capture -->
     <string name="tile_label">存入历史</string>
@@ -47,9 +49,9 @@
     <string name="share_sheet_title">分享到 Foldclip</string>
     <string name="share_image_count">共 %1$d 张图片</string>
     <string name="share_action_store_history">存入历史</string>
-    <string name="share_action_store_snippet">存为 Snippet</string>
+    <string name="share_action_store_snippet">存为片段</string>
     <string name="share_action_close_snippet">收起 Snippet 选项</string>
-    <string name="share_save_snippet">保存 Snippet</string>
+    <string name="share_save_snippet">保存片段</string>
     <string name="share_action_close">关闭</string>
     <string name="share_groups_loading">正在加载片段组…</string>
     <string name="share_groups_retry">重试加载片段组</string>
@@ -85,13 +87,14 @@
     <string name="snippet_title_label">片段标题</string>
     <string name="snippet_group_label">所属片段组</string>
     <string name="snippet_group_none">未分组</string>
+    <string name="snippet_group_value">所属片段组：%1$s</string>
     <string name="snippet_title_placeholder_hint">留空则以内容首行作为标题</string>
 
     <!-- Snippets -->
     <string name="snippets_search_hint">搜索片段</string>
     <string name="snippets_new_group">新建片段组</string>
     <string name="snippets_new_snippet">新建片段</string>
-    <string name="snippets_conflict_banner">%1$d 个片段存在同步冲突，已在 Sync Folder 中标记</string>
+    <string name="snippets_conflict_banner">%1$d 个片段存在同步冲突</string>
     <string name="snippets_conflict">同步冲突</string>
     <string name="snippets_uncategorized">未分组</string>
     <string name="snippets_edit_snippet">编辑片段</string>
@@ -118,7 +121,7 @@
     <string name="settings_save_config">保存 config.toml</string>
     <string name="settings_shizuku_title">Shizuku 后台监听</string>
     <string name="settings_shizuku_enable">启用 Shizuku 后台监听</string>
-    <string name="settings_shizuku_status_disabled">未开启</string>
+    <string name="status_off">未开启</string>
     <string name="settings_shizuku_status_not_installed">未安装 Shizuku</string>
     <string name="settings_shizuku_status_service_not_running">Shizuku 服务未运行</string>
     <string name="settings_shizuku_status_permission_not_granted">尚未授予 Shizuku 权限</string>
@@ -132,7 +135,7 @@
     <string name="settings_shizuku_blacklist_placeholder">com.example.app</string>
     <string name="settings_shizuku_save_blacklist">保存黑名单</string>
     <string name="settings_notification_title">通知栏入口</string>
-    <string name="settings_notification_permission_missing">未授予通知权限，打开开关会跳转设置</string>
+    <string name="settings_notification_permission_missing">未授予通知权限</string>
     <string name="settings_notification_status_running">通知栏入口正在运行</string>
     <string name="settings_notification_status_starting">正在启动通知栏入口…</string>
     <string name="settings_notification_status_permission_missing">未授予通知权限，通知栏入口未开启</string>
@@ -178,7 +181,7 @@
     <string name="settings_sync_info_body">切换 Sync Folder 时会重新扫描并重建 Local Cache，旧文件夹中的数据保持不变。应用不会直接读取 Sync Folder，所有读取都经由本地 Core 完成。</string>
     <string name="settings_capture_info_body">开启后通知栏常驻一条 Foldclip 通知：点按打开 App，点按「存入历史」立即捕获当前剪贴板。也可在快捷设置中添加「存入历史」磁贴，一键捕获。首次开启会跳转到系统通知设置，授权后返回自动开启。</string>
     <string name="settings_tile_title">快捷磁贴</string>
-    <string name="settings_tile_hint">下拉快捷设置 › 编辑，添加「存入历史」磁贴</string>
+    <string name="settings_tile_hint">在快捷设置中添加此磁贴</string>
     <string name="settings_stats_title">内容统计</string>
     <string name="settings_config_info_title">关于 config.toml</string>
     <string name="settings_config_info_body">config.toml 位于 Sync Folder 根目录，会随文件夹同步到其他设备。修改后由 Core 校验并写回；文件不存在时按默认值创建，单个字段无效时回退为默认值。</string>
@@ -193,7 +196,7 @@
     <string name="history_empty_supporting">复制内容或使用磁贴后，会出现在这里</string>
     <string name="history_search_empty">没有匹配的内容</string>
     <string name="snippets_empty_title">还没有片段</string>
-    <string name="snippets_empty_supporting">新建分组后即可添加常用文本</string>
+    <string name="snippets_empty_supporting">新建片段组后即可添加常用文本</string>
     <string name="snippets_search_empty">没有匹配的片段</string>
     <string name="snippets_group_count">%1$d 个片段</string>
     <string name="snippets_group_expand">展开此片段组</string>

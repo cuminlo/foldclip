@@ -653,6 +653,15 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         refreshSettings()
     }
 
+    /** Retry behind the shared ErrorState after a failed first load or search. */
+    fun retryHistoryLoad() {
+        viewModelScope.launch { refreshHistory() }
+    }
+
+    fun retrySnippetsLoad() {
+        viewModelScope.launch { refreshSnippets() }
+    }
+
     private suspend fun refreshHistory() {
         _uiState.update { it.copy(history = it.history.copy(loading = it.history.overview == null)) }
         when (val result = repository.historyOverview()) {

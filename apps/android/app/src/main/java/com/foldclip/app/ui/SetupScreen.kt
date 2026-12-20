@@ -149,6 +149,7 @@ private fun FolderStage(
         headline = stringResource(R.string.setup_folder_row),
         value = failure?.let { stringResource(R.string.setup_folder_open_failed, it.message) } ?: path,
         isError = failure != null,
+        monospace = failure == null,
         trailing = {
             TextButton(onClick = onEdit, enabled = !opening) {
                 Text(stringResource(R.string.action_change))

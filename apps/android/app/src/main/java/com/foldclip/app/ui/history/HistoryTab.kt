@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -43,6 +42,7 @@ import com.foldclip.app.core.HistoryRow
 import com.foldclip.app.core.HistoryUiState
 import com.foldclip.app.platform.ThumbnailCache
 import com.foldclip.app.ui.EmptyState
+import com.foldclip.app.ui.ErrorState
 import com.foldclip.app.ui.FoldclipSearchField
 import com.foldclip.app.ui.FoldclipSizes
 import com.foldclip.app.ui.FoldclipSpacing
@@ -80,6 +80,7 @@ fun HistoryTab(
     onToggleGroup: (UInt) -> Unit,
     onCopySnippet: (SnippetSummary) -> Unit,
     actions: ClipActions,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(state) { state.rows() }
@@ -97,7 +98,11 @@ fun HistoryTab(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = FoldclipSpacing.lg),
         ) {
-            if (state.overview == null && !state.isSearching) {
+            // A fold-group failure leaves the list intact; only a failed first load or search replaces it.
+            val error = state.error
+            if (error != null && (state.overview == null || state.isSearching && state.searchResults == null)) {
+                ErrorState(message = error, onRetry = onRetry)
+            } else if (state.overview == null && !state.isSearching) {
                 LoadingState()
             }
             rows.forEach { row ->
@@ -261,7 +266,11 @@ private fun FoldGroupRow(
                 )
             },
             supportingContent = {
-                Text(text = stringResource(if (row.expanded) R.string.history_fold_collapse else R.string.history_fold_expand))
+                Text(
+                    text = stringResource(if (row.expanded) R.string.history_fold_collapse else R.string.history_fold_expand),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             },
         )
         if (row.expanded && row.loading) {
@@ -275,17 +284,26 @@ private fun SnippetResultRow(snippet: SnippetSummary, onClick: () -> Unit) {
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
         leadingContent = {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.List,
-                contentDescription = stringResource(R.string.snippet_result),
-                tint = MaterialTheme.colorScheme.tertiary,
-            )
+            // Same leading column as clip rows so mixed search results line up.
+            Box(
+                modifier = Modifier
+                    .size(FoldclipSizes.thumbnailWell)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = FoldclipIcons.Bookmark,
+                    contentDescription = stringResource(R.string.snippet_result),
+                    tint = MaterialTheme.colorScheme.tertiary,
+                )
+            }
         },
         headlineContent = { Text(text = snippet.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text(
                 text = snippet.groupName,
-                style = MaterialTheme.typography.bodyMedium.tabular(),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

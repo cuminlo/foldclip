@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -23,12 +24,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import com.foldclip.app.R
 import com.foldclip.app.core.ClipFormatting
 import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.platform.ThumbnailCache
+import com.foldclip.app.ui.FoldclipSizes
 import com.foldclip.app.ui.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,12 +65,18 @@ fun ClipPreviewDialog(
             Text(
                 text = ClipFormatting.firstLine(clip.previewText).ifEmpty { stringResource(R.string.action_preview) },
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         },
         text = {
             when (val current = content) {
-                PreviewContent.Loading -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                PreviewContent.Loading -> Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(FoldclipSizes.previewMinHeight),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(FoldclipSizes.previewSpinner))
                 }
 
                 is PreviewContent.Failed.Message -> Text(
@@ -97,7 +105,7 @@ fun ClipPreviewDialog(
                     contentDescription = stringResource(R.string.history_image_clip),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
+                        .heightIn(max = FoldclipSizes.previewMaxHeight),
                     contentScale = ContentScale.Fit,
                 )
             }

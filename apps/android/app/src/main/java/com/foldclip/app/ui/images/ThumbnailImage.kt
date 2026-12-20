@@ -3,6 +3,7 @@ package com.foldclip.app.ui.images
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -38,14 +39,17 @@ fun ThumbnailImage(
         Image(
             bitmap = loaded.asImageBitmap(),
             contentDescription = contentDescription,
-            modifier = modifier.clip(MaterialTheme.shapes.small),
+            // Hairline so light screenshots do not merge into the list surface.
+            modifier = modifier
+                .clip(MaterialTheme.shapes.small)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
             contentScale = ContentScale.Crop,
         )
     } else {
         Box(
             modifier = modifier
                 .clip(MaterialTheme.shapes.small)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .fillMaxSize(),
         )
     }

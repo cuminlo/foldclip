@@ -463,6 +463,7 @@ private fun ShizukuSection(
         headline = stringResource(R.string.settings_shizuku_reconnect),
         onClick = onShizukuReconnect,
         enabled = runtime.enabled && runtime.installed,
+        trailing = {},
     )
     OutlinedTextField(
         value = state.blacklistInput,
@@ -481,7 +482,7 @@ private fun ShizukuSection(
 }
 
 private fun shizukuStatusText(status: ShizukuStatus): Int = when (status) {
-    ShizukuStatus.DISABLED -> R.string.settings_shizuku_status_disabled
+    ShizukuStatus.DISABLED -> R.string.status_off
     ShizukuStatus.NOT_INSTALLED -> R.string.settings_shizuku_status_not_installed
     ShizukuStatus.SERVICE_NOT_RUNNING -> R.string.settings_shizuku_status_service_not_running
     ShizukuStatus.PERMISSION_NOT_GRANTED -> R.string.settings_shizuku_status_permission_not_granted
@@ -497,20 +498,23 @@ private fun DiagnosticsSection(
 ) {
     SectionHeader(title = stringResource(R.string.settings_diagnostics), onInfo = { onOpenSheet(SettingsSheet.DIAGNOSTICS) })
     ValueRow(headline = stringResource(R.string.settings_app_version_label), value = appVersion, monospace = false)
-    ValueRow(headline = stringResource(R.string.settings_core_version_label), value = open.coreVersion)
+    ValueRow(headline = stringResource(R.string.settings_core_version_label), value = open.coreVersion, monospace = false)
     ActionRow(headline = stringResource(R.string.settings_recent_events), onClick = { onOpenSheet(SettingsSheet.EVENTS) })
 }
 
-/** The one status line under the notification switch; same precedence as before the rewrite. */
+/**
+ * The one status line under the notification switch; same precedence as before the rewrite.
+ * Always present so the row keeps its height when the switch flips.
+ */
 @Composable
-private fun notificationStatusLine(state: SettingsUiState): String? {
+private fun notificationStatusLine(state: SettingsUiState): String {
     val disabledReason = state.notificationDisabledReason
     return when {
         disabledReason != null -> stringResource(notificationStatusText(disabledReason))
         !state.notificationPermissionGranted -> stringResource(R.string.settings_notification_permission_missing)
         state.notificationRunning -> stringResource(R.string.settings_notification_status_running)
         state.notificationEnabled -> stringResource(R.string.settings_notification_status_starting)
-        else -> null
+        else -> stringResource(R.string.status_off)
     }
 }
 

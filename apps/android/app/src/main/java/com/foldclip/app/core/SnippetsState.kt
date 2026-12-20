@@ -9,7 +9,14 @@ import uniffi.foldclip_ffi.SnippetSummary
 const val UNCATEGORIZED_GROUP_ID: String = "__uncategorized__"
 
 sealed interface SnippetRow {
-    data class Group(val group: SnippetGroup, val collapsed: Boolean, val count: Int) : SnippetRow
+    /** [position] is -1 while a search filter is active, which disables the move actions like on items. */
+    data class Group(
+        val group: SnippetGroup,
+        val collapsed: Boolean,
+        val count: Int,
+        val position: Int = -1,
+        val groupCount: Int = 0,
+    ) : SnippetRow
 
     /** [position] is -1 while a search filter is active, which disables the move actions. */
     data class Item(
@@ -92,10 +99,10 @@ data class SnippetsUiState(
                 if (isEmpty()) add(SnippetRow.Empty(R.string.snippets_search_empty))
                 return@buildList
             }
-            for (group in groups) {
+            for ((position, group) in groups.withIndex()) {
                 val items = snippetsIn(group.id)
                 val collapsed = group.id in collapsedGroups
-                add(SnippetRow.Group(group, collapsed, items.size))
+                add(SnippetRow.Group(group, collapsed, items.size, position = position, groupCount = groups.size))
                 if (!collapsed) {
                     items.forEachIndexed { index, item ->
                         add(

@@ -3,6 +3,8 @@ package com.foldclip.app.share
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
@@ -13,6 +15,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -23,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +53,12 @@ fun ShareReceiverSheet(
     onSaveSnippet: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val busy by rememberUpdatedState(state.busy)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        // Swiping is a second dismiss path next to the scrim tap; both are blocked while busy.
+        confirmValueChange = { !busy || it != SheetValue.Hidden },
+    )
     val groupRequiredError = stringResource(R.string.share_error_group_required)
     val groupNameRequiredError = stringResource(R.string.share_error_group_name_required)
     val fieldErrorsShownInPanel = state.mode == ShareMode.TEXT && state.snippetPanelOpen && state.groupsLoaded
@@ -63,6 +72,7 @@ fun ShareReceiverSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = FoldclipSpacing.lg)
                 .padding(bottom = FoldclipSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(FoldclipSpacing.md),

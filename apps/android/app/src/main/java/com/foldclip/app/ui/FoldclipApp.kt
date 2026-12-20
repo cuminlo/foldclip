@@ -4,8 +4,11 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -95,7 +98,7 @@ fun FoldclipApp(viewModel: FoldclipViewModel) {
         val result = snackbarHostState.showSnackbar(
             message = notice,
             actionLabel = if (undoPath != null) undoLabel else null,
-            duration = SnackbarDuration.Short,
+            duration = if (undoPath != null) SnackbarDuration.Long else SnackbarDuration.Short,
         )
         viewModel.consumeNotice()
         if (result == SnackbarResult.ActionPerformed && undoPath != null) {
@@ -182,9 +185,10 @@ private fun MainScaffold(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        // Each tab owns a TopAppBar that consumes the status-bar inset; the Scaffold only
-        // reserves the bottom bar.
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        // Each tab owns a TopAppBar that consumes the status-bar inset and the bottom bar owns
+        // the navigation inset; the Scaffold keeps only the horizontal safe-drawing padding so
+        // trailing controls never sit under a landscape navigation bar or cutout.
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar {
@@ -221,6 +225,7 @@ private fun MainScaffold(
                     onToggleGroup = viewModel::toggleFoldGroup,
                     onCopySnippet = { summary -> viewModel.copySnippetText(summary) },
                     actions = clipActions,
+                    onRetry = viewModel::retryHistoryLoad,
                 )
 
                 AppTab.Snippets -> SnippetsTab(
@@ -228,6 +233,7 @@ private fun MainScaffold(
                     onQueryChange = viewModel::onSnippetQueryChanged,
                     onToggleGroup = viewModel::toggleSnippetGroupCollapsed,
                     actions = snippetActions,
+                    onRetry = viewModel::retrySnippetsLoad,
                 )
 
                 AppTab.Settings -> SettingsTab(

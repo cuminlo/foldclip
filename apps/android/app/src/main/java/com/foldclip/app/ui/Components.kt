@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -35,7 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -65,6 +68,14 @@ object FoldclipSizes {
     val leadingIconWell: Dp = 40.dp
     val emptyIconWell: Dp = 96.dp
     val inlineProgress: Dp = 18.dp
+    /** Width of a row's trailing slot, so a chevron and a spinner never shift the layout. */
+    val iconSlot: Dp = 24.dp
+    /** IconButton footprint; custom section-header trailings sit in the same box as the ⓘ. */
+    val iconButtonSize: Dp = 48.dp
+    val previewSpinner: Dp = 32.dp
+    /** Clip preview dialog: opens at [previewMinHeight] so decoding an image does not resize it. */
+    val previewMinHeight: Dp = 160.dp
+    val previewMaxHeight: Dp = 420.dp
 }
 
 @Composable
@@ -111,7 +122,9 @@ fun SectionHeader(
             modifier = Modifier.weight(1f),
         )
         onInfo?.let { InfoButton(onClick = it) }
-        trailing?.invoke()
+        trailing?.let { content ->
+            Box(modifier = Modifier.size(FoldclipSizes.iconButtonSize), contentAlignment = Alignment.Center) { content() }
+        }
     }
 }
 
@@ -148,7 +161,10 @@ fun SwitchRow(
     )
 }
 
-/** Tappable row with a trailing chevron; the optional supporting text stays on one line. */
+/**
+ * Tappable row with a trailing chevron; the optional supporting text stays on one line.
+ * Rows that execute immediately (重连) pass `trailing = {}` so no navigation affordance is shown.
+ */
 @Composable
 fun ActionRow(
     headline: String,
@@ -160,23 +176,22 @@ fun ActionRow(
     destructive: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val contentColor = LocalContentColor.current
-    val headlineColor = when {
-        destructive -> MaterialTheme.colorScheme.error
-        !enabled -> contentColor.copy(alpha = 0.38f)
-        else -> contentColor
-    }
+    val headlineColor = if (destructive) MaterialTheme.colorScheme.error else LocalContentColor.current
     ListItem(
-        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.38f)
+            .clickable(enabled = enabled, onClick = onClick),
         headlineContent = { Text(text = headline, color = headlineColor) },
         supportingContent = { SupportingText(supporting) },
         leadingContent = { LeadingIcon(icon) },
         trailingContent = {
-            trailing?.invoke() ?: Icon(
-                imageVector = FoldclipIcons.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Box(modifier = Modifier.size(FoldclipSizes.iconSlot), contentAlignment = Alignment.Center) {
+                trailing?.invoke() ?: Icon(
+                    imageVector = FoldclipIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         },
     )
 }
@@ -262,36 +277,16 @@ private fun SupportingText(text: String?) {
     )
 }
 
-/** Status pill; negative states use the error container so failures never look decorative. */
-@Composable
-fun StatusPill(text: String, modifier: Modifier = Modifier, positive: Boolean = true) {
-    val container = if (positive) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.errorContainer
-    }
-    val content = if (positive) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onErrorContainer
-    }
-    Surface(shape = MaterialTheme.shapes.extraLarge, color = container, modifier = modifier) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            color = content,
-            modifier = Modifier.padding(horizontal = FoldclipSpacing.md, vertical = FoldclipSpacing.xs),
-        )
-    }
-}
-
-/** Shared empty state: tonal icon well, title, one optional supporting line. */
+/** Shared empty state: tonal icon well, title, one optional supporting line and an optional action. */
 @Composable
 fun EmptyState(
     icon: ImageVector,
     title: String,
     modifier: Modifier = Modifier,
     supporting: String? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -309,7 +304,7 @@ fun EmptyState(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = iconTint,
                 modifier = Modifier.size(FoldclipSizes.leadingIconWell),
             )
         }
@@ -324,7 +319,25 @@ fun EmptyState(
                 textAlign = TextAlign.Center,
             )
         }
+        if (actionLabel != null && onAction != null) {
+            Spacer(modifier = Modifier.height(FoldclipSpacing.md))
+            Button(onClick = onAction, shape = MaterialTheme.shapes.large) { Text(text = actionLabel) }
+        }
     }
+}
+
+/** Failed load or search: title, the reason on one line, and a single retry action. */
+@Composable
+fun ErrorState(message: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    EmptyState(
+        icon = FoldclipIcons.Error,
+        title = stringResource(R.string.load_failed_title),
+        modifier = modifier,
+        supporting = message,
+        iconTint = MaterialTheme.colorScheme.error,
+        actionLabel = stringResource(R.string.action_retry),
+        onAction = onRetry,
+    )
 }
 
 @Composable
@@ -395,7 +408,7 @@ fun ModalProgressScrim(text: String) {
         onDismissRequest = {},
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
     ) {
-        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Row(
                 modifier = Modifier.padding(FoldclipSpacing.lg),
                 verticalAlignment = Alignment.CenterVertically,
