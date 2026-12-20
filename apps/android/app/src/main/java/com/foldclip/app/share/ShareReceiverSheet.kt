@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,8 +28,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.tooling.preview.Preview
 import com.foldclip.app.R
+import com.foldclip.app.ui.FoldclipSpacing
+import com.foldclip.app.ui.FoldclipTheme
+import uniffi.foldclip_ffi.SnippetGroup
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,6 +50,12 @@ fun ShareReceiverSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val groupRequiredError = stringResource(R.string.share_error_group_required)
+    val groupNameRequiredError = stringResource(R.string.share_error_group_name_required)
+    val fieldErrorsShownInPanel = state.mode == ShareMode.TEXT && state.snippetPanelOpen && state.groupsLoaded
+    val bannerMessage = state.message?.takeUnless { message ->
+        fieldErrorsShownInPanel && (message == groupRequiredError || message == groupNameRequiredError)
+    }
     ModalBottomSheet(
         onDismissRequest = { if (!state.busy) onDismiss() },
         sheetState = sheetState,
@@ -55,9 +63,9 @@ fun ShareReceiverSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = FoldclipSpacing.lg)
+                .padding(bottom = FoldclipSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(FoldclipSpacing.md),
         ) {
             Text(
                 text = stringResource(R.string.share_sheet_title),
@@ -68,7 +76,7 @@ fun ShareReceiverSheet(
                 ShareMode.TEXT -> {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
@@ -77,7 +85,7 @@ fun ShareReceiverSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(FoldclipSpacing.md),
                         )
                     }
                 }
@@ -97,17 +105,17 @@ fun ShareReceiverSheet(
                 }
             }
 
-            state.message?.let { message ->
+            bannerMessage?.let { message ->
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = message,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(FoldclipSpacing.md),
                     )
                 }
             }
@@ -186,9 +194,13 @@ private fun ShareSnippetPanel(
     var menuExpanded by remember { mutableStateOf(false) }
     val selected = state.groups.firstOrNull { it.id == state.selectedGroupId }
     val creatingNew = state.creatingGroup || state.groups.isEmpty()
+    val groupRequiredError = stringResource(R.string.share_error_group_required)
+    val groupNameRequiredError = stringResource(R.string.share_error_group_name_required)
+    val groupMissing = !creatingNew && state.message == groupRequiredError
+    val nameMissing = creatingNew && state.message == groupNameRequiredError
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(FoldclipSpacing.sm),
     ) {
         OutlinedTextField(
             value = state.snippetTitle,
@@ -220,6 +232,12 @@ private fun ShareSnippetPanel(
                         readOnly = true,
                         enabled = !state.busy,
                         label = { Text(stringResource(R.string.snippet_group_label)) },
+                        supportingText = if (groupMissing) {
+                            { Text(groupRequiredError) }
+                        } else {
+                            null
+                        },
+                        isError = groupMissing,
                         trailingIcon = {
                             ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuExpanded)
                         },
@@ -251,6 +269,12 @@ private fun ShareSnippetPanel(
                     onValueChange = onNewGroupNameChange,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.snippet_group_name_label)) },
+                    supportingText = if (nameMissing) {
+                        { Text(groupNameRequiredError) }
+                    } else {
+                        null
+                    },
+                    isError = nameMissing,
                     singleLine = true,
                     enabled = !state.busy,
                 )
@@ -262,9 +286,7 @@ private fun ShareSnippetPanel(
             }
             Button(
                 onClick = onSaveSnippet,
-                enabled = !state.busy && (
-                    if (creatingNew) state.newGroupName.isNotBlank() else state.selectedGroupId.isNotBlank()
-                    ),
+                enabled = !state.busy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.share_save_snippet))
@@ -272,3 +294,45 @@ private fun ShareSnippetPanel(
         }
     }
 }
+
+// ---- Previews -------------------------------------------------------------------------------
+
+@Preview(name = "Share sheet · Snippet panel", showBackground = true)
+@Composable
+private fun ShareReceiverSnippetPreview() {
+    FoldclipTheme(dynamicColor = false) {
+        ShareReceiverSheet(
+            state = ShareUiState(
+                mode = ShareMode.TEXT,
+                textPreview = "今天的会议纪要：发布节奏不变，下周对齐设计稿。",
+                snippetPanelOpen = true,
+                groups = listOf(
+                    previewShareGroup(id = "work", name = "工作", order = 0),
+                    previewShareGroup(id = "ideas", name = "灵感", order = 1),
+                ),
+                groupsLoaded = true,
+                selectedGroupId = "work",
+                snippetTitle = "会议纪要",
+            ),
+            onStoreHistory = {},
+            onToggleSnippet = {},
+            onRetryGroups = {},
+            onSelectGroup = {},
+            onUseNewGroup = {},
+            onUseExistingGroup = {},
+            onNewGroupNameChange = {},
+            onSnippetTitleChange = {},
+            onSaveSnippet = {},
+            onDismiss = {},
+        )
+    }
+}
+
+private fun previewShareGroup(id: String, name: String, order: Int): SnippetGroup = SnippetGroup(
+    id = id,
+    name = name,
+    dirName = id,
+    order = order,
+    enabled = true,
+    snippetCount = 0u,
+)

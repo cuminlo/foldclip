@@ -2,7 +2,6 @@
 <resources>
     <!-- First-run setup: one screen, two stages (permission, then Sync Folder). -->
     <string name="setup_app_tagline">本地优先的剪贴板历史</string>
-    <string name="setup_info">关于 Sync Folder 与权限</string>
 
     <string name="setup_permission_title">让 Foldclip 访问你的文件</string>
     <string name="setup_permission_body">Foldclip 把剪贴内容存进你选的文件夹，由你自己的同步工具跨设备同步。</string>

@@ -1,6 +1,7 @@
 package com.foldclip.app.ui.history
 
 import android.graphics.Bitmap
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import com.foldclip.app.core.ClipFormatting
 import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.platform.ThumbnailCache
+import com.foldclip.app.ui.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.foldclip_ffi.ClipKind
@@ -38,7 +40,11 @@ sealed interface PreviewContent {
     data object Loading : PreviewContent
     data class Text(val text: String, val truncated: Boolean, val fullLength: Int) : PreviewContent
     data class Image(val bitmap: Bitmap) : PreviewContent
-    data class Failed(val message: String) : PreviewContent
+
+    sealed interface Failed : PreviewContent {
+        data class Message(val text: String) : Failed
+        data class Resource(@StringRes val id: Int) : Failed
+    }
 }
 
 @Composable
@@ -65,16 +71,25 @@ fun ClipPreviewDialog(
                     CircularProgressIndicator(modifier = Modifier.size(32.dp))
                 }
 
-                is PreviewContent.Failed -> Text(text = current.message, color = MaterialTheme.colorScheme.error)
+                is PreviewContent.Failed.Message -> Text(
+                    text = current.text,
+                    color = MaterialTheme.colorScheme.error,
+                )
+
+                is PreviewContent.Failed.Resource -> Text(
+                    text = stringResource(current.id),
+                    color = MaterialTheme.colorScheme.error,
+                )
+
                 is PreviewContent.Text -> Column(Modifier.verticalScroll(rememberScrollState())) {
                     if (current.truncated) {
                         Text(
                             text = stringResource(R.string.preview_truncated, current.fullLength, current.text.length),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
                             color = MaterialTheme.colorScheme.tertiary,
                         )
                     }
-                    Text(text = current.text, style = MaterialTheme.typography.bodyMedium)
+                    Text(text = current.text, style = MaterialTheme.typography.bodyLarge)
                 }
 
                 is PreviewContent.Image -> Image(
@@ -107,10 +122,10 @@ private suspend fun loadPreview(clip: ClipSummary, repository: FoldclipRepositor
         return when (val result = repository.loadClipImage(clip.relativePath)) {
             is CoreResult.Ok -> withContext(Dispatchers.IO) {
                 ThumbnailCache.decodeImageBytes(result.value, IMAGE_PREVIEW_MAX_PX)
-            }?.let { PreviewContent.Image(it) } ?: PreviewContent.Failed("无法解码图片")
+            }?.let { PreviewContent.Image(it) } ?: PreviewContent.Failed.Resource(R.string.preview_decode_failed)
 
-            is CoreResult.Failed -> PreviewContent.Failed(result.message)
-            CoreResult.Unavailable -> PreviewContent.Failed("Sync Folder 尚未打开")
+            is CoreResult.Failed -> PreviewContent.Failed.Message(result.message)
+            CoreResult.Unavailable -> PreviewContent.Failed.Resource(R.string.preview_not_opened)
         }
     }
     return when (val result = repository.loadClipText(clip.relativePath)) {
@@ -118,7 +133,7 @@ private suspend fun loadPreview(clip: ClipSummary, repository: FoldclipRepositor
             PreviewContent.Text(text = it.text, truncated = it.truncated, fullLength = it.fullLength)
         }
 
-        is CoreResult.Failed -> PreviewContent.Failed(result.message)
-        CoreResult.Unavailable -> PreviewContent.Failed("Sync Folder 尚未打开")
+        is CoreResult.Failed -> PreviewContent.Failed.Message(result.message)
+        CoreResult.Unavailable -> PreviewContent.Failed.Resource(R.string.preview_not_opened)
     }
 }

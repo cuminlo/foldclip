@@ -1,6 +1,5 @@
 package com.foldclip.app.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,6 +60,8 @@ object FoldclipSpacing {
 /** Recurring control sizes; feature screens reference these instead of literal dp. */
 object FoldclipSizes {
     val ctaHeight: Dp = 56.dp
+    /** Leading thumbnail / text-clip well in history rows; matches the 56dp list-item avatar slot. */
+    val thumbnailWell: Dp = 56.dp
     val leadingIconWell: Dp = 40.dp
     val emptyIconWell: Dp = 96.dp
     val inlineProgress: Dp = 18.dp
@@ -83,23 +84,6 @@ fun BrandHeader(subtitle: String, modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-/** Version pill; every status-like label in the client shares this shape and type role. */
-@Composable
-fun CoreVersionChip(coreVersion: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-    ) {
-        Text(
-            text = stringResource(R.string.settings_core_version, coreVersion),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = FoldclipSpacing.md, vertical = FoldclipSpacing.xs),
-        )
     }
 }
 
@@ -197,12 +181,13 @@ fun ActionRow(
     )
 }
 
-/** Value row: headline plus a monospace path (two lines at most) and an optional action. */
+/** Value row: headline plus a value (paths in monospace, two lines at most) and an optional action. */
 @Composable
 fun ValueRow(
     headline: String,
     value: String,
     modifier: Modifier = Modifier,
+    monospace: Boolean = true,
     isError: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -213,7 +198,7 @@ fun ValueRow(
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
                 color = if (isError) {
                     MaterialTheme.colorScheme.error
                 } else {
@@ -274,19 +259,6 @@ private fun SupportingText(text: String?) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-    )
-}
-
-@Composable
-fun PathValue(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        fontFamily = FontFamily.Monospace,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
     )
 }
 
@@ -436,37 +408,5 @@ fun ModalProgressScrim(text: String) {
                 Text(text = text, style = MaterialTheme.typography.titleMedium)
             }
         }
-    }
-}
-
-// ---- Legacy card primitives, still used by SettingsTab until the settings rewrite lands --------
-
-@Composable
-fun SectionCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Box(modifier = Modifier.padding(FoldclipSpacing.md)) { content() }
-    }
-}
-
-@Composable
-fun InfoBullet(text: String) {
-    Row(verticalAlignment = Alignment.Top) {
-        Icon(
-            imageVector = Icons.Filled.Info,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(FoldclipSizes.inlineProgress),
-        )
-        Spacer(modifier = Modifier.width(FoldclipSpacing.sm))
-            Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }

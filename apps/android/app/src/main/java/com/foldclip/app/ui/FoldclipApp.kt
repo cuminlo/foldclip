@@ -3,6 +3,7 @@ package com.foldclip.app.ui
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -48,7 +49,7 @@ import com.foldclip.app.ui.history.HistoryTab
 import com.foldclip.app.ui.history.SaveAsSnippetDialog
 import com.foldclip.app.ui.icons.FoldclipIcons
 import com.foldclip.app.ui.snippets.SnippetActions
-import com.foldclip.app.ui.snippets.SnippetEditorDialog
+import com.foldclip.app.ui.snippets.SnippetEditorSheet
 import com.foldclip.app.ui.snippets.SnippetGroupDialog
 import com.foldclip.app.ui.snippets.SnippetsTab
 import com.foldclip.app.ui.settings.SettingsTab
@@ -181,6 +182,9 @@ private fun MainScaffold(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        // Each tab owns a TopAppBar that consumes the status-bar inset; the Scaffold only
+        // reserves the bottom bar.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar {
@@ -270,7 +274,7 @@ private fun MainScaffold(
         )
     }
     state.snippetEditor?.let { editor ->
-        SnippetEditorDialog(
+        SnippetEditorSheet(
             state = editor,
             groupName = state.snippets.groups.firstOrNull { it.id == editor.groupId }?.name ?: "",
             onTitleChange = viewModel::onSnippetEditorTitleChanged,

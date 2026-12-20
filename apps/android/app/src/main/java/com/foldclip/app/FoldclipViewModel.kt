@@ -97,13 +97,21 @@ data class ShizukuUiState(
     val blacklistMessage: String? = null,
 )
 
+/** Outcome of the last 保存 config.toml attempt; the UI maps each case to a string. */
+sealed interface ConfigFeedback {
+    data object Saved : ConfigFeedback
+    data object Invalid : ConfigFeedback
+    data class Failed(val message: String) : ConfigFeedback
+    data object Unavailable : ConfigFeedback
+}
+
 data class SettingsUiState(
     val config: ConfigSnapshot? = null,
     val draft: ConfigDraft? = null,
     val stats: SyncFolderStats? = null,
     val reconciling: Boolean = false,
     val rebuildingCache: Boolean = false,
-    val configMessage: String? = null,
+    val configFeedback: ConfigFeedback? = null,
     val shizuku: ShizukuUiState = ShizukuUiState(),
     val notificationEnabled: Boolean = false,
     val notificationPermissionGranted: Boolean = false,
@@ -1281,12 +1289,12 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     // ---- Settings / config ---------------------------------------------------------------------
 
     fun onDraftChanged(draft: ConfigDraft) {
-        _uiState.update { it.copy(settings = it.settings.copy(draft = draft, configMessage = null)) }
+        _uiState.update { it.copy(settings = it.settings.copy(draft = draft, configFeedback = null)) }
     }
 
     fun toggleMoveToTopOnPaste(enabled: Boolean) {
         _uiState.update { state ->
-            state.copy(settings = state.settings.copy(draft = state.settings.draft?.copy(moveToTopOnPaste = enabled), configMessage = null))
+            state.copy(settings = state.settings.copy(draft = state.settings.draft?.copy(moveToTopOnPaste = enabled), configFeedback = null))
         }
     }
 
@@ -1295,7 +1303,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         val schema = settings.config?.config?.schema ?: return
         val validation = settings.draft?.validation(schema) ?: return
         if (!validation.isValid) {
-            _uiState.update { it.copy(settings = it.settings.copy(configMessage = "请先修正标出的字段")) }
+            _uiState.update { it.copy(settings = it.settings.copy(configFeedback = ConfigFeedback.Invalid)) }
             return
         }
         viewModelScope.launch {
@@ -1303,13 +1311,13 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
                 is CoreResult.Ok -> {
                     _uiState.update {
                         it.copy(
-                            settings = it.settings.copy(config = result.value, draft = ConfigDraft.from(result.value.config), configMessage = "已保存 config.toml"),
+                            settings = it.settings.copy(config = result.value, draft = ConfigDraft.from(result.value.config), configFeedback = ConfigFeedback.Saved),
                         )
                     }
                     refreshHistory()
                 }
-                is CoreResult.Failed -> _uiState.update { it.copy(settings = it.settings.copy(configMessage = "保存失败：${result.message}")) }
-                CoreResult.Unavailable -> _uiState.update { it.copy(settings = it.settings.copy(configMessage = "Sync Folder 尚未打开")) }
+                is CoreResult.Failed -> _uiState.update { it.copy(settings = it.settings.copy(configFeedback = ConfigFeedback.Failed(result.message))) }
+                CoreResult.Unavailable -> _uiState.update { it.copy(settings = it.settings.copy(configFeedback = ConfigFeedback.Unavailable)) }
             }
         }
     }

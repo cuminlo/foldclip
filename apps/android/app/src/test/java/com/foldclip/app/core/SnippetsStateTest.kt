@@ -1,7 +1,9 @@
 package com.foldclip.app.core
 
+import com.foldclip.app.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SnippetsStateTest {
@@ -46,8 +48,8 @@ class SnippetsStateTest {
 
     @Test
     fun `search does not filter client-side before core results arrive`() {
-        assertEquals(listOf(SnippetRow.Message("正在搜索…")), state.copy(query = "Alpha").rows())
-        assertEquals(listOf(SnippetRow.Message("没有匹配的片段")), state.copy(query = "Alpha", searchResults = emptyList()).rows())
+        assertTrue(state.copy(query = "Alpha").rows().isEmpty())
+        assertEquals(listOf(SnippetRow.Empty(R.string.snippets_search_empty)), state.copy(query = "Alpha", searchResults = emptyList()).rows())
     }
 
     @Test
@@ -70,8 +72,14 @@ class SnippetsStateTest {
     }
 
     @Test
-    fun `search without matches shows a message`() {
-        assertEquals(listOf(SnippetRow.Message("没有匹配的片段")), state.copy(query = "nothing", searchResults = emptyList()).rows())
+    fun `search without matches shows the empty placeholder`() {
+        assertEquals(listOf(SnippetRow.Empty(R.string.snippets_search_empty)), state.copy(query = "nothing", searchResults = emptyList()).rows())
+    }
+
+    @Test
+    fun `empty catalog yields no rows so the tab shows loading or its empty state`() {
+        assertTrue(SnippetsUiState(loading = true).rows().isEmpty())
+        assertTrue(SnippetsUiState().rows().isEmpty())
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.foldclip.app.core
 
+import androidx.annotation.StringRes
+import com.foldclip.app.R
 import uniffi.foldclip_ffi.SnippetGroup
 import uniffi.foldclip_ffi.SnippetSummary
 
@@ -18,7 +20,8 @@ sealed interface SnippetRow {
         val groupSize: Int = 0,
     ) : SnippetRow
 
-    data class Message(val text: String) : SnippetRow
+    /** Placeholder for a search with no hits; the UI resolves [title] into its shared empty state. */
+    data class Empty(@StringRes val title: Int) : SnippetRow
 }
 
 /**
@@ -59,16 +62,17 @@ data class SnippetsUiState(
     val conflictCount: Int
         get() = (snippets.filter { it.hasConflict }.map { it.relativePath } + conflictPaths).toSet().size
 
+    /**
+     * Row model for the tab. An empty catalog (loading or not) and a pending search yield no
+     * rows: the tab derives its `LoadingState` / empty state from [loading], [groups] and
+     * [searchResults] instead of rendering message rows.
+     */
     fun rows(): List<SnippetRow> {
-        if (groups.isEmpty()) return listOf(SnippetRow.Message(if (loading) "正在加载…" else "尚未创建 Snippet Group"))
+        if (groups.isEmpty()) return emptyList()
         val needle = query.trim()
         return buildList<SnippetRow> {
             if (needle.isNotEmpty()) {
-                val results = searchResults
-                if (results == null) {
-                    add(SnippetRow.Message("正在搜索…"))
-                    return@buildList
-                }
+                val results = searchResults ?: return@buildList
                 val byGroup = results.groupBy { it.groupId }
                 for (group in groups) {
                     val shown = byGroup[group.id] ?: continue
@@ -85,7 +89,7 @@ data class SnippetsUiState(
                         )
                     }
                 }
-                if (isEmpty()) add(SnippetRow.Message("没有匹配的片段"))
+                if (isEmpty()) add(SnippetRow.Empty(R.string.snippets_search_empty))
                 return@buildList
             }
             for (group in groups) {
