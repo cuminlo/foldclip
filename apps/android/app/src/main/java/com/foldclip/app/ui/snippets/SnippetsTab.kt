@@ -407,7 +407,7 @@ private fun previewGroupsState(): SnippetsUiState {
 @Composable
 private fun SnippetsGroupsPreview() {
     FoldclipTheme(dynamicColor = false) {
-        SnippetsTab(state = previewGroupsState(), onQueryChange = {}, onToggleGroup = {}, actions = previewSnippetActions())
+        SnippetsTab(state = previewGroupsState(), onQueryChange = {}, onToggleGroup = {}, onRetry = {}, actions = previewSnippetActions())
     }
 }
 
@@ -415,6 +415,6 @@ private fun SnippetsGroupsPreview() {
 @Composable
 private fun SnippetsEmptyPreview() {
     FoldclipTheme(dynamicColor = false) {
-        SnippetsTab(state = SnippetsUiState(), onQueryChange = {}, onToggleGroup = {}, actions = previewSnippetActions())
+        SnippetsTab(state = SnippetsUiState(), onQueryChange = {}, onToggleGroup = {}, onRetry = {}, actions = previewSnippetActions())
     }
 }

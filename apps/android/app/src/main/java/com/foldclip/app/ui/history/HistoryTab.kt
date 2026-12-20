@@ -378,6 +378,7 @@ private fun HistoryContentPreview() {
             thumbnails = previewThumbnails(),
             onQueryChange = {},
             onToggleGroup = {},
+            onRetry = {},
             onCopySnippet = {},
             actions = previewClipActions(),
         )
@@ -395,6 +396,7 @@ private fun HistoryEmptyPreview() {
             thumbnails = previewThumbnails(),
             onQueryChange = {},
             onToggleGroup = {},
+            onRetry = {},
             onCopySnippet = {},
             actions = previewClipActions(),
         )
@@ -410,6 +412,7 @@ private fun HistorySearchEmptyPreview() {
             thumbnails = previewThumbnails(),
             onQueryChange = {},
             onToggleGroup = {},
+            onRetry = {},
             onCopySnippet = {},
             actions = previewClipActions(),
         )
