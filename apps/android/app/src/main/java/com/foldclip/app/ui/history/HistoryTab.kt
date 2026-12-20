@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +47,7 @@ import com.foldclip.app.ui.EmptyState
 import com.foldclip.app.ui.ErrorState
 import com.foldclip.app.ui.FoldclipSearchField
 import com.foldclip.app.ui.FoldclipSizes
+import com.foldclip.app.ui.MenuIcon
 import com.foldclip.app.ui.FoldclipSpacing
 import com.foldclip.app.ui.FoldclipTheme
 import com.foldclip.app.ui.LoadingState
@@ -200,6 +203,7 @@ fun ClipRow(
         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
             DropdownMenuItem(
                 text = { Text(stringResource(if (clip.zone == ClipZone.PINNED) R.string.action_unpin else R.string.action_pin)) },
+                leadingIcon = { MenuIcon(FoldclipIcons.PushPin) },
                 onClick = {
                     menuExpanded = false
                     actions.onTogglePin(clip)
@@ -207,6 +211,7 @@ fun ClipRow(
             )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.action_preview)) },
+                leadingIcon = { MenuIcon(FoldclipIcons.Visibility) },
                 onClick = {
                     menuExpanded = false
                     actions.onOpenPreview(clip)
@@ -214,6 +219,7 @@ fun ClipRow(
             )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.action_save_as_snippet)) },
+                leadingIcon = { MenuIcon(FoldclipIcons.Bookmark) },
                 onClick = {
                     menuExpanded = false
                     actions.onSaveAsSnippet(clip)
@@ -221,6 +227,7 @@ fun ClipRow(
             )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.action_share)) },
+                leadingIcon = { MenuIcon(Icons.Filled.Share) },
                 onClick = {
                     menuExpanded = false
                     actions.onShare(clip)
@@ -233,6 +240,7 @@ fun ClipRow(
                         color = MaterialTheme.colorScheme.error,
                     )
                 },
+                leadingIcon = { MenuIcon(Icons.Filled.Delete, tint = MaterialTheme.colorScheme.error) },
                 onClick = {
                     menuExpanded = false
                     actions.onDelete(clip)

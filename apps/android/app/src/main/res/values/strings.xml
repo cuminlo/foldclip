@@ -50,7 +50,7 @@
     <string name="share_image_count">共 %1$d 张图片</string>
     <string name="share_action_store_history">存入历史</string>
     <string name="share_action_store_snippet">存为片段</string>
-    <string name="share_action_close_snippet">收起 Snippet 选项</string>
+    <string name="share_action_close_snippet">收起片段选项</string>
     <string name="share_save_snippet">保存片段</string>
     <string name="share_action_close">关闭</string>
     <string name="share_groups_loading">正在加载片段组…</string>

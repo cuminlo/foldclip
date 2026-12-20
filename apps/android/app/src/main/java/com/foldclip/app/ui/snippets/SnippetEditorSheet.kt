@@ -15,6 +15,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -43,7 +44,9 @@ fun SnippetEditorSheet(
         if (state.relativePath == null) R.string.snippets_new_snippet else R.string.snippets_edit_snippet,
     )
     val bodyError = state.error
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    // The form is taller than half a screen; opening expanded keeps 取消 / 保存 in view.
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         // ModalBottomSheet already pads for the IME; the content only needs to scroll under it.
         Column(
             modifier = Modifier

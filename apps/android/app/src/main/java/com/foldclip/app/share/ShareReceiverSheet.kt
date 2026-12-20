@@ -210,7 +210,7 @@ private fun ShareSnippetPanel(
     val nameMissing = creatingNew && state.message == groupNameRequiredError
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(FoldclipSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(FoldclipSpacing.md),
     ) {
         OutlinedTextField(
             value = state.snippetTitle,

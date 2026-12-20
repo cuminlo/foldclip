@@ -18,14 +18,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -132,12 +134,23 @@ fun SectionHeader(
 fun InfoButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     IconButton(onClick = onClick, modifier = modifier) {
         Icon(
-            imageVector = Icons.Filled.Info,
+            imageVector = Icons.Outlined.Info,
             contentDescription = stringResource(R.string.action_info),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
+
+/** Leading glyph for a dropdown menu item; follows the item's content colour unless overridden. */
+@Composable
+fun MenuIcon(icon: ImageVector, tint: Color = LocalContentColor.current) {
+    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+}
+
+/** Rows sit on the screen or sheet surface; never draw their own container. */
+@Composable
+internal fun rowColors(): ListItemColors =
+    ListItemDefaults.colors(containerColor = Color.Transparent)
 
 /** Toggle row: one headline, one optional supporting line, Switch on the trailing edge. */
 @Composable
@@ -152,9 +165,10 @@ fun SwitchRow(
 ) {
     ListItem(
         modifier = modifier,
+        colors = rowColors(),
         headlineContent = { Text(text = headline) },
         supportingContent = { SupportingText(supporting) },
-        leadingContent = { LeadingIcon(icon) },
+        leadingContent = icon?.let { { LeadingIcon(it) } },
         trailingContent = {
             Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
         },
@@ -181,9 +195,10 @@ fun ActionRow(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.38f)
             .clickable(enabled = enabled, onClick = onClick),
+        colors = rowColors(),
         headlineContent = { Text(text = headline, color = headlineColor) },
         supportingContent = { SupportingText(supporting) },
-        leadingContent = { LeadingIcon(icon) },
+        leadingContent = icon?.let { { LeadingIcon(it) } },
         trailingContent = {
             Box(modifier = Modifier.size(FoldclipSizes.iconSlot), contentAlignment = Alignment.Center) {
                 trailing?.invoke() ?: Icon(
@@ -208,6 +223,7 @@ fun ValueRow(
 ) {
     ListItem(
         modifier = modifier,
+        colors = rowColors(),
         headlineContent = { Text(text = headline) },
         supportingContent = {
             Text(
@@ -237,6 +253,7 @@ fun IconRow(
 ) {
     ListItem(
         modifier = modifier,
+        colors = rowColors(),
         leadingContent = {
             Box(
                 modifier = Modifier
@@ -258,10 +275,8 @@ fun IconRow(
 }
 
 @Composable
-private fun LeadingIcon(icon: ImageVector?) {
-    if (icon != null) {
-        Icon(imageVector = icon, contentDescription = null)
-    }
+private fun LeadingIcon(icon: ImageVector) {
+    Icon(imageVector = icon, contentDescription = null)
 }
 
 /** One line of secondary text under a row headline; the only supporting-text style in the client. */

@@ -1,8 +1,10 @@
 package com.foldclip.app.ui.settings
 
 import android.content.res.Configuration
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,13 +14,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -30,7 +31,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,12 +56,12 @@ import com.foldclip.app.ui.ExplainerSheet
 import com.foldclip.app.ui.FoldclipSizes
 import com.foldclip.app.ui.FoldclipSpacing
 import com.foldclip.app.ui.FoldclipTheme
-import com.foldclip.app.ui.IconRow
 import com.foldclip.app.ui.LoadingState
 import com.foldclip.app.ui.SectionHeader
 import com.foldclip.app.ui.SwitchRow
 import com.foldclip.app.ui.ValueRow
 import com.foldclip.app.ui.icons.FoldclipIcons
+import com.foldclip.app.ui.rowColors
 import uniffi.foldclip_ffi.ConfigSnapshot
 import uniffi.foldclip_ffi.DisplayConfig
 import uniffi.foldclip_ffi.HistoryConfig
@@ -176,7 +179,6 @@ private fun SettingsContent(
                 headline = stringResource(R.string.settings_reconcile_now),
                 onClick = onReconcile,
                 enabled = !state.reconciling,
-                icon = Icons.Filled.Refresh,
                 trailing = { if (state.reconciling) InlineProgress() },
             )
             SectionDivider()
@@ -188,8 +190,7 @@ private fun SettingsContent(
                 onCheckedChange = onToggleNotification,
                 supporting = notificationStatusLine(state),
             )
-            IconRow(
-                icon = FoldclipIcons.Dashboard,
+            TileRow(
                 headline = stringResource(R.string.settings_tile_title),
                 supporting = stringResource(R.string.settings_tile_hint),
             )
@@ -532,6 +533,42 @@ private fun SectionDivider() {
 @Composable
 private fun InlineProgress() {
     CircularProgressIndicator(modifier = Modifier.size(FoldclipSizes.inlineProgress), strokeWidth = 2.dp)
+}
+
+/**
+ * Quick-settings tile guidance. The tile preview sits on the trailing edge so the headline keeps
+ * the same start keyline as every other settings row.
+ */
+@Composable
+private fun TileRow(headline: String, supporting: String) {
+    ListItem(
+        colors = rowColors(),
+        headlineContent = { Text(text = headline) },
+        supportingContent = {
+            Text(
+                text = supporting,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            Box(
+                modifier = Modifier
+                    .size(FoldclipSizes.iconSlot)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = FoldclipIcons.Dashboard,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        },
+    )
 }
 
 private const val MAX_EVENTS_SHOWN = 8

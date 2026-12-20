@@ -17,6 +17,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
@@ -53,6 +57,7 @@ import com.foldclip.app.ui.EmptyState
 import com.foldclip.app.ui.ErrorState
 import com.foldclip.app.ui.FoldclipSearchField
 import com.foldclip.app.ui.FoldclipSizes
+import com.foldclip.app.ui.MenuIcon
 import com.foldclip.app.ui.FoldclipSpacing
 import com.foldclip.app.ui.FoldclipTheme
 import com.foldclip.app.ui.LoadingState
@@ -209,6 +214,7 @@ private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: Sn
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_rename)) },
+                                leadingIcon = { MenuIcon(Icons.Filled.Edit) },
                                 onClick = {
                                     menuExpanded = false
                                     actions.onRenameGroup(group)
@@ -216,6 +222,7 @@ private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: Sn
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_move_up)) },
+                                leadingIcon = { MenuIcon(Icons.Filled.KeyboardArrowUp) },
                                 onClick = {
                                     menuExpanded = false
                                     actions.onMoveGroup(group, true)
@@ -224,6 +231,7 @@ private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: Sn
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_move_down)) },
+                                leadingIcon = { MenuIcon(Icons.Filled.KeyboardArrowDown) },
                                 onClick = {
                                     menuExpanded = false
                                     actions.onMoveGroup(group, false)
@@ -232,6 +240,7 @@ private fun GroupHeader(row: SnippetRow.Group, onToggle: () -> Unit, actions: Sn
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { MenuIcon(Icons.Filled.Delete, tint = MaterialTheme.colorScheme.error) },
                                 onClick = {
                                     menuExpanded = false
                                     actions.onDeleteGroup(group)
@@ -318,6 +327,7 @@ private fun SnippetItemRow(row: SnippetRow.Item, actions: SnippetActions, modifi
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_edit)) },
+                            leadingIcon = { MenuIcon(Icons.Filled.Edit) },
                             onClick = {
                                 menuExpanded = false
                                 actions.onEdit(summary)
@@ -325,6 +335,7 @@ private fun SnippetItemRow(row: SnippetRow.Item, actions: SnippetActions, modifi
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_move_up)) },
+                            leadingIcon = { MenuIcon(Icons.Filled.KeyboardArrowUp) },
                             onClick = {
                                 menuExpanded = false
                                 actions.onMove(summary, true)
@@ -333,6 +344,7 @@ private fun SnippetItemRow(row: SnippetRow.Item, actions: SnippetActions, modifi
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_move_down)) },
+                            leadingIcon = { MenuIcon(Icons.Filled.KeyboardArrowDown) },
                             onClick = {
                                 menuExpanded = false
                                 actions.onMove(summary, false)
@@ -341,6 +353,7 @@ private fun SnippetItemRow(row: SnippetRow.Item, actions: SnippetActions, modifi
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { MenuIcon(Icons.Filled.Delete, tint = MaterialTheme.colorScheme.error) },
                             onClick = {
                                 menuExpanded = false
                                 actions.onDelete(summary)
