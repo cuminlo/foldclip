@@ -20,6 +20,8 @@
     <string name="action_share">分享</string>
     <string name="action_unpin">取消固定</string>
     <string name="action_undo">撤回</string>
+    <string name="action_change">更改</string>
+    <string name="action_info">说明</string>
 
     <!-- Capture -->
     <string name="tile_label">存入历史</string>
@@ -105,6 +107,7 @@
     <!-- Settings -->
     <string name="settings_sync_folder">Sync Folder</string>
     <string name="settings_core_open">Core 已就绪</string>
+    <string name="settings_core_version">Core %1$s</string>
     <string name="settings_refresh_permission">刷新权限</string>
     <string name="settings_change_sync_folder">更改 Sync Folder</string>
     <string name="settings_sync_folder_switch_hint">切换 Sync Folder 时会重新扫描并重建 Local Cache；旧文件夹中的数据保持不变。</string>

@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +46,7 @@ import com.foldclip.app.ui.history.ClipActions
 import com.foldclip.app.ui.history.ClipPreviewDialog
 import com.foldclip.app.ui.history.HistoryTab
 import com.foldclip.app.ui.history.SaveAsSnippetDialog
+import com.foldclip.app.ui.icons.FoldclipIcons
 import com.foldclip.app.ui.snippets.SnippetActions
 import com.foldclip.app.ui.snippets.SnippetEditorDialog
 import com.foldclip.app.ui.snippets.SnippetGroupDialog
@@ -105,35 +104,40 @@ fun FoldclipApp(viewModel: FoldclipViewModel) {
 
     val open = state.openStatus as? OpenStatus.Open
     when {
-        !state.hasPermission -> Surface(modifier = Modifier.fillMaxSize()) {
-            PermissionScreen(
-                state = state,
-                onRequestPermission = {
-                    val launched = AllFilesAccess.openSettings(context)
-                    viewModel.onPermissionRequestHandled(launched)
-                },
-                onRefreshPermission = viewModel::refreshPermission,
-            )
-        }
+        // First run, a failed open, or an open the user started from the setup screen.
+        !state.hasPermission || open == null && (state.openStatus !is OpenStatus.Opening || state.openingFromSetup) ->
+            Surface(modifier = Modifier.fillMaxSize()) {
+                SetupScreen(
+                    state = state,
+                    onRequestPermission = {
+                        val launched = AllFilesAccess.openSettings(context)
+                        viewModel.onPermissionRequestHandled(launched)
+                    },
+                    onOpenFolder = viewModel::confirmSyncFolder,
+                    onEditFolder = viewModel::openSyncFolderSheet,
+                )
+            }
 
         // Cold start on a saved Sync Folder: no setup screen flash while the session opens.
-        open == null && !state.isEditingSyncFolder && state.openStatus is OpenStatus.Opening -> Surface(modifier = Modifier.fillMaxSize()) {}
-
-        open == null || state.isEditingSyncFolder -> Surface(modifier = Modifier.fillMaxSize()) {
-            SetupScreen(
-                state = state,
-                onInputChange = viewModel::onSyncFolderInputChanged,
-                onUseDefault = viewModel::useDefaultSyncFolder,
-                onConfirm = viewModel::confirmSyncFolder,
-                onCancel = if (open != null) viewModel::cancelEditingSyncFolder else null,
-            )
-        }
+        open == null -> Surface(modifier = Modifier.fillMaxSize()) {}
 
         else -> MainScaffold(
             state = state,
             open = open,
             viewModel = viewModel,
             snackbarHostState = snackbarHostState,
+        )
+    }
+
+    if (state.syncFolderSheetVisible) {
+        SyncFolderSheet(
+            input = state.syncFolderInput,
+            error = state.inputError,
+            defaultPath = state.defaultSyncFolder,
+            onValueChange = viewModel::onSyncFolderInputChanged,
+            onUseDefault = viewModel::useDefaultSyncFolder,
+            onConfirm = viewModel::confirmSyncFolder,
+            onDismiss = viewModel::dismissSyncFolderSheet,
         )
     }
 }
@@ -187,14 +191,14 @@ private fun MainScaffold(
                         icon = {
                             Icon(
                                 imageVector = when (tab) {
-                                    AppTab.History -> Icons.AutoMirrored.Filled.List
-                                    AppTab.Snippets -> Icons.Filled.Create
+                                    AppTab.History -> FoldclipIcons.ContentPaste
+                                    AppTab.Snippets -> FoldclipIcons.Bookmark
                                     AppTab.Settings -> Icons.Filled.Settings
                                 },
                                 contentDescription = null,
                             )
                         },
-                        label = { Text(tab.label) },
+                        label = { Text(stringResource(tab.label)) },
                     )
                 }
             }
@@ -230,8 +234,7 @@ private fun MainScaffold(
                     onSaveConfig = viewModel::saveConfig,
                     onReconcile = viewModel::reconcileNow,
                     onRebuildCache = viewModel::requestRebuildCache,
-                    onChangeSyncFolder = viewModel::startEditingSyncFolder,
-                    onRefreshPermission = viewModel::refreshPermission,
+                    onChangeSyncFolder = viewModel::openSyncFolderSheet,
                     onShizukuEnabledChange = viewModel::setShizukuEnabled,
                     onShizukuAuthorize = viewModel::authorizeShizuku,
                     onShizukuReconnect = viewModel::reconnectShizuku,
@@ -244,6 +247,10 @@ private fun MainScaffold(
         }
     }
 
+    // Switching folders keeps the previous session on screen under a blocking scrim.
+    if (state.switchingFolder) {
+        ModalProgressScrim(text = stringResource(R.string.setup_folder_switching))
+    }
     state.previewClip?.let { clip ->
         ClipPreviewDialog(
             clip = clip,

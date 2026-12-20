@@ -57,7 +57,6 @@ fun SettingsTab(
     onReconcile: () -> Unit,
     onRebuildCache: () -> Unit,
     onChangeSyncFolder: () -> Unit,
-    onRefreshPermission: () -> Unit,
     onShizukuEnabledChange: (Boolean) -> Unit,
     onShizukuAuthorize: () -> Unit,
     onShizukuReconnect: () -> Unit,
@@ -102,9 +101,6 @@ fun SettingsTab(
                 PathValue(text = open.syncFolderPath)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusPill(text = stringResource(R.string.settings_core_open))
-                    TextButton(onClick = onRefreshPermission) {
-                        Text(stringResource(R.string.settings_refresh_permission))
-                    }
                 }
                 OutlinedButton(onClick = onChangeSyncFolder) {
                     Text(stringResource(R.string.settings_change_sync_folder))
