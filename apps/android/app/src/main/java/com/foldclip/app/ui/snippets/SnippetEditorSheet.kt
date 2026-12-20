@@ -13,12 +13,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -26,7 +28,6 @@ import com.foldclip.app.R
 import com.foldclip.app.SnippetEditorState
 import com.foldclip.app.ui.FoldclipSpacing
 import com.foldclip.app.ui.FoldclipTheme
-import com.foldclip.app.ui.SwitchRow
 
 /** Create/edit form for one snippet; field errors stay on the field they belong to. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,12 +84,20 @@ fun SnippetEditorSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            SwitchRow(
-                headline = stringResource(R.string.snippet_enabled),
-                checked = state.enabled,
-                onCheckedChange = onEnabledChange,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // A bare row instead of SwitchRow: the sheet's fields sit on the 16dp sheet padding,
+            // and a ListItem would add a second 16dp indent to this label.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = FoldclipSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.snippet_enabled),
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = state.enabled, onCheckedChange = onEnabledChange)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,

@@ -47,10 +47,10 @@ import com.foldclip.app.ui.EmptyState
 import com.foldclip.app.ui.ErrorState
 import com.foldclip.app.ui.FoldclipSearchField
 import com.foldclip.app.ui.FoldclipSizes
-import com.foldclip.app.ui.MenuIcon
 import com.foldclip.app.ui.FoldclipSpacing
 import com.foldclip.app.ui.FoldclipTheme
 import com.foldclip.app.ui.LoadingState
+import com.foldclip.app.ui.MenuIcon
 import com.foldclip.app.ui.SectionHeader
 import com.foldclip.app.ui.icons.FoldclipIcons
 import com.foldclip.app.ui.images.ThumbnailImage
