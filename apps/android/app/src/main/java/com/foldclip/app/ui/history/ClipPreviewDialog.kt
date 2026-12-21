@@ -1,10 +1,12 @@
 package com.foldclip.app.ui.history
 
 import android.graphics.Bitmap
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -22,12 +24,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import com.foldclip.app.R
 import com.foldclip.app.core.ClipFormatting
 import com.foldclip.app.core.CoreResult
 import com.foldclip.app.core.FoldclipRepository
 import com.foldclip.app.platform.ThumbnailCache
+import com.foldclip.app.ui.FoldclipSizes
+import com.foldclip.app.ui.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.foldclip_ffi.ClipKind
@@ -38,7 +42,11 @@ sealed interface PreviewContent {
     data object Loading : PreviewContent
     data class Text(val text: String, val truncated: Boolean, val fullLength: Int) : PreviewContent
     data class Image(val bitmap: Bitmap) : PreviewContent
-    data class Failed(val message: String) : PreviewContent
+
+    sealed interface Failed : PreviewContent {
+        data class Message(val text: String) : Failed
+        data class Resource(@StringRes val id: Int) : Failed
+    }
 }
 
 @Composable
@@ -57,24 +65,39 @@ fun ClipPreviewDialog(
             Text(
                 text = ClipFormatting.firstLine(clip.previewText).ifEmpty { stringResource(R.string.action_preview) },
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         },
         text = {
             when (val current = content) {
-                PreviewContent.Loading -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                PreviewContent.Loading -> Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(FoldclipSizes.previewMinHeight),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(FoldclipSizes.previewSpinner))
                 }
 
-                is PreviewContent.Failed -> Text(text = current.message, color = MaterialTheme.colorScheme.error)
+                is PreviewContent.Failed.Message -> Text(
+                    text = current.text,
+                    color = MaterialTheme.colorScheme.error,
+                )
+
+                is PreviewContent.Failed.Resource -> Text(
+                    text = stringResource(current.id),
+                    color = MaterialTheme.colorScheme.error,
+                )
+
                 is PreviewContent.Text -> Column(Modifier.verticalScroll(rememberScrollState())) {
                     if (current.truncated) {
                         Text(
                             text = stringResource(R.string.preview_truncated, current.fullLength, current.text.length),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
                             color = MaterialTheme.colorScheme.tertiary,
                         )
                     }
-                    Text(text = current.text, style = MaterialTheme.typography.bodyMedium)
+                    Text(text = current.text, style = MaterialTheme.typography.bodyLarge)
                 }
 
                 is PreviewContent.Image -> Image(
@@ -82,7 +105,7 @@ fun ClipPreviewDialog(
                     contentDescription = stringResource(R.string.history_image_clip),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
+                        .heightIn(max = FoldclipSizes.previewMaxHeight),
                     contentScale = ContentScale.Fit,
                 )
             }
@@ -107,10 +130,10 @@ private suspend fun loadPreview(clip: ClipSummary, repository: FoldclipRepositor
         return when (val result = repository.loadClipImage(clip.relativePath)) {
             is CoreResult.Ok -> withContext(Dispatchers.IO) {
                 ThumbnailCache.decodeImageBytes(result.value, IMAGE_PREVIEW_MAX_PX)
-            }?.let { PreviewContent.Image(it) } ?: PreviewContent.Failed("无法解码图片")
+            }?.let { PreviewContent.Image(it) } ?: PreviewContent.Failed.Resource(R.string.preview_decode_failed)
 
-            is CoreResult.Failed -> PreviewContent.Failed(result.message)
-            CoreResult.Unavailable -> PreviewContent.Failed("Sync Folder 尚未打开")
+            is CoreResult.Failed -> PreviewContent.Failed.Message(result.message)
+            CoreResult.Unavailable -> PreviewContent.Failed.Resource(R.string.preview_not_opened)
         }
     }
     return when (val result = repository.loadClipText(clip.relativePath)) {
@@ -118,7 +141,7 @@ private suspend fun loadPreview(clip: ClipSummary, repository: FoldclipRepositor
             PreviewContent.Text(text = it.text, truncated = it.truncated, fullLength = it.fullLength)
         }
 
-        is CoreResult.Failed -> PreviewContent.Failed(result.message)
-        CoreResult.Unavailable -> PreviewContent.Failed("Sync Folder 尚未打开")
+        is CoreResult.Failed -> PreviewContent.Failed.Message(result.message)
+        CoreResult.Unavailable -> PreviewContent.Failed.Resource(R.string.preview_not_opened)
     }
 }

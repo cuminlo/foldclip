@@ -1,5 +1,7 @@
 package com.foldclip.app.core
 
+import androidx.annotation.StringRes
+import com.foldclip.app.R
 import uniffi.foldclip_ffi.ClipSummary
 import uniffi.foldclip_ffi.FoldGroup
 import uniffi.foldclip_ffi.HistoryOverview
@@ -7,11 +9,13 @@ import uniffi.foldclip_ffi.SearchResults
 import uniffi.foldclip_ffi.SnippetSummary
 
 sealed interface HistoryRow {
-    data class Section(val title: String, val count: UInt) : HistoryRow
+    /** Section overline; [title] is a string resource and [count] the number of rows beneath it. */
+    data class Section(@StringRes val title: Int, val count: UInt) : HistoryRow
     data class Clip(val clip: ClipSummary) : HistoryRow
     data class Snippet(val snippet: SnippetSummary) : HistoryRow
     data class Fold(val group: FoldGroup, val expanded: Boolean, val loading: Boolean) : HistoryRow
-    data class Message(val text: String) : HistoryRow
+    /** Placeholder for a list with nothing to show; the UI resolves [title] into its shared empty state. */
+    data class Empty(@StringRes val title: Int) : HistoryRow
 }
 
 /**
@@ -56,30 +60,37 @@ data class HistoryUiState(
         )
     }
 
+    /**
+     * Row model for the tab. Loading and pending searches yield no rows: the tab derives its
+     * `LoadingState` from [overview] / [searchResults] instead of rendering message rows.
+     */
     fun rows(): List<HistoryRow> {
         if (isSearching) {
-            val results = searchResults ?: return listOf(HistoryRow.Message("正在搜索…"))
+            val results = searchResults ?: return emptyList()
             return buildList<HistoryRow> {
                 if (results.clips.isNotEmpty()) {
-                    add(HistoryRow.Section("剪贴记录", results.clips.size.toUInt()))
+                    add(HistoryRow.Section(R.string.tab_history, results.clips.size.toUInt()))
                     results.clips.forEach { add(HistoryRow.Clip(it)) }
                 }
                 if (results.snippets.isNotEmpty()) {
-                    add(HistoryRow.Section("片段", results.snippets.size.toUInt()))
+                    add(HistoryRow.Section(R.string.tab_snippets, results.snippets.size.toUInt()))
                     results.snippets.forEach { add(HistoryRow.Snippet(it)) }
                 }
-                if (isEmpty()) add(HistoryRow.Message("没有匹配的内容"))
+                if (isEmpty()) add(HistoryRow.Empty(R.string.history_search_empty))
             }
         }
-        val current = overview ?: return listOf(HistoryRow.Message(if (loading) "正在加载…" else "尚未打开 Sync Folder"))
+        val current = overview ?: return emptyList()
         return buildList<HistoryRow> {
             if (current.pinned.isNotEmpty()) {
-                add(HistoryRow.Section("已固定", current.pinned.size.toUInt()))
+                add(HistoryRow.Section(R.string.history_section_pinned, current.pinned.size.toUInt()))
                 current.pinned.forEach { add(HistoryRow.Clip(it)) }
             }
-            add(HistoryRow.Section("最近", current.visibleHistory.size.toUInt()))
-            if (current.visibleHistory.isEmpty()) add(HistoryRow.Message("暂无历史记录"))
-            current.visibleHistory.forEach { add(HistoryRow.Clip(it)) }
+            if (current.visibleHistory.isEmpty()) {
+                if (current.pinned.isEmpty()) add(HistoryRow.Empty(R.string.history_empty_title))
+            } else {
+                add(HistoryRow.Section(R.string.history_section_recent, current.visibleHistory.size.toUInt()))
+                current.visibleHistory.forEach { add(HistoryRow.Clip(it)) }
+            }
             current.foldGroups.forEach { group ->
                 val expanded = group.index in expandedGroups
                 add(HistoryRow.Fold(group, expanded, loading = group.index in loadingGroups))

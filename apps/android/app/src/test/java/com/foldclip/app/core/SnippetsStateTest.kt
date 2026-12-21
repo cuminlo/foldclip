@@ -1,7 +1,9 @@
 package com.foldclip.app.core
 
+import com.foldclip.app.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SnippetsStateTest {
@@ -16,10 +18,10 @@ class SnippetsStateTest {
     fun `rows follow group order and show every snippet when not searching`() {
         assertEquals(
             listOf(
-                SnippetRow.Group(work, collapsed = false, count = 2),
+                SnippetRow.Group(work, collapsed = false, count = 2, position = 0, groupCount = 2),
                 SnippetRow.Item(a, hasConflict = false, groupId = "work", position = 0, groupSize = 2),
                 SnippetRow.Item(b, hasConflict = false, groupId = "work", position = 1, groupSize = 2),
-                SnippetRow.Group(uncategorized, collapsed = false, count = 1),
+                SnippetRow.Group(uncategorized, collapsed = false, count = 1, position = 1, groupCount = 2),
                 SnippetRow.Item(c, hasConflict = false, groupId = UNCATEGORIZED_GROUP_ID, position = 0, groupSize = 1),
             ),
             state.rows(),
@@ -46,8 +48,8 @@ class SnippetsStateTest {
 
     @Test
     fun `search does not filter client-side before core results arrive`() {
-        assertEquals(listOf(SnippetRow.Message("正在搜索…")), state.copy(query = "Alpha").rows())
-        assertEquals(listOf(SnippetRow.Message("没有匹配的片段")), state.copy(query = "Alpha", searchResults = emptyList()).rows())
+        assertTrue(state.copy(query = "Alpha").rows().isEmpty())
+        assertEquals(listOf(SnippetRow.Empty(R.string.snippets_search_empty)), state.copy(query = "Alpha", searchResults = emptyList()).rows())
     }
 
     @Test
@@ -61,8 +63,8 @@ class SnippetsStateTest {
     fun `collapsed groups hide their snippets`() {
         assertEquals(
             listOf(
-                SnippetRow.Group(work, collapsed = true, count = 2),
-                SnippetRow.Group(uncategorized, collapsed = false, count = 1),
+                SnippetRow.Group(work, collapsed = true, count = 2, position = 0, groupCount = 2),
+                SnippetRow.Group(uncategorized, collapsed = false, count = 1, position = 1, groupCount = 2),
                 SnippetRow.Item(c, hasConflict = false, groupId = UNCATEGORIZED_GROUP_ID, position = 0, groupSize = 1),
             ),
             state.copy(collapsedGroups = setOf("work")).rows(),
@@ -70,8 +72,14 @@ class SnippetsStateTest {
     }
 
     @Test
-    fun `search without matches shows a message`() {
-        assertEquals(listOf(SnippetRow.Message("没有匹配的片段")), state.copy(query = "nothing", searchResults = emptyList()).rows())
+    fun `search without matches shows the empty placeholder`() {
+        assertEquals(listOf(SnippetRow.Empty(R.string.snippets_search_empty)), state.copy(query = "nothing", searchResults = emptyList()).rows())
+    }
+
+    @Test
+    fun `empty catalog yields no rows so the tab shows loading or its empty state`() {
+        assertTrue(SnippetsUiState(loading = true).rows().isEmpty())
+        assertTrue(SnippetsUiState().rows().isEmpty())
     }
 
     @Test
@@ -94,7 +102,7 @@ class SnippetsStateTest {
         val rows = SnippetsUiState(groups = listOf(disabledGroup), snippets = listOf(disabled)).rows()
         assertEquals(
             listOf(
-                SnippetRow.Group(disabledGroup, collapsed = false, count = 1),
+                SnippetRow.Group(disabledGroup, collapsed = false, count = 1, position = 0, groupCount = 1),
                 SnippetRow.Item(disabled, hasConflict = false, groupId = "off", position = 0, groupSize = 1),
             ),
             rows,

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- First-run setup: one screen, two stages (permission, then Sync Folder). -->
+    <string name="setup_app_tagline">本地优先的剪贴板历史</string>
+
+    <string name="setup_permission_title">让 Foldclip 访问你的文件</string>
+    <string name="setup_permission_body">Foldclip 把剪贴内容存进你选的文件夹，由你自己的同步工具跨设备同步。</string>
+    <string name="setup_feature_folder">存在你自己的文件夹里</string>
+    <string name="setup_feature_private">只访问你指定的目录</string>
+    <string name="setup_feature_revocable">权限可随时撤销</string>
+    <string name="setup_permission_action">授予文件访问权限</string>
+    <string name="setup_permission_action_again">重新请求授权</string>
+    <string name="setup_permission_launch_failed">无法自动打开，请手动前往 设置 › 应用 › 特殊权限</string>
+    <string name="setup_permission_pending">尚未获得权限，请在系统设置中开启后返回</string>
+    <string name="setup_permission_footer">Android 11+ · 所有文件访问权限</string>
+
+    <string name="setup_folder_title">打开你的 Sync Folder</string>
+    <string name="setup_folder_row">Sync Folder</string>
+    <string name="setup_folder_open_action">打开 Foldclip</string>
+    <string name="setup_folder_retry_action">重试</string>
+    <string name="setup_folder_opening">正在打开…</string>
+    <string name="setup_folder_open_failed">无法打开：%1$s</string>
+
+    <string name="setup_folder_sheet_title">更改 Sync Folder</string>
+    <string name="setup_folder_path_label">Sync Folder 路径</string>
+    <string name="setup_folder_default">默认：%1$s</string>
+    <string name="setup_folder_use_default">使用默认路径</string>
+    <string name="setup_folder_switching">正在切换 Sync Folder…</string>
+
+    <string name="setup_info_permission_title">为什么需要所有文件访问权限</string>
+    <string name="setup_info_permission_body">Android 11 起，应用默认只能访问自己的专属目录。Foldclip 要读写你指定的 Sync Folder（默认在 Documents/foldclip）并交给同步工具跨设备同步，因此需要「所有文件访问权限」。它只读写 Sync Folder 与应用私有目录，不扫描其他文件，权限可随时在系统设置中撤销。</string>
+    <string name="setup_info_folder_title">什么是 Sync Folder</string>
+    <string name="setup_info_folder_body">Sync Folder 是 Foldclip 唯一的持久数据源：剪贴历史、置顶内容与片段都以文件存放在这里，可由任意同步工具同步到其他设备。只接受以 / 开头的本地绝对路径；切换文件夹时旧文件夹的数据保持不变，只重建本机缓存。</string>
+</resources>

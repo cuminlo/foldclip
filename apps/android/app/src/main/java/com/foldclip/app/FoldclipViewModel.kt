@@ -3,6 +3,7 @@ package com.foldclip.app
 import android.app.Application
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.foldclip.app.R
@@ -72,10 +73,10 @@ import uniffi.foldclip_ffi.SnippetSummary
 import uniffi.foldclip_ffi.SyncFolderStats
 import java.io.File
 
-enum class AppTab(val label: String) {
-    History("历史"),
-    Snippets("片段"),
-    Settings("设置"),
+enum class AppTab(@StringRes val label: Int) {
+    History(R.string.tab_history),
+    Snippets(R.string.tab_snippets),
+    Settings(R.string.tab_settings),
 }
 
 sealed interface OpenStatus {
@@ -96,13 +97,21 @@ data class ShizukuUiState(
     val blacklistMessage: String? = null,
 )
 
+/** Outcome of the last 保存 config.toml attempt; the UI maps each case to a string. */
+sealed interface ConfigFeedback {
+    data object Saved : ConfigFeedback
+    data object Invalid : ConfigFeedback
+    data class Failed(val message: String) : ConfigFeedback
+    data object Unavailable : ConfigFeedback
+}
+
 data class SettingsUiState(
     val config: ConfigSnapshot? = null,
     val draft: ConfigDraft? = null,
     val stats: SyncFolderStats? = null,
     val reconciling: Boolean = false,
     val rebuildingCache: Boolean = false,
-    val configMessage: String? = null,
+    val configFeedback: ConfigFeedback? = null,
     val shizuku: ShizukuUiState = ShizukuUiState(),
     val notificationEnabled: Boolean = false,
     val notificationPermissionGranted: Boolean = false,
@@ -145,7 +154,11 @@ data class FoldclipUiState(
     val localCacheDir: String,
     val syncFolderInput: String,
     val inputError: String? = null,
-    val isEditingSyncFolder: Boolean = true,
+    /** True while an open the user started from the setup screen is in flight. */
+    val openingFromSetup: Boolean = false,
+    /** True while a confirmed folder switch reopens the Core; the previous session stays on screen. */
+    val switchingFolder: Boolean = false,
+    val syncFolderSheetVisible: Boolean = false,
     val openStatus: OpenStatus = OpenStatus.Idle,
     val coreVersion: String? = null,
     val recentEvents: List<String> = emptyList(),
@@ -413,28 +426,21 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Switching keeps every file in the old folder; only the Local Cache is rebuilt for the new one. */
-    fun startEditingSyncFolder() {
+    fun openSyncFolderSheet() {
         _uiState.update { state ->
             if (state.openStatus is OpenStatus.Opening) return@update state
             val currentPath = (state.openStatus as? OpenStatus.Open)?.syncFolderPath
                 ?: state.syncFolderInput
             state.copy(
-                isEditingSyncFolder = true,
+                syncFolderSheetVisible = true,
                 syncFolderInput = currentPath,
                 inputError = null,
             )
         }
     }
 
-    fun cancelEditingSyncFolder() {
-        _uiState.update { state ->
-            val open = state.openStatus as? OpenStatus.Open ?: return@update state
-            state.copy(
-                isEditingSyncFolder = false,
-                syncFolderInput = open.syncFolderPath,
-                inputError = null,
-            )
-        }
+    fun dismissSyncFolderSheet() {
+        _uiState.update { it.copy(syncFolderSheetVisible = false, inputError = null) }
     }
 
     fun confirmSyncFolder() {
@@ -448,16 +454,18 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        // A switch keeps the open session on screen (under a scrim) instead of bouncing to setup.
+        val switching = state.openStatus is OpenStatus.Open
         _uiState.update {
             it.copy(
                 syncFolderInput = normalizedPath,
                 inputError = null,
-                isEditingSyncFolder = true,
-                openStatus = OpenStatus.Opening,
+                syncFolderSheetVisible = false,
+                switchingFolder = switching,
+                openingFromSetup = !switching,
+                openStatus = if (switching) it.openStatus else OpenStatus.Opening,
             )
         }
-
-        val switching = state.openStatus is OpenStatus.Open
         viewModelScope.launch {
             openSession(normalizedPath, rebuildCache = switching, persist = true)
         }
@@ -475,7 +483,8 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
                 }
                 _uiState.update { current ->
                     current.copy(
-                        isEditingSyncFolder = false,
+                        openingFromSetup = false,
+                        switchingFolder = false,
                         openStatus = OpenStatus.Open(
                             syncFolderPath = result.syncFolderPath,
                             cacheDirPath = result.cacheDirPath,
@@ -490,9 +499,11 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
             }
 
             is CoreOpenResult.Failed -> {
+                // After a failed switch the previous session is gone too, so setup owns the retry.
                 _uiState.update { current ->
                     current.copy(
-                        isEditingSyncFolder = true,
+                        openingFromSetup = false,
+                        switchingFolder = false,
                         openStatus = OpenStatus.Failed(result.message),
                     )
                 }
@@ -575,7 +586,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
      */
     fun onWindowFocusGained() {
         val state = _uiState.value
-        if (!state.hasPermission || state.openStatus !is OpenStatus.Open || state.isEditingSyncFolder) return
+        if (!state.hasPermission || state.openStatus !is OpenStatus.Open) return
         if (state.dialog != null || state.previewClip != null || state.saveAsSnippet != null ||
             state.snippetEditor != null || state.groupEditor != null
         ) {
@@ -640,6 +651,15 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         refreshHistory()
         refreshSnippets()
         refreshSettings()
+    }
+
+    /** Retry behind the shared ErrorState after a failed first load or search. */
+    fun retryHistoryLoad() {
+        viewModelScope.launch { refreshHistory() }
+    }
+
+    fun retrySnippetsLoad() {
+        viewModelScope.launch { refreshSnippets() }
     }
 
     private suspend fun refreshHistory() {
@@ -1278,12 +1298,12 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
     // ---- Settings / config ---------------------------------------------------------------------
 
     fun onDraftChanged(draft: ConfigDraft) {
-        _uiState.update { it.copy(settings = it.settings.copy(draft = draft, configMessage = null)) }
+        _uiState.update { it.copy(settings = it.settings.copy(draft = draft, configFeedback = null)) }
     }
 
     fun toggleMoveToTopOnPaste(enabled: Boolean) {
         _uiState.update { state ->
-            state.copy(settings = state.settings.copy(draft = state.settings.draft?.copy(moveToTopOnPaste = enabled), configMessage = null))
+            state.copy(settings = state.settings.copy(draft = state.settings.draft?.copy(moveToTopOnPaste = enabled), configFeedback = null))
         }
     }
 
@@ -1292,7 +1312,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
         val schema = settings.config?.config?.schema ?: return
         val validation = settings.draft?.validation(schema) ?: return
         if (!validation.isValid) {
-            _uiState.update { it.copy(settings = it.settings.copy(configMessage = "请先修正标出的字段")) }
+            _uiState.update { it.copy(settings = it.settings.copy(configFeedback = ConfigFeedback.Invalid)) }
             return
         }
         viewModelScope.launch {
@@ -1300,13 +1320,13 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
                 is CoreResult.Ok -> {
                     _uiState.update {
                         it.copy(
-                            settings = it.settings.copy(config = result.value, draft = ConfigDraft.from(result.value.config), configMessage = "已保存 config.toml"),
+                            settings = it.settings.copy(config = result.value, draft = ConfigDraft.from(result.value.config), configFeedback = ConfigFeedback.Saved),
                         )
                     }
                     refreshHistory()
                 }
-                is CoreResult.Failed -> _uiState.update { it.copy(settings = it.settings.copy(configMessage = "保存失败：${result.message}")) }
-                CoreResult.Unavailable -> _uiState.update { it.copy(settings = it.settings.copy(configMessage = "Sync Folder 尚未打开")) }
+                is CoreResult.Failed -> _uiState.update { it.copy(settings = it.settings.copy(configFeedback = ConfigFeedback.Failed(result.message))) }
+                CoreResult.Unavailable -> _uiState.update { it.copy(settings = it.settings.copy(configFeedback = ConfigFeedback.Unavailable)) }
             }
         }
     }
@@ -1320,8 +1340,7 @@ class FoldclipViewModel(application: Application) : AndroidViewModel(application
             } ?: return@launch
             savedSyncFolder = saved
             _uiState.update { state ->
-                val untouched = state.isEditingSyncFolder &&
-                    state.openStatus == OpenStatus.Idle &&
+                val untouched = state.openStatus == OpenStatus.Idle &&
                     state.syncFolderInput == state.defaultSyncFolder
                 if (untouched) state.copy(syncFolderInput = saved) else state
             }

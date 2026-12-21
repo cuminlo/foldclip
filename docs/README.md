@@ -27,6 +27,7 @@ English index of Foldclip's technical documentation. The technical documents the
 ## Product and development
 
 - [Product spec](product-spec.md) — UX and platform behavior.
+- [Android UI](android-ui.md) — Android client interface rules: three-layer text rule, design tokens, shared components, screen structure.
 - [Development workflow](dev-workflow.md) — local checks, CI, FFI binding generation, and release artifacts.
 
 ## Research notes

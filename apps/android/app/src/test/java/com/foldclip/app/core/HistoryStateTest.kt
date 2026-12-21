@@ -1,5 +1,6 @@
 package com.foldclip.app.core
 
+import com.foldclip.app.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,9 +21,9 @@ class HistoryStateTest {
         val rows = HistoryUiState(overview = overview).rows()
         assertEquals(
             listOf(
-                HistoryRow.Section("已固定", 1u),
+                HistoryRow.Section(R.string.history_section_pinned, 1u),
                 HistoryRow.Clip(pinned),
-                HistoryRow.Section("最近", 2u),
+                HistoryRow.Section(R.string.history_section_recent, 2u),
                 HistoryRow.Clip(recent[0]),
                 HistoryRow.Clip(recent[1]),
                 HistoryRow.Fold(groups[0], expanded = false, loading = false),
@@ -73,15 +74,27 @@ class HistoryStateTest {
             searchResults = SearchResults(clips = listOf(recent[0]), snippets = listOf(snippet)),
         ).rows()
         assertEquals(
-            listOf(HistoryRow.Section("剪贴记录", 1u), HistoryRow.Clip(recent[0]), HistoryRow.Section("片段", 1u), HistoryRow.Snippet(snippet)),
+            listOf(HistoryRow.Section(R.string.tab_history, 1u), HistoryRow.Clip(recent[0]), HistoryRow.Section(R.string.tab_snippets, 1u), HistoryRow.Snippet(snippet)),
             rows,
         )
     }
 
     @Test
-    fun `empty search shows a message instead of the overview`() {
+    fun `empty search shows the empty placeholder instead of the overview`() {
         val rows = HistoryUiState(query = "zzz", searchResults = SearchResults(clips = emptyList(), snippets = emptyList())).rows()
-        assertEquals(listOf(HistoryRow.Message("没有匹配的内容")), rows)
+        assertEquals(listOf(HistoryRow.Empty(R.string.history_search_empty)), rows)
+    }
+
+    @Test
+    fun `pending search and missing overview yield no rows so the tab shows its loading state`() {
+        assertTrue(HistoryUiState(query = "abc").rows().isEmpty())
+        assertTrue(HistoryUiState(loading = true).rows().isEmpty())
+    }
+
+    @Test
+    fun `empty overview collapses into a single empty placeholder`() {
+        val empty = overview.copy(pinned = emptyList(), visibleHistory = emptyList(), foldGroups = emptyList())
+        assertEquals(listOf(HistoryRow.Empty(R.string.history_empty_title)), HistoryUiState(overview = empty).rows())
     }
 
     @Test
