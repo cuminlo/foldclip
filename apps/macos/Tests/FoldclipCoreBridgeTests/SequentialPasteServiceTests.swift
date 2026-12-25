@@ -573,6 +573,157 @@ struct SequentialPasteServiceTests {
         #expect(harness.autoPaste.requests.map(\.text) == ["clip"])
     }
 
+    @MainActor
+    private final class RealAutoPasteHarness {
+        @MainActor
+        private final class ControlState {
+            var modifiersPressed = false
+            var scheduledJobs: [(delay: Duration, body: @MainActor () -> Void)] = []
+        }
+
+        let clipboard = RecordingClipboardWriter()
+        let dispatcher = FakePasteDispatcher()
+        let focus = FakeFocusRestorer()
+        let panel = FakePanelVisibility()
+        let frontmost = StubApplicationProvider()
+        let snapshot = FakeSnapshotProvider(changeCount: 1)
+        let selfWrites = SelfWriteRegistry()
+        let clock = FakeClock()
+        let toasts = ToastRecorder()
+        let preferences: LocalPreferencesStore
+        let autoPaste: AutoPasteService
+        let service: SequentialPasteService
+        private let state = ControlState()
+
+        var modifiersPressed: Bool {
+            get { state.modifiersPressed }
+            set { state.modifiersPressed = newValue }
+        }
+
+        init(store: SequentialPasteStoring, pollInterval: Duration = .milliseconds(15), timeout: Duration = .milliseconds(45)) {
+            let defaults = TestFixtures.makeUserDefaults().defaults
+            let controlState = state
+            let clock = self.clock
+            let toasts = self.toasts
+            preferences = LocalPreferencesStore(defaults: defaults)
+            preferences.update { $0.autoPasteEnabled = true }
+            autoPaste = AutoPasteService(
+                preferences: preferences,
+                clipboard: clipboard,
+                selfWrites: selfWrites,
+                focusRestorer: focus,
+                dispatcher: dispatcher,
+                store: nil,
+                isAccessibilityTrusted: { true },
+                areModifierKeysPressed: { controlState.modifiersPressed },
+                scheduler: { delay, body in
+                    controlState.scheduledJobs.append((delay, body))
+                },
+                dispatchDelay: .milliseconds(40),
+                modifierPollInterval: pollInterval,
+                modifierReleaseTimeout: timeout
+            )
+            frontmost.frontmostApplication = SourceApplication(bundleIdentifier: "com.example.editor", localizedName: "Editor")
+            service = SequentialPasteService(
+                store: store,
+                autoPaste: autoPaste,
+                panel: panel,
+                frontmostApplication: frontmost,
+                pasteboard: snapshot,
+                selfWrites: selfWrites,
+                now: { clock.now },
+                notify: { toasts.messages.append($0) }
+            )
+        }
+
+        func stepOneJob() {
+            guard !state.scheduledJobs.isEmpty else { return }
+            let job = state.scheduledJobs.removeFirst()
+            job.body()
+        }
+
+        func drainJobs() {
+            while !state.scheduledJobs.isEmpty {
+                stepOneJob()
+            }
+        }
+    }
+
+    @Test("Real AutoPasteService: delayed modifier release keeps isDispatching true, ignores repeats, then pastes and advances cursor")
+    func realAutoPasteDelayedModifierRelease() throws {
+        let fixture = try makeStore()
+        defer { fixture.cleanUp() }
+        try fixture.store.writeText("first")
+        try fixture.store.writeText("second")
+        let harness = RealAutoPasteHarness(store: fixture.store)
+        harness.modifiersPressed = true
+
+        harness.service.trigger()
+        // Sync the fake snapshot to the clipboard write performed by AutoPasteService.
+        harness.snapshot.snapshot.changeCount = harness.clipboard.nextChangeCount - 1
+        #expect(harness.service.isDispatching)
+        #expect(harness.dispatcher.dispatchCount == 0)
+
+        // Initial dispatch delay fires while modifiers are still held.
+        harness.stepOneJob()
+        #expect(harness.service.isDispatching)
+        #expect(harness.dispatcher.dispatchCount == 0)
+
+        // A second trigger after debounce is ignored while waiting for release.
+        harness.clock.advance(1)
+        harness.service.trigger()
+        #expect(harness.clipboard.texts == ["second"])
+
+        // User releases modifiers; next poll dispatches ⌘V and advances cursor.
+        harness.modifiersPressed = false
+        harness.drainJobs()
+        #expect(!harness.service.isDispatching)
+        #expect(harness.dispatcher.dispatchCount == 1)
+        #expect(harness.toasts.messages.isEmpty)
+
+        // Next trigger pastes the older clip ("first").
+        harness.clock.advance(1)
+        harness.service.trigger()
+        harness.drainJobs()
+        #expect(harness.clipboard.texts == ["second", "first"])
+        #expect(harness.dispatcher.dispatchCount == 2)
+    }
+
+    @Test("Real AutoPasteService: modifier release timeout clears isDispatching, shows toast, keeps cursor for retry")
+    func realAutoPasteModifierTimeoutAllowsRetry() throws {
+        let fixture = try makeStore()
+        defer { fixture.cleanUp() }
+        try fixture.store.writeText("first")
+        try fixture.store.writeText("second")
+        let harness = RealAutoPasteHarness(store: fixture.store, pollInterval: .milliseconds(20), timeout: .milliseconds(40))
+        harness.modifiersPressed = true
+
+        harness.service.trigger()
+        harness.snapshot.snapshot.changeCount = harness.clipboard.nextChangeCount - 1
+        harness.drainJobs()
+
+        #expect(harness.dispatcher.dispatchCount == 0)
+        #expect(!harness.service.isDispatching)
+        #expect(harness.toasts.messages == ["已复制 — 请按 ⌘V 粘贴"])
+
+        // Once modifiers are released, triggering again retries the newest clip ("second") and advances.
+        harness.modifiersPressed = false
+        harness.clock.advance(1)
+        harness.service.trigger()
+        harness.snapshot.snapshot.changeCount = harness.clipboard.nextChangeCount - 1
+        harness.drainJobs()
+
+        #expect(harness.clipboard.texts == ["second", "second"])
+        #expect(harness.dispatcher.dispatchCount == 1)
+        #expect(!harness.service.isDispatching)
+
+        harness.clock.advance(1)
+        harness.service.trigger()
+        harness.drainJobs()
+        #expect(harness.clipboard.texts == ["second", "second", "first"])
+        #expect(harness.dispatcher.dispatchCount == 2)
+    }
+
     private func solidPNG(red: UInt8, green: UInt8, blue: UInt8) -> Data {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,

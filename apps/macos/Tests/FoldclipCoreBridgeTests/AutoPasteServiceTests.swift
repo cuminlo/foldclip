@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import Testing
 import FoldclipCoreBridge
@@ -15,7 +16,12 @@ struct AutoPasteServiceTests {
         promptForAccessibilityTrust: @escaping @MainActor () -> Void = {},
         focusRestorer: FakeFocusRestorer = FakeFocusRestorer(),
         dispatcher: FakePasteDispatcher = FakePasteDispatcher(),
-        store: FoldclipStore? = nil
+        store: FoldclipStore? = nil,
+        areModifierKeysPressed: @escaping @MainActor () -> Bool = { false },
+        scheduler: @escaping MainActorScheduler = MainActorSchedulers.immediate,
+        dispatchDelay: Duration = .zero,
+        modifierPollInterval: Duration = AutoPasteService.defaultModifierPollInterval,
+        modifierReleaseTimeout: Duration = AutoPasteService.defaultModifierReleaseTimeout
     ) -> (AutoPasteService, RecordingClipboardWriter, FakeFocusRestorer, FakePasteDispatcher, SelfWriteRegistry) {
         let selfWrites = SelfWriteRegistry()
         let service = AutoPasteService(
@@ -27,8 +33,11 @@ struct AutoPasteServiceTests {
             store: store,
             isAccessibilityTrusted: isAccessibilityTrusted,
             promptForAccessibilityTrust: promptForAccessibilityTrust,
-            scheduler: MainActorSchedulers.immediate,
-            dispatchDelay: .zero
+            areModifierKeysPressed: areModifierKeysPressed,
+            scheduler: scheduler,
+            dispatchDelay: dispatchDelay,
+            modifierPollInterval: modifierPollInterval,
+            modifierReleaseTimeout: modifierReleaseTimeout
         )
         return (service, clipboard, focusRestorer, dispatcher, selfWrites)
     }
@@ -409,6 +418,157 @@ struct AutoPasteServiceTests {
         #expect(completed.count == 1)
         #expect(completed[0].delivery == .clipboardAndPaste)
         #expect(completed[0].notice == nil)
+    }
+
+    @Test("PasteKeystrokeDispatcher isolates synthetic ⌘V from live hardware modifiers using privateState")
+    func dispatcherUsesPrivateEventSourceState() {
+        #expect(PasteKeystrokeDispatcher.eventSourceStateID == .privateState)
+    }
+
+    @Test("Tracked modifier flags cover Command, Option, Control and Shift while excluding Caps Lock")
+    func trackedModifierFlagsExcludeCapsLock() {
+        let flags = AutoPasteService.trackedModifierFlags
+        #expect(flags.contains(.maskCommand))
+        #expect(flags.contains(.maskAlternate))
+        #expect(flags.contains(.maskControl))
+        #expect(flags.contains(.maskShift))
+        #expect(!flags.contains(.maskAlphaShift))
+    }
+
+    @Test("sequentialPaste dispatches immediately after dispatchDelay when modifiers are already released")
+    func sequentialPasteDispatchesWhenModifiersAlreadyReleased() {
+        var scheduledDelays: [Duration] = []
+        var pending: [() -> Void] = []
+        let (service, _, _, dispatcher, _) = makeService(
+            preferences: makePreferences(),
+            areModifierKeysPressed: { false },
+            scheduler: { delay, body in
+                scheduledDelays.append(delay)
+                pending.append(body)
+            },
+            dispatchDelay: .milliseconds(40),
+            modifierPollInterval: .milliseconds(15),
+            modifierReleaseTimeout: .milliseconds(60)
+        )
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(request, destination: .frontmostApplication) { completed.append($0) }
+        #expect(scheduledDelays == [.milliseconds(40)])
+        #expect(dispatcher.dispatchCount == 0)
+
+        let body = pending.removeFirst()
+        body()
+
+        #expect(pending.isEmpty)
+        #expect(scheduledDelays == [.milliseconds(40)])
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardAndPaste)
+        #expect(completed[0].notice == nil)
+    }
+
+    @Test("sequentialPaste waits until modifiers are released before dispatching ⌘V", arguments: [SequentialPasteDestination.frontmostApplication, .rememberedApplication])
+    func sequentialPasteWaitsForModifierRelease(destination: SequentialPasteDestination) {
+        var scheduledDelays: [Duration] = []
+        var pending: [() -> Void] = []
+        var modifiersPressed = true
+        let (service, _, focus, dispatcher, _) = makeService(
+            preferences: makePreferences(),
+            areModifierKeysPressed: { modifiersPressed },
+            scheduler: { delay, body in
+                scheduledDelays.append(delay)
+                pending.append(body)
+            },
+            dispatchDelay: .milliseconds(40),
+            modifierPollInterval: .milliseconds(15),
+            modifierReleaseTimeout: .milliseconds(100)
+        )
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(request, destination: destination) { completed.append($0) }
+        #expect(focus.restoreCount == (destination == .rememberedApplication ? 1 : 0))
+        #expect(scheduledDelays == [.milliseconds(40)])
+
+        // Initial delay fires while modifiers are still pressed -> polls at modifierPollInterval.
+        pending.removeFirst()()
+        #expect(dispatcher.dispatchCount == 0)
+        #expect(completed.isEmpty)
+        #expect(scheduledDelays.last == .milliseconds(15))
+
+        // First poll fires while modifiers are still pressed -> polls again.
+        pending.removeFirst()()
+        #expect(dispatcher.dispatchCount == 0)
+        #expect(completed.isEmpty)
+        #expect(scheduledDelays.last == .milliseconds(15))
+
+        // Modifiers are released before the next poll fires -> dispatches ⌘V immediately.
+        modifiersPressed = false
+        pending.removeFirst()()
+        #expect(pending.isEmpty)
+        #expect(scheduledDelays == [.milliseconds(40), .milliseconds(15), .milliseconds(15)])
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardAndPaste)
+        #expect(completed[0].notice == nil)
+        #expect(service.lastOutcome == completed[0])
+    }
+
+    @Test("sequentialPaste times out without dispatching ⌘V when modifiers stay pressed")
+    func sequentialPasteTimesOutWhenModifiersStayPressed() {
+        var scheduledDelays: [Duration] = []
+        var pending: [() -> Void] = []
+        let (service, _, _, dispatcher, _) = makeService(
+            preferences: makePreferences(),
+            areModifierKeysPressed: { true },
+            scheduler: { delay, body in
+                scheduledDelays.append(delay)
+                pending.append(body)
+            },
+            dispatchDelay: .milliseconds(40),
+            modifierPollInterval: .milliseconds(20),
+            modifierReleaseTimeout: .milliseconds(50)
+        )
+        var completed: [AutoPasteOutcome] = []
+
+        service.sequentialPaste(request, destination: .frontmostApplication) { completed.append($0) }
+        while !pending.isEmpty {
+            pending.removeFirst()()
+        }
+
+        // Initial 40 ms delay, then 20 + 20 + 10 ms polls exhausting the 50 ms budget.
+        #expect(scheduledDelays == [.milliseconds(40), .milliseconds(20), .milliseconds(20), .milliseconds(10)])
+        #expect(dispatcher.dispatchCount == 0)
+        #expect(completed.count == 1)
+        #expect(completed[0].delivery == .clipboardOnly)
+        #expect(completed[0].notice == .pasteDispatchFailed)
+        #expect(service.lastOutcome == completed[0])
+    }
+
+    @Test("autoPaste from the panel does not wait for modifier release")
+    func autoPasteDoesNotWaitForModifiers() {
+        var modifierChecks = 0
+        var scheduledDelays: [Duration] = []
+        let (service, _, focus, dispatcher, _) = makeService(
+            preferences: makePreferences(),
+            areModifierKeysPressed: {
+                modifierChecks += 1
+                return true
+            },
+            scheduler: { delay, body in
+                scheduledDelays.append(delay)
+                body()
+            },
+            dispatchDelay: .milliseconds(40)
+        )
+
+        let outcome = service.autoPaste(request)
+
+        #expect(modifierChecks == 0)
+        #expect(scheduledDelays == [.milliseconds(40)])
+        #expect(focus.restoreCount == 1)
+        #expect(dispatcher.dispatchCount == 1)
+        #expect(outcome.delivery == .clipboardAndPaste)
+        #expect(outcome.notice == nil)
     }
 
     private func makePreferencesWithStore(_ root: URL, _ configure: (inout LocalPreferences) -> Void = { _ in }) throws -> LocalPreferencesStore {

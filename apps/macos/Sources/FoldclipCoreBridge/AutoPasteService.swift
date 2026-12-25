@@ -227,11 +227,13 @@ public final class WorkspaceFocusRestorer: FrontmostApplicationRestoring {
 }
 
 public final class PasteKeystrokeDispatcher: PasteKeystrokeDispatching {
+    public nonisolated static let eventSourceStateID: CGEventSourceStateID = .privateState
+
     public init() {}
 
     @discardableResult
     public func dispatchPasteShortcut() -> Bool {
-        guard let source = CGEventSource(stateID: .combinedSessionState),
+        guard let source = CGEventSource(stateID: Self.eventSourceStateID),
               let keyDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
         else {
@@ -252,6 +254,15 @@ public final class PasteKeystrokeDispatcher: PasteKeystrokeDispatching {
 @MainActor
 public final class AutoPasteService: AutoPasteControlling {
     public nonisolated static let defaultDispatchDelay: Duration = .milliseconds(40)
+    public nonisolated static let defaultModifierPollInterval: Duration = .milliseconds(15)
+    public nonisolated static let defaultModifierReleaseTimeout: Duration = .milliseconds(1500)
+    /// Physical modifiers that can contaminate synthetic ⌘V; excludes Caps Lock (`.maskAlphaShift`).
+    public nonisolated static let trackedModifierFlags: CGEventFlags = [
+        .maskCommand,
+        .maskAlternate,
+        .maskControl,
+        .maskShift,
+    ]
 
     public let preferences: LocalPreferencesStore
     public let clipboard: PasteboardWriting
@@ -261,8 +272,11 @@ public final class AutoPasteService: AutoPasteControlling {
     public let isAccessibilityTrusted: @MainActor () -> Bool
     public let promptForAccessibilityTrust: @MainActor () -> Void
     public let fileExists: @MainActor (String) -> Bool
+    public let areModifierKeysPressed: @MainActor () -> Bool
     public let scheduler: MainActorScheduler
     public let dispatchDelay: Duration
+    public let modifierPollInterval: Duration
+    public let modifierReleaseTimeout: Duration
     /// Called on the main actor when the delayed ⌘V could not be posted.
     public var onDispatchFailure: (@MainActor () -> Void)?
     /// Promotes history clips after paste; the store is optional so the service can be used
@@ -284,8 +298,11 @@ public final class AutoPasteService: AutoPasteControlling {
         isAccessibilityTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
         promptForAccessibilityTrust: @escaping @MainActor () -> Void = AutoPasteService.showSystemAccessibilityPrompt,
         fileExists: @escaping @MainActor (String) -> Bool = AutoPasteService.defaultFileExists,
+        areModifierKeysPressed: @escaping @MainActor () -> Bool = AutoPasteService.defaultAreModifierKeysPressed,
         scheduler: @escaping MainActorScheduler = MainActorSchedulers.deferred,
-        dispatchDelay: Duration = AutoPasteService.defaultDispatchDelay
+        dispatchDelay: Duration = AutoPasteService.defaultDispatchDelay,
+        modifierPollInterval: Duration = AutoPasteService.defaultModifierPollInterval,
+        modifierReleaseTimeout: Duration = AutoPasteService.defaultModifierReleaseTimeout
     ) {
         self.preferences = preferences
         self.clipboard = clipboard
@@ -296,12 +313,19 @@ public final class AutoPasteService: AutoPasteControlling {
         self.isAccessibilityTrusted = isAccessibilityTrusted
         self.promptForAccessibilityTrust = promptForAccessibilityTrust
         self.fileExists = fileExists
+        self.areModifierKeysPressed = areModifierKeysPressed
         self.scheduler = scheduler
         self.dispatchDelay = dispatchDelay
+        self.modifierPollInterval = modifierPollInterval
+        self.modifierReleaseTimeout = modifierReleaseTimeout
     }
 
     public nonisolated static func defaultFileExists(_ path: String) -> Bool {
         FileManager.default.fileExists(atPath: path)
+    }
+
+    public nonisolated static func defaultAreModifierKeysPressed() -> Bool {
+        !CGEventSource.flagsState(.hidSystemState).intersection(trackedModifierFlags).isEmpty
     }
 
     /// Shows the macOS「Foldclip 想要控制这台电脑」prompt (TCC adds the app to the Accessibility
@@ -321,7 +345,8 @@ public final class AutoPasteService: AutoPasteControlling {
         return deliver(
             changeCount: changeCount,
             promoted: promoted,
-            destination: .rememberedApplication
+            destination: .rememberedApplication,
+            waitForModifierRelease: false
         ) { [weak self] outcome in
             guard outcome.notice == .pasteDispatchFailed else { return }
             self?.onDispatchFailure?()
@@ -344,6 +369,7 @@ public final class AutoPasteService: AutoPasteControlling {
             changeCount: changeCount,
             promoted: nil,
             destination: destination,
+            waitForModifierRelease: true,
             completion: completion
         )
     }
@@ -376,6 +402,7 @@ public final class AutoPasteService: AutoPasteControlling {
         changeCount: Int,
         promoted: String?,
         destination: SequentialPasteDestination,
+        waitForModifierRelease: Bool,
         completion: @escaping @MainActor (AutoPasteOutcome) -> Void
     ) -> AutoPasteOutcome {
         let clipboardOnly: (AutoPasteNotice) -> AutoPasteOutcome = { notice in
@@ -400,17 +427,82 @@ public final class AutoPasteService: AutoPasteControlling {
             }
         }
         scheduler(dispatchDelay) { [dispatcher, weak self] in
-            let dispatched = dispatcher.dispatchPasteShortcut()
-            let outcome = AutoPasteOutcome(
-                delivery: dispatched ? .clipboardAndPaste : .clipboardOnly,
-                notice: dispatched ? nil : .pasteDispatchFailed,
-                promotedRelativePath: promoted,
-                changeCount: changeCount
+            guard waitForModifierRelease else {
+                let dispatched = dispatcher.dispatchPasteShortcut()
+                let outcome = AutoPasteOutcome(
+                    delivery: dispatched ? .clipboardAndPaste : .clipboardOnly,
+                    notice: dispatched ? nil : .pasteDispatchFailed,
+                    promotedRelativePath: promoted,
+                    changeCount: changeCount
+                )
+                self?.lastOutcome = outcome
+                completion(outcome)
+                return
+            }
+            guard let self else {
+                completion(AutoPasteOutcome(
+                    delivery: .clipboardOnly,
+                    notice: .pasteDispatchFailed,
+                    promotedRelativePath: promoted,
+                    changeCount: changeCount
+                ))
+                return
+            }
+            self.waitForModifierReleaseAndDispatch(
+                remaining: self.modifierReleaseTimeout,
+                promoted: promoted,
+                changeCount: changeCount,
+                completion: completion
             )
-            self?.lastOutcome = outcome
-            completion(outcome)
         }
         return finish(delivery: .clipboardAndPaste, notice: nil, promoted: promoted, changeCount: changeCount)
+    }
+
+    private func waitForModifierReleaseAndDispatch(
+        remaining: Duration,
+        promoted: String?,
+        changeCount: Int,
+        completion: @escaping @MainActor (AutoPasteOutcome) -> Void
+    ) {
+        if !areModifierKeysPressed() {
+            let dispatched = dispatcher.dispatchPasteShortcut()
+            let outcome = finish(
+                delivery: dispatched ? .clipboardAndPaste : .clipboardOnly,
+                notice: dispatched ? nil : .pasteDispatchFailed,
+                promoted: promoted,
+                changeCount: changeCount
+            )
+            completion(outcome)
+            return
+        }
+        guard remaining > .zero, modifierPollInterval > .zero else {
+            let outcome = finish(
+                delivery: .clipboardOnly,
+                notice: .pasteDispatchFailed,
+                promoted: promoted,
+                changeCount: changeCount
+            )
+            completion(outcome)
+            return
+        }
+        let step = min(modifierPollInterval, remaining)
+        scheduler(step) { [weak self] in
+            guard let self else {
+                completion(AutoPasteOutcome(
+                    delivery: .clipboardOnly,
+                    notice: .pasteDispatchFailed,
+                    promotedRelativePath: promoted,
+                    changeCount: changeCount
+                ))
+                return
+            }
+            self.waitForModifierReleaseAndDispatch(
+                remaining: remaining - step,
+                promoted: promoted,
+                changeCount: changeCount,
+                completion: completion
+            )
+        }
     }
 
     /// Shows the system Accessibility prompt at most once while the process stays untrusted, so
