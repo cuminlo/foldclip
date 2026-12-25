@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "foldclip-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldclip-core",
  "tempfile",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "foldclip-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "image",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "foldclip-ffi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldclip-core",
  "tempfile",
